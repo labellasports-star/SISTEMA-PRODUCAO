@@ -535,14 +535,18 @@ export function pruneOldBackups(options: BackupRetentionOptions = {}): {
   const deletedBackups: string[] = [];
 
   backups.forEach((b, index) => {
+    const backupDir = path.join(BACKUP_ROOT, b.backupId);
+    const hasPreserveLock =
+      Boolean((b as any).pinned) ||
+      fs.existsSync(path.join(backupDir, ".preserve"));
     const ageMs = now - new Date(b.createdAt).getTime();
-    // Sempre preserva ao menos o mais recente; respeita o limite de quantidade e idade
-    const shouldKeep = index < maxBackups && (index === 0 || ageMs <= maxAgeMs);
+    // Sempre preserva backups marcados com .preserve/pinned e o mais recente; respeita o limite de quantidade e idade
+    const shouldKeep =
+      hasPreserveLock || (index < maxBackups && (index === 0 || ageMs <= maxAgeMs));
 
     if (shouldKeep) {
       keptBackups.push(b.backupId);
     } else {
-      const backupDir = path.join(BACKUP_ROOT, b.backupId);
       try {
         if (fs.existsSync(backupDir)) {
           fs.rmSync(backupDir, { recursive: true, force: true });

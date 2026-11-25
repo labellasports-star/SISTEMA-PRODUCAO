@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { verifyToken } from "../utils/security.js";
+import { validateAndTouchSession } from "../utils/sessionManager.js";
 import { prisma } from "../prisma.js";
 
 export interface AuthenticatedUser {
@@ -22,6 +23,8 @@ export interface AuthenticatedUser {
 export interface AuthenticatedRequest<P = any, ResBody = any, ReqBody = any, ReqQuery = any>
   extends Request<P, ResBody, ReqBody, ReqQuery> {
   user?: AuthenticatedUser;
+  sessionId?: string;
+  launchId?: string | null;
 }
 
 export async function authenticateToken(
@@ -43,7 +46,34 @@ export async function authenticateToken(
   }
 
   try {
-    const payload = verifyToken(token) as { userId: string };
+    const payload = verifyToken(token) as {
+      userId: string;
+      sid?: string;
+      lid?: string;
+      iat?: number;
+    };
+
+    const headerLaunchId =
+      typeof req.headers["x-pcp-launch-id"] === "string"
+        ? req.headers["x-pcp-launch-id"]
+        : typeof req.query.launchId === "string"
+        ? req.query.launchId
+        : null;
+
+    const sessionCheck = validateAndTouchSession({
+      sessionId: payload.sid,
+      userId: payload.userId,
+      tokenIssuedAtSec: payload.iat,
+      expectedLaunchId: headerLaunchId,
+    });
+
+    if (!sessionCheck.valid) {
+      res.status(401).json({
+        error: sessionCheck.reason || "Sessão encerrada ou expirada. Faça login novamente.",
+      });
+      return;
+    }
+
     const user = await prisma.user.findUnique({
       where: { id: payload.userId },
       include: { sector: true },
@@ -54,6 +84,8 @@ export async function authenticateToken(
       return;
     }
 
+    req.sessionId = payload.sid;
+    req.launchId = payload.lid || headerLaunchId || null;
     req.user = {
       id: user.id,
       name: user.name,
@@ -62,18 +94,20 @@ export async function authenticateToken(
       sectorId: user.sectorId,
       sectorCode: user.sector?.code || null,
       sectorName: user.sector?.name || null,
-      sector: user.sector ? {
-        id: user.sector.id,
-        name: user.sector.name,
-        code: user.sector.code,
-        sequenceOrder: user.sector.sequenceOrder,
-      } : undefined,
+      sector: user.sector
+        ? {
+            id: user.sector.id,
+            name: user.sector.name,
+            code: user.sector.code,
+            sequenceOrder: user.sector.sequenceOrder,
+          }
+        : undefined,
       hasPin: !!user.signaturePinHash,
     };
 
     next();
-  } catch (error) {
-    res.status(403).json({ error: "Sessão inválida ou expirada." });
+  } catch {
+    res.status(401).json({ error: "Sessão inválida ou expirada." });
   }
 }
 

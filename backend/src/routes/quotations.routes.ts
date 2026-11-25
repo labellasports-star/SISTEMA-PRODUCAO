@@ -25,13 +25,17 @@ const itemSchema = z.object({
   gender: z.string().trim().min(1, "Gênero é obrigatório em cada linha da grade."),
   size: z.string().trim().min(1, "Tamanho é obrigatório em cada linha da grade."),
   quantity: z.number().int("Quantidade deve ser um número inteiro.").min(1, "Quantidade deve ser de pelo menos 1 unidade."),
-  customName: z.string().optional(),
-  customNumber: z.string().optional(),
-  fabricType: z.string().optional(),
-  collarType: z.string().optional(),
+  customName: z.string().nullable().optional(),
+  customNumber: z.string().nullable().optional(),
+  fabricType: z.string().nullable().optional(),
+  collarType: z.string().nullable().optional(),
   unitPrice: z.union([z.number(), z.string()]).optional().default(0.0),
   subtotal: z.union([z.number(), z.string()]).optional().default(0.0),
-  customizationNotes: z.string().optional(),
+  customizationNotes: z.string().nullable().optional(),
+  pieces: z.array(z.object({
+    customName: z.string().nullable().optional(),
+    customNumber: z.string().nullable().optional(),
+  })).optional(),
 });
 
 // Helper para validar PIN de um Gestor ou Administrador ativo
@@ -294,22 +298,47 @@ async function processAndRecalculateItems(
     }
 
     const effectiveUnitPrice = Number((baseUnitPrice + customAdds).toFixed(2));
-    const subtotal = Number((effectiveUnitPrice * it.quantity).toFixed(2));
 
-    totalQuantity += it.quantity;
-    totalItemsAmount += subtotal;
+    // Se o item contiver um array de peças individuais (desdobramento de personalizações por peça)
+    if (Array.isArray(it.pieces) && it.pieces.length > 0) {
+      for (const piece of it.pieces) {
+        totalQuantity += 1;
+        totalItemsAmount += effectiveUnitPrice;
 
-    processedItems.push({
-      ...it,
-      gender: normalizedGender,
-      size: it.size.trim().toUpperCase(),
-      catalogProductId: catalogProduct ? catalogProduct.id : (isCustom ? null : (it.catalogProductId || null)),
-      productModel: finalModelName,
-      isCustomModel: isCustom,
-      customModelName: isCustom ? finalModelName : null,
-      unitPrice: effectiveUnitPrice,
-      subtotal,
-    });
+        processedItems.push({
+          ...it,
+          gender: normalizedGender,
+          size: it.size.trim().toUpperCase(),
+          catalogProductId: catalogProduct ? catalogProduct.id : (isCustom ? null : (it.catalogProductId || null)),
+          productModel: finalModelName,
+          isCustomModel: isCustom,
+          customModelName: isCustom ? finalModelName : null,
+          quantity: 1,
+          unitPrice: effectiveUnitPrice,
+          subtotal: effectiveUnitPrice,
+          customName: piece.customName && String(piece.customName).trim() ? String(piece.customName).trim() : null,
+          customNumber: piece.customNumber !== undefined && piece.customNumber !== null && String(piece.customNumber).trim() !== "" ? String(piece.customNumber).trim() : null,
+        });
+      }
+    } else {
+      const subtotal = Number((effectiveUnitPrice * it.quantity).toFixed(2));
+      totalQuantity += it.quantity;
+      totalItemsAmount += subtotal;
+
+      processedItems.push({
+        ...it,
+        gender: normalizedGender,
+        size: it.size.trim().toUpperCase(),
+        catalogProductId: catalogProduct ? catalogProduct.id : (isCustom ? null : (it.catalogProductId || null)),
+        productModel: finalModelName,
+        isCustomModel: isCustom,
+        customModelName: isCustom ? finalModelName : null,
+        unitPrice: effectiveUnitPrice,
+        subtotal,
+        customName: it.customName && String(it.customName).trim() ? String(it.customName).trim() : null,
+        customNumber: it.customNumber !== undefined && it.customNumber !== null && String(it.customNumber).trim() !== "" ? String(it.customNumber).trim() : null,
+      });
+    }
   }
 
   return {
@@ -1000,7 +1029,7 @@ const updateQuotationSchema = z.object({
 
 quotationsRouter.put(
   "/:id",
-  requireRole("VENDEDOR", "GESTOR", "ADMIN"),
+  requireRole("VENDEDOR", "GESTOR", "ADMIN", "OPERADOR"),
   async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const { id } = req.params;
@@ -1012,19 +1041,86 @@ quotationsRouter.put(
 
       const quotation = await prisma.quotation.findUnique({
         where: { id },
-        include: { customer: true, designBrief: true },
+        include: {
+          customer: true,
+          designBrief: true,
+          items: true,
+          productionOrder: {
+            include: {
+              batches: {
+                include: {
+                  currentSector: true,
+                },
+              },
+            },
+          },
+        },
       });
       if (!quotation) {
         res.status(404).json({ error: "Orçamento não encontrado." });
         return;
       }
 
-      // Propriedade horizontal: Vendedor só pode alterar suas próprias cotações
-      if (req.user!.role === "VENDEDOR" && quotation.sellerId !== req.user!.id) {
-        res.status(403).json({
-          error: "Acesso negado: Vendedores só possuem permissão para alterar suas próprias cotações.",
-        });
-        return;
+      const isConvertedToOp = quotation.status === "CONVERTIDA_VENDA" || !!quotation.productionOrder;
+
+      if (!isConvertedToOp) {
+        // Pré-venda ainda não convertida em OP:
+        // Apenas VENDEDOR responsável, GESTOR ou ADMIN podem editar.
+        if (req.user!.role === "VENDEDOR" && quotation.sellerId !== req.user!.id) {
+          res.status(403).json({
+            error: "Acesso negado: Vendedores só possuem permissão para alterar suas próprias cotações.",
+          });
+          return;
+        }
+        if (req.user!.role === "OPERADOR") {
+          res.status(403).json({
+            error: "Acesso negado: Operadores não possuem permissão para editar orçamentos na fase de pré-venda.",
+          });
+          return;
+        }
+      } else {
+        // Já convertido em OP e encaminhado:
+        // 1. VENDEDOR nunca pode editar após conversão
+        if (req.user!.role === "VENDEDOR") {
+          res.status(403).json({
+            error: "A edição da ficha pelo vendedor está bloqueada porque o pedido já foi convertido em Ordem de Produção (OP) e encaminhado ao SAC Interno.",
+          });
+          return;
+        }
+
+        const sacSector = await prisma.sector.findUnique({ where: { code: "SAC_INTERNO" } });
+        if (!sacSector) {
+          res.status(500).json({ error: "Setor SAC Interno não cadastrado." });
+          return;
+        }
+
+        // 2. OPERADOR precisa pertencer ao setor SAC_INTERNO
+        if (req.user!.role === "OPERADOR") {
+          const isSacOperator =
+            req.user!.sectorCode === "SAC_INTERNO" ||
+            (req.user!.sectorId && req.user!.sectorId === sacSector.id);
+          if (!isSacOperator) {
+            res.status(403).json({
+              error: `Acesso negado: Operadores do setor '${req.user!.sectorCode || "Nenhum"}' não possuem permissão para editar fichas no SAC Interno.`,
+            });
+            return;
+          }
+        }
+
+        // 3. Verificar se a OP ainda está sob a responsabilidade do SAC Interno
+        const isStillUnderSac =
+          quotation.productionOrder &&
+          quotation.productionOrder.sacApprovalStatus === "PENDING_REVIEW" &&
+          quotation.productionOrder.batches.some(
+            (b) => b.currentSectorId === sacSector.id && b.batchStatus !== "FINISHED"
+          );
+
+        if (!isStillUnderSac && req.user!.role !== "ADMIN") {
+          res.status(403).json({
+            error: "A edição da ficha pelo SAC Interno não é mais permitida pois o pedido já foi aprovado ou avançou para os próximos setores fabris.",
+          });
+          return;
+        }
       }
 
       const data = parseResult.data;
@@ -1039,6 +1135,51 @@ quotationsRouter.put(
       }
       const updatedTotalQuantity = calculation?.totalQuantity ?? data.totalQuantity;
       const updatedBudgetAmount = calculation?.totalItemsAmount ?? data.budgetAmount;
+
+      // Rastrear campos modificados para auditoria e histórico detalhado
+      const modifiedFields: string[] = [];
+
+      if (data.teamName && data.teamName !== quotation.teamName) {
+        modifiedFields.push("Nome do Time/Projeto");
+      }
+      if (data.customer) {
+        const custChanged =
+          (data.customer.companyName && data.customer.companyName !== quotation.customer?.companyName) ||
+          (data.customer.contactName && data.customer.contactName !== quotation.customer?.contactName) ||
+          (data.customer.phone && data.customer.phone !== quotation.customer?.phone);
+        if (custChanged) modifiedFields.push("Dados do Cliente");
+      }
+      if (data.productsSummary && data.productsSummary !== quotation.productsSummary) {
+        modifiedFields.push("Resumo dos Modelos");
+      }
+      if (data.observations !== undefined && data.observations !== quotation.observations) {
+        modifiedFields.push("Observações");
+      }
+      if (
+        data.desiredDeadline &&
+        String(data.desiredDeadline).substring(0, 10) !==
+          (quotation.desiredDeadline ? quotation.desiredDeadline.toISOString().substring(0, 10) : "")
+      ) {
+        modifiedFields.push("Prazo Desejado");
+      }
+      if (
+        data.briefingText !== undefined &&
+        data.briefingText !== (quotation.designBrief?.briefingText || "")
+      ) {
+        modifiedFields.push("Briefing de Arte");
+      }
+      if (data.items) {
+        modifiedFields.push("Grade e Tamanhos");
+      }
+      if (
+        updatedBudgetAmount !== undefined &&
+        Number(updatedBudgetAmount) !== Number(quotation.budgetAmount)
+      ) {
+        modifiedFields.push("Valor do Orçamento");
+      }
+      if (data.attachments && data.attachments.length > 0) {
+        modifiedFields.push("Novos Anexos");
+      }
 
       // Verificação e atualização da autorização por PIN para pedidos abaixo de 10 peças
       const finalQuantity = updatedTotalQuantity ?? data.totalQuantity ?? quotation.totalQuantity;
@@ -1174,7 +1315,10 @@ quotationsRouter.put(
               fromStatus: quotation.status,
               toStatus: quotation.status,
               userId: req.user!.id,
-              notes: data.notes || `Ficha comercial atualizada pelo usuário ${req.user!.name}.`,
+              notes:
+                modifiedFields.length > 0
+                  ? `Ficha alterada por ${req.user!.name} (${req.user!.role === "OPERADOR" ? `SAC Interno - ${req.user!.sectorCode || "Setor 04"}` : req.user!.role}). Campos modificados: ${modifiedFields.join(", ")}.`
+                  : (data.notes || `Ficha comercial atualizada pelo usuário ${req.user!.name}.`),
             },
           },
         },
@@ -1191,8 +1335,32 @@ quotationsRouter.put(
             orderBy: { createdAt: "desc" },
             include: { user: { select: { id: true, name: true } } },
           },
+          productionOrder: true,
         },
       });
+
+      // Se houver Ordem de Produção vinculada, manter dados da OP sincronizados com a ficha editada pelo SAC
+      if (quotation.productionOrder) {
+        await prisma.productionOrder.update({
+          where: { id: quotation.productionOrder.id },
+          data: {
+            totalQuantityOrdered: updatedTotalQuantity ?? quotation.productionOrder.totalQuantityOrdered,
+            title: data.teamName
+              ? `${data.teamName} - ${updatedTotalQuantity ?? quotation.totalQuantity} pcs`
+              : undefined,
+            productType: data.productsSummary || undefined,
+            technicalNotes: data.observations || undefined,
+          },
+        });
+
+        io.emit("op_status_changed", {
+          opId: quotation.productionOrder.id,
+          opNumber: quotation.productionOrder.opNumber,
+          type: "SHEET_EDITED_BY_SAC",
+          updatedBy: req.user!.name,
+          modifiedFields,
+        });
+      }
 
       if (minQtyUpdate.minQtyAuthorizedById && authorizedManagerObj) {
         await logAudit({
@@ -1216,11 +1384,16 @@ quotationsRouter.put(
 
       await logAudit({
         userId: req.user!.id,
-        action: "QUOTATION_UPDATED",
+        action: isConvertedToOp ? "SAC_QUOTATION_SHEET_UPDATED" : "QUOTATION_UPDATED",
         entityName: "Quotation",
         entityId: id,
         oldValues: quotation,
-        newValues: updated,
+        newValues: {
+          ...updated,
+          modifiedFields,
+          updatedByRole: req.user!.role,
+          updatedBySector: req.user!.sectorCode,
+        },
         ipAddress: req.ip,
         userAgent: req.headers["user-agent"],
       });

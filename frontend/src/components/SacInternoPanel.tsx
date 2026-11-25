@@ -11,10 +11,12 @@ import {
   RefreshCw,
   AlertTriangle,
   Eye,
+  Edit,
 } from "lucide-react";
 import { api } from "../services/api.js";
 import { getSocket, joinSectorRoom } from "../services/socket.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
+import { QuotationEditModal } from "./QuotationEditModal.js";
 
 export function SacInternoPanel({ currentUser }: { currentUser?: any }) {
   const [ops, setOps] = useState<any[]>([]);
@@ -23,6 +25,17 @@ export function SacInternoPanel({ currentUser }: { currentUser?: any }) {
   // Ficha Universal
   const [isSheetModalOpen, setIsSheetModalOpen] = useState(false);
   const [selectedSheetOpId, setSelectedSheetOpId] = useState<string | null>(null);
+
+  // Edição da Ficha Técnica vinculada à OP
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [editingQuotationId, setEditingQuotationId] = useState<string | null>(null);
+
+  const isAuthorizedToEdit =
+    !currentUser ||
+    currentUser.role === "ADMIN" ||
+    currentUser.role === "GESTOR" ||
+    (currentUser.role === "OPERADOR" &&
+      (currentUser.sectorCode === "SAC_INTERNO" || currentUser.sector?.code === "SAC_INTERNO"));
 
   // Modal de Aprovação / Reprovação
   const [selectedOp, setSelectedOp] = useState<any | null>(null);
@@ -179,20 +192,35 @@ export function SacInternoPanel({ currentUser }: { currentUser?: any }) {
               </p>
             </div>
 
-            {/* BOTÃO FICHA UNIVERSAL */}
-            <div className="mt-4">
+            {/* BOTÕES DE FICHA */}
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setSelectedSheetOpId(op.id);
                   setIsSheetModalOpen(true);
                 }}
-                className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition border border-slate-700"
+                className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition border border-slate-700"
                 title="Abrir Ficha Universal completa com referências, grade e arte"
               >
                 <Eye className="h-4 w-4 text-sky-400" />
-                Ver Ficha Completa (Sem Modificar Estado)
+                Ver Ficha Completa
               </button>
+
+              {isAuthorizedToEdit && (op.quotationId || op.quotation?.id) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingQuotationId(op.quotationId || op.quotation?.id);
+                    setIsEditModalOpen(true);
+                  }}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-sky-950 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-900 transition border border-sky-800"
+                  title="Editar dados da ficha técnica vinculada a esta OP"
+                >
+                  <Edit className="h-4 w-4 text-sky-400" />
+                  Editar Ficha
+                </button>
+              )}
             </div>
 
             {/* BOTÕES DE DECISÃO */}
@@ -333,6 +361,20 @@ export function SacInternoPanel({ currentUser }: { currentUser?: any }) {
         }}
         opId={selectedSheetOpId || undefined}
         currentUser={currentUser || { id: "", name: "SAC Interno", role: "OPERADOR", hasPin: true }}
+      />
+
+      {/* MODAL DE EDIÇÃO DA FICHA TÉCNICA PELO SAC INTERNO */}
+      <QuotationEditModal
+        isOpen={isEditModalOpen}
+        onClose={() => {
+          setIsEditModalOpen(false);
+          setEditingQuotationId(null);
+        }}
+        quotationId={editingQuotationId}
+        currentUser={currentUser}
+        onSaved={async () => {
+          await loadQueue();
+        }}
       />
     </div>
   );

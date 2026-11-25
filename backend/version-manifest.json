@@ -1,0 +1,11 @@
+{
+  "webVersion": "2.1.0",
+  "desktopVersion": "2.1.0",
+  "installerUrl": "/download/instalador",
+  "installerFileName": "Instalador-PCP-Labella-Sports.exe",
+  "autoExeDistributionEnabled": false,
+  "trustedSignerThumbprint": "",
+  "trustedSignerSubject": "",
+  "pendingAutoExeReason": "Assinatura digital Authenticode pendente: o instalador atual não possui certificado Code Signing confiável nas estações (CA Comercial OV/EV ou CA Corporativa Interna distribuída via GPO). A distribuição automática do executável permanece bloqueada por segurança até a emissão e assinatura do pacote.",
+  "publishedAt": "2026-11-24T19:35:00.000Z"
+}

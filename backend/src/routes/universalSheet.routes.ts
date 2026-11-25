@@ -171,7 +171,7 @@ async function fetchOpSheetPayload(opIdOrNumber: string, userRole: string) {
 }
 
 // 1. GET /api/universal-sheet/orders/:opId - Consulta unificada por ID da Ordem de Produção
-universalSheetRouter.get("/orders/:opId", async (req: AuthenticatedRequest, res: Response) => {
+universalSheetRouter.get(["/orders/:opId", "/order/:opId"], async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { opId } = req.params;
     const user = req.user!;

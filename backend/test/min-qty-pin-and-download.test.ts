@@ -122,7 +122,7 @@ test("Autorização por PIN para vendas < 10 peças e Correção de Download Seg
         customer: { companyName: "Cliente Zero", contactName: "Contato", phone: "(11) 99999-9999" },
         teamName: "Time Zero",
         totalQuantity: 0,
-        items: [{ productModel: "Regata Teste", size: "G", catalogProductId: catalogProduct!.id, quantity: 0 }],
+        items: [{ productModel: "Regata Teste", gender: "UNISSEX", size: "G", catalogProductId: catalogProduct!.id, quantity: 0 }],
       }),
     });
     assert.equal(res.status, 400);
@@ -135,7 +135,7 @@ test("Autorização por PIN para vendas < 10 peças e Correção de Download Seg
         customer: { companyName: "Cliente Negativo", contactName: "Contato", phone: "(11) 99999-9999" },
         teamName: "Time Negativo",
         totalQuantity: -3,
-        items: [{ productModel: "Regata Teste", size: "G", catalogProductId: catalogProduct!.id, quantity: -3 }],
+        items: [{ productModel: "Regata Teste", gender: "UNISSEX", size: "G", catalogProductId: catalogProduct!.id, quantity: -3 }],
       }),
     });
     assert.equal(res.status, 400);
@@ -148,7 +148,7 @@ test("Autorização por PIN para vendas < 10 peças e Correção de Download Seg
         customer: { companyName: "Cliente Fracionado", contactName: "Contato", phone: "(11) 99999-9999" },
         teamName: "Time Fracionado",
         totalQuantity: 4.5,
-        items: [{ productModel: "Regata Teste", size: "G", catalogProductId: catalogProduct!.id, quantity: 4.5 }],
+        items: [{ productModel: "Regata Teste", gender: "UNISSEX", size: "G", catalogProductId: catalogProduct!.id, quantity: 4.5 }],
       }),
     });
     assert.equal(res.status, 400);
@@ -168,6 +168,7 @@ test("Autorização por PIN para vendas < 10 peças e Correção de Download Seg
         items: [
           {
             productModel: "Regata Confort Esportiva",
+            gender: "UNISSEX",
             size: "G",
             catalogProductId: catalogProduct!.id,
             quantity: 3,
@@ -194,6 +195,7 @@ test("Autorização por PIN para vendas < 10 peças e Correção de Download Seg
         items: [
           {
             productModel: "Regata Confort Esportiva",
+            gender: "UNISSEX",
             size: "G",
             catalogProductId: catalogProduct!.id,
             quantity: 3,
@@ -221,6 +223,7 @@ test("Autorização por PIN para vendas < 10 peças e Correção de Download Seg
         items: [
           {
             productModel: "Regata Confort Esportiva",
+            gender: "UNISSEX",
             size: "G",
             catalogProductId: catalogProduct!.id,
             quantity: 3,
@@ -268,6 +271,7 @@ test("Autorização por PIN para vendas < 10 peças e Correção de Download Seg
         items: [
           {
             productModel: "Regata Confort Esportiva",
+            gender: "UNISSEX",
             size: "G",
             catalogProductId: catalogProduct!.id,
             quantity: 9,
@@ -295,6 +299,7 @@ test("Autorização por PIN para vendas < 10 peças e Correção de Download Seg
         items: [
           {
             productModel: "Regata Confort Esportiva",
+            gender: "UNISSEX",
             size: "G",
             catalogProductId: catalogProduct!.id,
             quantity: 10,
@@ -320,6 +325,7 @@ test("Autorização por PIN para vendas < 10 peças e Correção de Download Seg
         items: [
           {
             productModel: "Regata Confort Esportiva",
+            gender: "UNISSEX",
             size: "G",
             catalogProductId: catalogProduct!.id,
             quantity: 3,
@@ -344,6 +350,7 @@ test("Autorização por PIN para vendas < 10 peças e Correção de Download Seg
         items: [
           {
             productModel: "Regata Confort Esportiva",
+            gender: "UNISSEX",
             size: "G",
             catalogProductId: catalogProduct!.id,
             quantity: 4,
@@ -367,6 +374,7 @@ test("Autorização por PIN para vendas < 10 peças e Correção de Download Seg
         items: [
           {
             productModel: "Regata Confort Esportiva",
+            gender: "UNISSEX",
             size: "G",
             catalogProductId: catalogProduct!.id,
             quantity: 4,
@@ -390,6 +398,7 @@ test("Autorização por PIN para vendas < 10 peças e Correção de Download Seg
         items: [
           {
             productModel: "Regata Confort Esportiva",
+            gender: "UNISSEX",
             size: "G",
             catalogProductId: catalogProduct!.id,
             quantity: 12,
@@ -416,7 +425,7 @@ test("Autorização por PIN para vendas < 10 peças e Correção de Download Seg
         totalQuantity: 5,
         budgetAmount: 194.5,
         managerPin: validManagerPin,
-        items: [{ productModel: "Regata Confort Esportiva", size: "G", catalogProductId: catalogProduct!.id, quantity: 5, unitPrice: 38.9 }],
+        items: [{ productModel: "Regata Confort Esportiva", gender: "UNISSEX", size: "G", catalogProductId: catalogProduct!.id, quantity: 5, unitPrice: 38.9 }],
       }),
     });
     assert.equal(createRes.status, 201);

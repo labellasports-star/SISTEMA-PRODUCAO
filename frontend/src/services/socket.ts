@@ -1,22 +1,92 @@
 import { io, Socket } from "socket.io-client";
-import { getToken } from "./api.js";
+import {
+  getToken,
+  getServerUrl,
+  getCurrentLaunchId,
+  onSessionTokenChanged,
+  notifySessionUnauthorized,
+} from "./api.js";
 
 let socketInstance: Socket | null = null;
+let boundToken: string | null = null;
+const activeSectorRooms = new Set<string>();
+
+export function disconnectSocket(): void {
+  activeSectorRooms.clear();
+  boundToken = null;
+  if (socketInstance) {
+    try {
+      socketInstance.removeAllListeners();
+      socketInstance.disconnect();
+    } catch {
+      // Ignorar
+    }
+    socketInstance = null;
+  }
+}
+
+// Mantém o Socket.IO sempre sincronizado com a mesma sessão ativa da API (login, renovação transparente e logout)
+onSessionTokenChanged((newToken) => {
+  if (!newToken) {
+    disconnectSocket();
+    return;
+  }
+
+  if (socketInstance) {
+    socketInstance.auth = {
+      token: newToken,
+      launchId: getCurrentLaunchId(),
+    };
+    boundToken = newToken;
+    if (!socketInstance.connected) {
+      socketInstance.connect();
+    }
+  }
+});
 
 export function getSocket(): Socket {
+  const currentToken = getToken();
+
+  // Se o usuário trocou de sessão no mesmo contexto, recria a conexão com o novo token
+  if (socketInstance && currentToken && boundToken && boundToken !== currentToken) {
+    try {
+      socketInstance.removeAllListeners();
+      socketInstance.disconnect();
+    } catch {
+      // Ignorar
+    }
+    socketInstance = null;
+  }
+
   if (!socketInstance) {
-    const token = getToken();
-    socketInstance = io("/", {
-      autoConnect: true,
+    const serverUrl = getServerUrl() || "/";
+    boundToken = currentToken;
+    socketInstance = io(serverUrl, {
+      autoConnect: Boolean(currentToken),
       reconnection: true,
-      reconnectionAttempts: 10,
-      reconnectionDelay: 2000,
-      auth: { token },
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1500,
+      reconnectionDelayMax: 5000,
+      auth: {
+        token: currentToken,
+        launchId: getCurrentLaunchId(),
+      },
       transports: ["websocket", "polling"],
     });
 
     socketInstance.on("connect", () => {
       console.log(`[Socket.io] Conectado ao servidor industrial (ID: ${socketInstance?.id})`);
+      // Reingressa automaticamente nas salas de setor após reconexões (ex.: desbloqueio do Windows)
+      for (const code of activeSectorRooms) {
+        socketInstance?.emit("join_sector", code);
+      }
+    });
+
+    socketInstance.on("session_revoked", (payload?: { reason?: string }) => {
+      console.warn("[Socket.io] Sessão revogada pelo servidor:", payload?.reason);
+      notifySessionUnauthorized(
+        payload?.reason || "Sua sessão foi encerrada ou seu acesso foi revogado."
+      );
     });
 
     socketInstance.on("disconnect", (reason) => {
@@ -25,6 +95,15 @@ export function getSocket(): Socket {
 
     socketInstance.on("connect_error", (error) => {
       console.error("[Socket.io] Erro de conexão:", error.message);
+      if (
+        error.message &&
+        error.message.includes("AUTHENTICATION_ERROR") &&
+        (error.message.includes("revogad") ||
+          error.message.includes("encerrada") ||
+          error.message.includes("inativo"))
+      ) {
+        notifySessionUnauthorized("Sua sessão foi encerrada ou seu acesso foi revogado.");
+      }
     });
   }
 
@@ -32,12 +111,11 @@ export function getSocket(): Socket {
 }
 
 export function joinSectorRoom(sectorCode: string): void {
+  activeSectorRooms.add(sectorCode);
   const socket = getSocket();
   if (socket.connected) {
     socket.emit("join_sector", sectorCode);
-  } else {
-    socket.once("connect", () => {
-      socket.emit("join_sector", sectorCode);
-    });
+  } else if (getToken() && !socket.active) {
+    socket.connect();
   }
 }

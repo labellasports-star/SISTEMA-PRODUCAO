@@ -29,6 +29,8 @@ import { universalSheetRouter } from "./routes/universalSheet.routes.js";
 import { catalogRouter } from "./routes/catalog.routes.js";
 
 import { verifyToken } from "./utils/security.js";
+import { bindSocketServerForSessions, validateAndTouchSession } from "./utils/sessionManager.js";
+import { getPublishedVersionInfo, resolveInstallerBinaryPath } from "./utils/appVersion.js";
 import { prisma } from "./prisma.js";
 
 dotenv.config();
@@ -48,7 +50,9 @@ export const io = new SocketIOServer(server, {
   },
 });
 
-// Middleware de autenticação obrigatória no handshake do Socket.io
+bindSocketServerForSessions(io);
+
+// Middleware de autenticação obrigatória no handshake do Socket.io (vinculado à mesma sessão da API)
 io.use(async (socket, next) => {
   try {
     const rawToken =
@@ -61,7 +65,29 @@ io.use(async (socket, next) => {
       );
     }
 
-    const payload = verifyToken(rawToken) as { userId: string };
+    const payload = verifyToken(rawToken) as {
+      userId: string;
+      sid?: string;
+      lid?: string;
+      iat?: number;
+    };
+
+    const clientLaunchId =
+      typeof socket.handshake.auth?.launchId === "string" ? socket.handshake.auth.launchId : null;
+
+    const sessionCheck = validateAndTouchSession({
+      sessionId: payload.sid,
+      userId: payload.userId,
+      tokenIssuedAtSec: payload.iat,
+      expectedLaunchId: clientLaunchId,
+    });
+
+    if (!sessionCheck.valid) {
+      return next(
+        new Error(`AUTHENTICATION_ERROR: ${sessionCheck.reason || "Sessão inválida ou encerrada."}`)
+      );
+    }
+
     const user = await prisma.user.findUnique({
       where: { id: payload.userId },
       include: { sector: true },
@@ -73,6 +99,8 @@ io.use(async (socket, next) => {
       );
     }
 
+    socket.data.sessionId = payload.sid;
+    socket.data.launchId = payload.lid || clientLaunchId || null;
     // Armazenar os dados autenticados do usuário de forma confiável
     socket.data.user = {
       id: user.id,
@@ -154,6 +182,33 @@ io.on("connection", (socket) => {
 app.use(cors());
 app.use(express.json());
 
+// Middleware de Restrição à Sub-rede Interna Autorizada da Fábrica (Defesa em Profundidade)
+const ALLOWED_IP_PREFIXES = [
+  "127.0.0.1",
+  "::1",
+  "::ffff:127.0.0.1",
+  "192.168.15.",
+  "::ffff:192.168.15.",
+  "10.",
+  "::ffff:10.",
+  "172.16.",
+  "192.168.",
+];
+
+app.use((req, res, next) => {
+  const remoteIp = req.socket.remoteAddress || req.ip || "";
+  const isAllowed = ALLOWED_IP_PREFIXES.some((prefix) => remoteIp.includes(prefix));
+
+  if (!isAllowed && process.env.NODE_ENV !== "test") {
+    console.warn(`[Segurança de Rede] Conexão bloqueada de IP não autorizado fora da rede fabril: ${remoteIp}`);
+    return res.status(403).json({
+      error: "Acesso bloqueado: Conexão restrita exclusivamente à sub-rede interna autorizada da Labella Sports (192.168.15.0/24).",
+      clientIp: remoteIp,
+    });
+  }
+  next();
+});
+
 // Detecção dinâmica de build estático do frontend (SPA) para produção / rede local
 const candidateDistDirs = [
   path.resolve(process.cwd(), "frontend", "dist"),
@@ -164,7 +219,17 @@ const frontendDistPath = candidateDistDirs.find((dir) =>
 );
 
 if (frontendDistPath) {
-  app.use(express.static(frontendDistPath));
+  app.use(
+    express.static(frontendDistPath, {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith("index.html")) {
+          res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+          res.setHeader("Pragma", "no-cache");
+          res.setHeader("Expires", "0");
+        }
+      },
+    })
+  );
 }
 
 // Request logger simples
@@ -178,8 +243,43 @@ app.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
     system: "PCP Industrial - Fábrica de Uniformes",
+    serverIp: "192.168.15.15",
+    port: 4000,
     timestamp: new Date().toISOString(),
     uptimeSeconds: Math.floor(process.uptime()),
+  });
+});
+
+// Endpoint de versão publicada para verificação obrigatória na abertura do aplicativo Windows
+app.get("/api/app-version", (_req, res) => {
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
+  res.json(getPublishedVersionInfo());
+});
+
+// Endpoint para download do instalador Windows pelas estações
+app.get(["/download/instalador", "/api/download/installer"], (_req, res) => {
+  const installerPath = resolveInstallerBinaryPath();
+  if (installerPath) {
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    return res.download(installerPath, "Instalador-PCP-Labella-Sports.exe");
+  }
+  return res.status(404).json({
+    error: "Instalador em fase de compilação ou ainda não gerado neste servidor.",
+  });
+});
+
+// Endpoint para identificação de rede do servidor central
+app.get("/api/server-info", (_req, res) => {
+  res.json({
+    system: "PCP Industrial - Fábrica de Uniformes Labella Sports",
+    status: "online",
+    serverIp: "192.168.15.15",
+    port: 4000,
+    networkUrl: "http://192.168.15.15:4000",
+    uptimeSeconds: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString(),
   });
 });
 

@@ -57,6 +57,11 @@ async function run() {
     "test/custom-model-budget.test.ts",
     "test/min-qty-pin-and-download.test.ts",
     "test/artwork-approval-flow.test.ts",
+    "test/grade-and-gender-flow.test.ts",
+    "test/grade-piece-customization.test.ts",
+    "test/quotation-edit-lock.test.ts",
+    "test/mandatory-update-manifest.test.ts",
+    "test/login-per-launch-session.test.ts",
     "test/end-to-end-pipeline.test.ts",
   ];
 

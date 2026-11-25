@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from "react";
 import {
-  Factory,
   Users,
   Scissors,
   History,
@@ -26,7 +25,18 @@ import {
   Truck,
   TrendingUp,
 } from "lucide-react";
-import { api, getToken, removeToken, setToken } from "./services/api.js";
+import {
+  api,
+  getToken,
+  removeToken,
+  setToken,
+  getServerUrl,
+  setServerUrl,
+  onSessionUnauthorized,
+  getSavedActiveTab,
+  setSavedActiveTab,
+} from "./services/api.js";
+import { getSocket, disconnectSocket } from "./services/socket.js";
 import { Sector, User, SewingPartner, AuditLog } from "./types.js";
 import { AdminDashboard } from "./components/AdminDashboard.tsx";
 import { PreVendaKanban } from "./components/PreVendaKanban.tsx";
@@ -173,6 +183,175 @@ export function App() {
   const [loginError, setLoginError] = useState("");
   const [isSubmittingLogin, setIsSubmittingLogin] = useState(false);
 
+  // Configuração do Servidor Central
+  const [showServerModal, setShowServerModal] = useState(false);
+  const [serverUrlInput, setServerUrlInput] = useState(
+    getServerUrl() ||
+      (typeof window !== "undefined"
+        ? `${window.location.protocol}//${window.location.hostname || "192.168.15.15"}:4000`
+        : "http://192.168.15.15:4000")
+  );
+  const [serverTestStatus, setServerTestStatus] = useState<{
+    success: boolean;
+    message: string;
+  } | null>(null);
+  const [isTestingServer, setIsTestingServer] = useState(false);
+
+  const handleTestServer = async () => {
+    setIsTestingServer(true);
+    setServerTestStatus(null);
+    try {
+      let target = serverUrlInput.trim().replace(/\/+$/, "");
+      if (!target.startsWith("http://") && !target.startsWith("https://")) {
+        target = `http://${target}`;
+      }
+      const t0 = performance.now();
+      const res = await fetch(`${target}/api/health`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      const elapsed = Math.round(performance.now() - t0);
+      if (res.ok) {
+        const json = await res.json().catch(() => ({}));
+        setServerTestStatus({
+          success: true,
+          message: `Conectado com sucesso ao PCP Industrial! Resposta em ${elapsed}ms (${
+            json.system || "OK"
+          }).`,
+        });
+      } else {
+        setServerTestStatus({
+          success: false,
+          message: `Servidor respondeu com status ${res.status}. Verifique o IP e a porta.`,
+        });
+      }
+    } catch (e: any) {
+      setServerTestStatus({
+        success: false,
+        message: `Não foi possível conectar: ${
+          e.message || "Tempo limite excedido ou rede inacessível."
+        }`,
+      });
+    } finally {
+      setIsTestingServer(false);
+    }
+  };
+
+  const handleSaveServer = () => {
+    setServerUrl(serverUrlInput);
+    setShowServerModal(false);
+    window.location.reload();
+  };
+
+  const handleResetServer = () => {
+    setServerUrl("");
+    setServerUrlInput(`http://${window.location.hostname || "192.168.15.15"}:4000`);
+    setShowServerModal(false);
+    window.location.reload();
+  };
+
+  const renderServerModal = () => {
+    if (!showServerModal) return null;
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+        <div className="w-full max-w-md rounded-2xl bg-slate-900 p-6 border border-slate-700 shadow-2xl">
+          <div className="flex items-center justify-between pb-4 border-b border-slate-800">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-black/60 border border-slate-700/60 p-1 shadow-inner">
+                <img
+                  src="/logo-pcp.svg"
+                  alt="Labella Sports"
+                  className="h-full w-full object-contain"
+                />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-white">Configurar Servidor Central</h3>
+                <p className="text-xs text-slate-400">PCP Industrial - Rede Local Labella Sports</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowServerModal(false)}
+              className="text-slate-400 hover:text-white text-lg p-1"
+            >
+              ✕
+            </button>
+          </div>
+
+          <div className="mt-4 space-y-4">
+            <div>
+              <label className="block text-xs font-medium uppercase tracking-wider text-slate-300 mb-1">
+                Endereço IP / URL do Servidor Central
+              </label>
+              <input
+                type="text"
+                value={serverUrlInput}
+                onChange={(e) => setServerUrlInput(e.target.value)}
+                placeholder="http://192.168.15.15:4000"
+                className="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2.5 text-white placeholder-slate-500 text-sm focus:border-sky-500 focus:outline-none"
+              />
+              <p className="mt-1 text-[11px] text-slate-400">
+                Endereço do computador da fábrica que atua como servidor central (ex: <code>http://192.168.15.15:4000</code>).
+              </p>
+            </div>
+
+            {serverTestStatus && (
+              <div
+                className={`flex items-start gap-2 rounded-lg p-3 text-xs border ${
+                  serverTestStatus.success
+                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                    : "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                }`}
+              >
+                {serverTestStatus.success ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
+                )}
+                <span>{serverTestStatus.message}</span>
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleTestServer}
+                disabled={isTestingServer}
+                className="flex-1 rounded-lg bg-slate-800 hover:bg-slate-700 px-3 py-2 text-xs font-semibold text-sky-400 border border-slate-700 transition disabled:opacity-50"
+              >
+                {isTestingServer ? "Testando..." : "Testar Conexão"}
+              </button>
+              <button
+                type="button"
+                onClick={handleResetServer}
+                className="rounded-lg bg-slate-800 hover:bg-slate-700 px-3 py-2 text-xs text-slate-400 border border-slate-700 transition"
+                title="Restaurar endereço padrão detectado"
+              >
+                Restaurar Padrão
+              </button>
+            </div>
+
+            <div className="pt-2 border-t border-slate-800 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setShowServerModal(false)}
+                className="flex-1 rounded-lg bg-slate-800 hover:bg-slate-700 py-2.5 text-xs font-semibold text-slate-300 transition"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveServer}
+                className="flex-1 rounded-lg bg-sky-600 hover:bg-sky-500 py-2.5 text-xs font-semibold text-white shadow transition"
+              >
+                Salvar e Conectar
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   // Modal novo usuário
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [newUserName, setNewUserName] = useState("");
@@ -207,7 +386,19 @@ export function App() {
   const [editModalError, setEditModalError] = useState("");
   const [userSearchTerm, setUserSearchTerm] = useState("");
 
-  // Checar autenticação inicial
+  // Escutar revogação de acesso ou encerramento remoto da sessão (API 401 ou Socket.IO session_revoked)
+  useEffect(() => {
+    const unsubscribe = onSessionUnauthorized((reason) => {
+      disconnectSocket();
+      setCurrentUser(null);
+      if (reason) {
+        setLoginError(reason);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Checar autenticação vinculada à abertura atual (suporta F5 sem restaurar sessões fechadas)
   useEffect(() => {
     async function checkAuth() {
       const token = getToken();
@@ -218,9 +409,15 @@ export function App() {
       try {
         const res = await api.getMe();
         setCurrentUser(res.user);
-        setActiveTab(getDefaultTabForUser(res.user));
-      } catch (err) {
+        const savedTab = getSavedActiveTab() as TabType | null;
+        if (savedTab && canAccessTab(savedTab, res.user)) {
+          setActiveTab(savedTab);
+        } else {
+          setActiveTab(getDefaultTabForUser(res.user));
+        }
+      } catch {
         removeToken();
+        disconnectSocket();
         setCurrentUser(null);
       } finally {
         setIsLoadingAuth(false);
@@ -228,6 +425,52 @@ export function App() {
     }
     checkAuth();
   }, []);
+
+  // Sincronizar aba atual no sessionStorage da janela aberta (preserva tela atual em F5)
+  useEffect(() => {
+    if (currentUser && activeTab) {
+      setSavedActiveTab(activeTab);
+    }
+  }, [currentUser, activeTab]);
+
+  // Manter conexão Socket.IO unificada e renovação transparente enquanto a janela permanecer aberta
+  // (resiste a minimizar, trocar de tela, F5 e bloqueio/desbloqueio do Windows)
+  useEffect(() => {
+    if (!currentUser) {
+      disconnectSocket();
+      return;
+    }
+
+    // Garante que o Socket.IO usa imediatamente a mesma sessão autenticada
+    getSocket();
+
+    const triggerSilentRefresh = () => {
+      if (document.visibilityState === "visible") {
+        api.refreshSessionIfNeeded(false).then((updatedUser) => {
+          if (updatedUser) {
+            setCurrentUser(updatedUser);
+          }
+        });
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      api.refreshSessionIfNeeded(false).then((updatedUser) => {
+        if (updatedUser) {
+          setCurrentUser(updatedUser);
+        }
+      });
+    }, 5 * 60 * 1000);
+
+    document.addEventListener("visibilitychange", triggerSilentRefresh);
+    window.addEventListener("focus", triggerSilentRefresh);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", triggerSilentRefresh);
+      window.removeEventListener("focus", triggerSilentRefresh);
+    };
+  }, [currentUser?.id]);
 
   // Carregar dados quando autenticado
   const loadData = async () => {
@@ -279,7 +522,10 @@ export function App() {
       const res = await api.login({ email: emailInput, password: passwordInput });
       setToken(res.token);
       setCurrentUser(res.user);
-      setActiveTab(getDefaultTabForUser(res.user));
+      const defaultTab = getDefaultTabForUser(res.user);
+      setActiveTab(defaultTab);
+      setSavedActiveTab(defaultTab);
+      setPasswordInput("");
     } catch (err: any) {
       setLoginError(err.message || "Falha ao realizar login.");
     } finally {
@@ -287,8 +533,9 @@ export function App() {
     }
   };
 
-  const handleLogout = () => {
-    removeToken();
+  const handleLogout = async () => {
+    await api.logout();
+    disconnectSocket();
     setCurrentUser(null);
   };
 
@@ -380,9 +627,19 @@ export function App() {
 
   if (isLoadingAuth) {
     return (
-      <div className="flex h-screen items-center justify-center bg-slate-950 text-slate-300">
-        <RefreshCw className="h-8 w-8 animate-spin text-sky-500" />
-        <span className="ml-3 font-semibold text-lg">Iniciando Sistema PCP Industrial...</span>
+      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-950 text-slate-300 p-6">
+        <div className="relative mb-6">
+          <img
+            src="/logo-pcp.svg"
+            alt="Labella Sports PCP Industrial"
+            className="h-28 w-28 object-contain drop-shadow-[0_10px_25px_rgba(204,0,20,0.25)]"
+          />
+        </div>
+        <div className="flex items-center gap-3">
+          <RefreshCw className="h-5 w-5 animate-spin text-[#CC0014]" />
+          <span className="font-semibold text-base text-slate-200">Iniciando Sistema PCP Industrial...</span>
+        </div>
+        <p className="mt-2 text-xs text-slate-500">Labella Sports • Sistema de Produção</p>
       </div>
     );
   }
@@ -392,15 +649,33 @@ export function App() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 p-4">
         <div className="w-full max-w-md rounded-2xl bg-slate-800/90 p-8 shadow-2xl border border-slate-700/60 backdrop-blur-md">
-          <div className="text-center mb-8">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-500/20 text-sky-400 border border-sky-500/30">
-              <Factory className="h-8 w-8" />
+          <div className="text-center mb-6">
+            <div className="mx-auto flex items-center justify-center mb-3">
+              <img
+                src="/logo-pcp.svg"
+                alt="Labella Sports PCP Industrial"
+                className="h-28 w-28 object-contain drop-shadow-[0_8px_20px_rgba(0,0,0,0.5)] transition-transform hover:scale-105 duration-200"
+              />
             </div>
-            <h1 className="mt-4 text-2xl font-bold tracking-tight text-white">PCP Industrial</h1>
+            <h1 className="text-2xl font-bold tracking-tight text-white">PCP Industrial</h1>
             <p className="mt-1 text-sm text-slate-400">Sistema de Gestão & Rastreabilidade de Uniformes</p>
-            <div className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-400 border border-emerald-500/20">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-              Servidor Central LAN Operante
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-400 border border-emerald-500/20">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                {getServerUrl() ? `Servidor: ${getServerUrl()}` : "Servidor LAN: 192.168.15.15:4000"}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setServerTestStatus(null);
+                  setShowServerModal(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-full bg-slate-700/60 hover:bg-slate-700 px-2.5 py-1 text-xs text-slate-300 border border-slate-600/50 transition cursor-pointer"
+                title="Configurar IP ou Endereço do Servidor Central"
+              >
+                <Server className="h-3 w-3 text-sky-400" />
+                Configurar
+              </button>
             </div>
           </div>
 
@@ -455,7 +730,7 @@ export function App() {
                   type="button"
                   onClick={() => {
                     setEmailInput("admin@fabrica.com");
-                    setPasswordInput("admin123");
+                    setPasswordInput("");
                   }}
                   className="p-2 rounded-lg bg-slate-900/80 hover:bg-slate-700/80 text-left border border-slate-700/70 flex flex-col transition"
                 >
@@ -466,7 +741,7 @@ export function App() {
                   type="button"
                   onClick={() => {
                     setEmailInput("gestor@fabrica.com");
-                    setPasswordInput("senhaSegura123");
+                    setPasswordInput("");
                   }}
                   className="p-2 rounded-lg bg-slate-900/80 hover:bg-slate-700/80 text-left border border-slate-700/70 flex flex-col transition"
                 >
@@ -477,7 +752,7 @@ export function App() {
                   type="button"
                   onClick={() => {
                     setEmailInput("vendedor@fabrica.com");
-                    setPasswordInput("senhaSegura123");
+                    setPasswordInput("");
                   }}
                   className="p-2 rounded-lg bg-slate-900/80 hover:bg-slate-700/80 text-left border border-slate-700/70 flex flex-col transition"
                 >
@@ -488,7 +763,7 @@ export function App() {
                   type="button"
                   onClick={() => {
                     setEmailInput("designer@fabrica.com");
-                    setPasswordInput("senhaSegura123");
+                    setPasswordInput("");
                   }}
                   className="p-2 rounded-lg bg-slate-900/80 hover:bg-slate-700/80 text-left border border-slate-700/70 flex flex-col transition"
                 >
@@ -499,7 +774,7 @@ export function App() {
                   type="button"
                   onClick={() => {
                     setEmailInput("sac@fabrica.com");
-                    setPasswordInput("senhaSegura123");
+                    setPasswordInput("");
                   }}
                   className="p-2 rounded-lg bg-slate-900/80 hover:bg-slate-700/80 text-left border border-slate-700/70 flex flex-col transition"
                 >
@@ -510,7 +785,7 @@ export function App() {
                   type="button"
                   onClick={() => {
                     setEmailInput("prediag@fabrica.com");
-                    setPasswordInput("senhaSegura123");
+                    setPasswordInput("");
                   }}
                   className="p-2 rounded-lg bg-slate-900/80 hover:bg-slate-700/80 text-left border border-slate-700/70 flex flex-col transition"
                 >
@@ -521,7 +796,7 @@ export function App() {
                   type="button"
                   onClick={() => {
                     setEmailInput("diagramacao@fabrica.com");
-                    setPasswordInput("senhaSegura123");
+                    setPasswordInput("");
                   }}
                   className="p-2 rounded-lg bg-slate-900/80 hover:bg-slate-700/80 text-left border border-slate-700/70 flex flex-col transition"
                 >
@@ -532,7 +807,7 @@ export function App() {
                   type="button"
                   onClick={() => {
                     setEmailInput("impressao@fabrica.com");
-                    setPasswordInput("senhaSegura123");
+                    setPasswordInput("");
                   }}
                   className="p-2 rounded-lg bg-slate-900/80 hover:bg-slate-700/80 text-left border border-slate-700/70 flex flex-col transition"
                 >
@@ -543,7 +818,7 @@ export function App() {
                   type="button"
                   onClick={() => {
                     setEmailInput("infesto@fabrica.com");
-                    setPasswordInput("senhaSegura123");
+                    setPasswordInput("");
                   }}
                   className="p-2 rounded-lg bg-slate-900/80 hover:bg-slate-700/80 text-left border border-slate-700/70 flex flex-col transition"
                 >
@@ -554,7 +829,7 @@ export function App() {
                   type="button"
                   onClick={() => {
                     setEmailInput("calandra@fabrica.com");
-                    setPasswordInput("senhaSegura123");
+                    setPasswordInput("");
                   }}
                   className="p-2 rounded-lg bg-slate-900/80 hover:bg-slate-700/80 text-left border border-slate-700/70 flex flex-col transition"
                 >
@@ -583,7 +858,20 @@ export function App() {
               </p>
             </div>
           )}
+
+          <div className="mt-4 pt-3 border-t border-slate-700/50 text-center">
+            <a
+              href="/download/instalador"
+              download="Instalador-PCP-Labella-Sports.exe"
+              className="inline-flex items-center gap-1.5 text-xs text-sky-400 hover:text-sky-300 transition"
+              title="Baixar instalador desktop para computadores da fábrica"
+            >
+              <Truck className="h-3.5 w-3.5 text-sky-400" />
+              <span>Baixar Aplicativo Windows (.exe) para esta Estação</span>
+            </a>
+          </div>
         </div>
+        {renderServerModal()}
       </div>
     );
   }
@@ -594,14 +882,18 @@ export function App() {
       {/* NAVBAR SUPERIOR */}
       <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/90 backdrop-blur-md px-4 sm:px-8 py-3 flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/20 text-sky-400 border border-sky-500/30">
-            <Factory className="h-6 w-6" />
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-black/60 border border-slate-700/60 p-1 shadow-inner">
+            <img
+              src="/logo-pcp.svg"
+              alt="Logo PCP Labella Sports"
+              className="h-full w-full object-contain"
+            />
           </div>
           <div>
             <h1 className="text-base sm:text-lg font-bold tracking-tight text-white flex items-center gap-2">
               PCP Industrial
-              <span className="rounded bg-sky-500/20 px-2 py-0.5 text-xs font-medium text-sky-400 border border-sky-500/30">
-                Fábrica de Uniformes
+              <span className="rounded bg-red-600/20 px-2 py-0.5 text-xs font-medium text-red-400 border border-red-500/30">
+                Labella Sports
               </span>
             </h1>
             <p className="text-xs text-slate-400 hidden sm:block">Gestão de Produção, Rastreabilidade & Operação por Setor</p>
@@ -610,10 +902,21 @@ export function App() {
 
         <div className="flex items-center gap-3">
           {/* Status do Servidor Local */}
-          <div className="hidden md:flex items-center gap-2 rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-slate-300 border border-slate-700">
+          <button
+            type="button"
+            onClick={() => {
+              setServerTestStatus(null);
+              setShowServerModal(true);
+            }}
+            title="Clique para Configurar ou Testar Conexão com o Servidor Central"
+            className="hidden md:flex items-center gap-2 rounded-lg bg-slate-800 hover:bg-slate-700/80 px-3 py-1.5 text-xs text-slate-300 border border-slate-700 transition cursor-pointer"
+          >
             <Server className="h-4 w-4 text-emerald-400" />
-            <span>Servidor LAN: <strong>Online</strong> (0.0.0.0:4000)</span>
-          </div>
+            <span>
+              Servidor LAN:{" "}
+              <strong>{getServerUrl() || "192.168.15.15:4000"}</strong>
+            </span>
+          </button>
 
           {/* Usuário Logado */}
           <div className="flex items-center gap-2 rounded-lg bg-slate-800/80 px-3 py-1.5 text-xs text-slate-200 border border-slate-700">
@@ -1689,6 +1992,8 @@ export function App() {
           </div>
         </div>
       )}
+      {/* Modal de Configuração do Servidor Central */}
+      {renderServerModal()}
     </div>
   );
 }

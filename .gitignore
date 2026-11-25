@@ -7,6 +7,8 @@ dist/
 .env.*
 !.env.example
 !.env.production.example
+*CREDENCIAIS*
+CONFIDENCIAL_*
 
 # Banco de Dados SQLite Local e Backups
 *.db
@@ -26,6 +28,8 @@ test_uploads/
 backend/test_uploads/
 backups/
 backend/backups/
+backups_preservados/
+backend/backups_preservados/
 backend/backup_*/
 scratch/
 

@@ -54,6 +54,13 @@ const GENDER_OPTIONS = [
   { value: "UNISSEX", label: "Unissex" },
 ];
 
+const genderLabels: Record<string, string> = {
+  MASCULINO: "Masculino",
+  FEMININO: "Feminino",
+  INFANTIL: "Infantil",
+  UNISSEX: "Unissex",
+};
+
 const INFANTIL_SIZES = ["2ANOS", "4ANOS", "6ANOS", "8ANOS", "10ANOS", "12ANOS", "14ANOS", "16ANOS"];
 const ADULT_SIZES = ["PP", "P", "M", "G", "GG", "XG", "X1", "X2", "X3", "X4", "X5", "X6"];
 
@@ -75,13 +82,28 @@ function isSizeCompatibleWithGender(size: string, gender: string): boolean {
   return false;
 }
 
+export interface PieceCustomization {
+  customName?: string;
+  customNumber?: string;
+}
+
 interface GradeRow {
   key: number;
   gender: string;
   size: string;
   quantity: string;
+  pieces?: PieceCustomization[];
   customName?: string;
   customNumber?: string;
+}
+
+function getPiecesForRow(row: GradeRow, count: number): PieceCustomization[] {
+  const existing = row.pieces || [];
+  const result: PieceCustomization[] = [];
+  for (let i = 0; i < count; i++) {
+    result.push(existing[i] || { customName: "", customNumber: "" });
+  }
+  return result;
 }
 
 interface SavedGradeItem {
@@ -172,11 +194,12 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
   const additionalSubtotal = additionalItems.reduce((sum, item) => sum + item.subtotal, 0);
   const totalQuantity = String(gradeQuantity + additionalQuantity);
 
-  const newGradeRow = (quantity = "", gender = "", size = ""): GradeRow => ({
+  const newGradeRow = (quantity = "", gender = "", size = "", pieces: PieceCustomization[] = []): GradeRow => ({
     key: ++nextGradeKey.current,
     gender,
     size,
     quantity,
+    pieces,
   });
 
   const updateGradeRow = (key: number, fields: Partial<GradeRow>) => {
@@ -189,7 +212,32 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
           updated.size = "";
         }
       }
+      if (fields.quantity !== undefined) {
+        const count = Math.max(0, parseInt(fields.quantity, 10) || 0);
+        const existingPieces = row.pieces || [];
+        const newPieces: PieceCustomization[] = [];
+        for (let i = 0; i < count; i++) {
+          newPieces.push(existingPieces[i] || { customName: "", customNumber: "" });
+        }
+        updated.pieces = newPieces;
+      }
       return updated;
+    }));
+  };
+
+  const updateGradePiece = (rowKey: number, pieceIndex: number, field: "customName" | "customNumber", value: string) => {
+    setGrade(rows => rows.map(row => {
+      if (row.key !== rowKey) return row;
+      const count = Math.max(0, parseInt(row.quantity, 10) || 0);
+      const pieces = getPiecesForRow(row, count);
+      pieces[pieceIndex] = {
+        ...pieces[pieceIndex],
+        [field]: value,
+      };
+      return {
+        ...row,
+        pieces,
+      };
     }));
   };
 
@@ -584,6 +632,10 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
   };
 
   const openEditModal = (quotation: any) => {
+    if (quotation.status === "CONVERTIDA_VENDA" || quotation.productionOrder) {
+      alert("A edição desta ficha pelo vendedor está bloqueada porque o pedido já foi convertido em Ordem de Produção (OP) e encaminhado ao SAC Interno.");
+      return;
+    }
     setSelectedQuotation(null);
     setIsEditMode(true);
     setEditingQuotationId(quotation.id);
@@ -618,14 +670,48 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     const firstItem = savedItems[0];
     if (firstItem) {
       const editableItems = savedItems.filter(item => isSameGradeProduct(item, firstItem));
-      setGrade(editableItems.map(item => ({
-        key: ++nextGradeKey.current,
-        gender: item.gender || "",
-        size: item.size || "",
-        quantity: String(item.quantity),
-        customName: item.customName ?? undefined,
-        customNumber: item.customNumber ?? undefined,
-      })));
+      const groupedMap = new Map<string, { gender: string; size: string; quantity: number; pieces: PieceCustomization[] }>();
+
+      for (const item of editableItems) {
+        const key = `${(item.gender || "").trim().toUpperCase()}_${(item.size || "").trim().toUpperCase()}`;
+        const existing = groupedMap.get(key);
+        const itemQty = item.quantity || 1;
+        const itemPieces: PieceCustomization[] = [];
+        for (let i = 0; i < itemQty; i++) {
+          itemPieces.push({
+            customName: i === 0 ? (item.customName || "") : "",
+            customNumber: i === 0 ? (item.customNumber ? String(item.customNumber) : "") : "",
+          });
+        }
+
+        if (existing) {
+          existing.quantity += itemQty;
+          existing.pieces.push(...itemPieces);
+        } else {
+          groupedMap.set(key, {
+            gender: item.gender || "",
+            size: item.size || "",
+            quantity: itemQty,
+            pieces: itemPieces,
+          });
+        }
+      }
+
+      if (groupedMap.size > 0) {
+        const reconstructedGrade: GradeRow[] = [];
+        for (const g of groupedMap.values()) {
+          reconstructedGrade.push({
+            key: ++nextGradeKey.current,
+            gender: g.gender,
+            size: g.size,
+            quantity: String(g.quantity),
+            pieces: g.pieces,
+          });
+        }
+        setGrade(reconstructedGrade);
+      } else {
+        setGrade([newGradeRow("", "", "")]);
+      }
       setAdditionalItems(savedItems.filter(item => !isSameGradeProduct(item, firstItem)));
       const notes = firstItem.customizationNotes || "";
       const hasTpu = notes.includes("TPU 3D") || notes.includes("Escudo");
@@ -759,8 +845,22 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
       const finalFabric = isCustomFabric ? customFabricName.trim() : selectedFabric;
       const finalCollar = isCustomCollar ? customCollarName.trim() : selectedCollar;
 
-      const itemsPayload = [
-        ...grade.map((row) => ({
+      const itemsPayload: any[] = [];
+      const hasNameCustomization = !!selectedCustomizations["Nome Individual"];
+      const hasNumberCustomization = !!selectedCustomizations["Número Individual"];
+
+      for (const row of grade) {
+        const rowQty = Number(row.quantity) || 1;
+        const rowCount = Math.max(1, rowQty);
+        const pieces = getPiecesForRow(row, rowCount);
+
+        const hasAnyCustomData = pieces.some(
+          (p) =>
+            (hasNameCustomization && p.customName && p.customName.trim() !== "") ||
+            (hasNumberCustomization && p.customNumber && p.customNumber.trim() !== "")
+        );
+
+        const commonData = {
           catalogProductId: isCustomProduct ? null : selectedProduct?.id || null,
           productModel: finalProductModel,
           isCustomModel: isCustomProduct,
@@ -771,17 +871,39 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
           customCollarName: isCustomCollar ? customCollarName.trim() : null,
           gender: row.gender,
           size: row.size.trim().toUpperCase(),
-          quantity: Number(row.quantity),
-          unitPrice: baseUnit,
-          subtotal: Number((effectiveUnit * Number(row.quantity)).toFixed(2)),
-          customName: row.customName,
-          customNumber: row.customNumber,
           fabricType: finalFabric || undefined,
           collarType: finalCollar || undefined,
           customizationNotes: customs.length > 0 ? customs.join(", ") : undefined,
-        })),
-        ...additionalItems.map(savedItemPayload),
-      ];
+        };
+
+        if (hasNameCustomization || hasNumberCustomization || hasAnyCustomData) {
+          // Desdobrar cada peça com sua personalização individual correspondente
+          for (const p of pieces) {
+            itemsPayload.push({
+              ...commonData,
+              quantity: 1,
+              unitPrice: baseUnit,
+              subtotal: effectiveUnit,
+              customName: hasNameCustomization && p.customName?.trim() ? p.customName.trim() : undefined,
+              customNumber: hasNumberCustomization && p.customNumber?.trim() ? p.customNumber.trim() : undefined,
+            });
+          }
+        } else {
+          // Manter item agrupado na linha se não houver personalização
+          itemsPayload.push({
+            ...commonData,
+            quantity: rowQty,
+            unitPrice: baseUnit,
+            subtotal: Number((effectiveUnit * rowQty).toFixed(2)),
+            customName: undefined,
+            customNumber: undefined,
+          });
+        }
+      }
+
+      for (const addIt of additionalItems) {
+        itemsPayload.push(savedItemPayload(addIt));
+      }
 
       // Anexos concluídos com sucesso para vincular à ficha
       const newAttachmentsPayload = uploadQueue
@@ -969,6 +1091,10 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     const i = Math.floor(Math.log(bytes) / Math.log(k));
     return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
   };
+
+  const hasNameCustomization = !!selectedCustomizations["Nome Individual"];
+  const hasNumberCustomization = !!selectedCustomizations["Número Individual"];
+  const showCustomizationFields = hasNameCustomization || hasNumberCustomization;
 
   return (
     <div className="space-y-6">
@@ -1328,77 +1454,145 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                   </div>
                 </div>
 
-                <fieldset className="space-y-2">
-                  <legend className="text-xs font-medium text-slate-300">Grade de tamanhos</legend>
-                  {grade.map((row, index) => (
-                    <div key={row.key} className="grid grid-cols-3 items-end gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
-                      <label className="text-xs text-slate-300">
-                        Gênero *
-                        <select
-                          aria-label={"Gênero da linha " + (index + 1)}
-                          required
-                          value={row.gender}
-                          onChange={event => updateGradeRow(row.key, { gender: event.target.value })}
-                          className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
-                        >
-                          <option value="" disabled>Selecione</option>
-                          {genderOptions.map(option => (
-                            <option key={option.value} value={option.value}>{option.label}</option>
-                          ))}
-                          {row.gender && !genderOptions.some(option => option.value === row.gender) && (
-                            <option value={row.gender}>
-                              {GENDER_OPTIONS.find(option => option.value === row.gender)?.label ?? row.gender}
-                            </option>
-                          )}
-                        </select>
-                      </label>
-                      <label className="text-xs text-slate-300">
-                        Tamanho *
-                        <select
-                          aria-label={"Tamanho da linha " + (index + 1)}
-                          required
-                          disabled={!row.gender}
-                          value={row.size}
-                          onChange={event => updateGradeRow(row.key, { size: event.target.value })}
-                          className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white disabled:opacity-40"
-                        >
-                          <option value="" disabled>
-                            {row.gender ? "Selecione o tamanho" : "Selecione o gênero 1º"}
-                          </option>
-                          {/* Preservar tamanho legado registrado em ficha antiga se ainda compatível */}
-                          {row.size && !getAvailableSizesForGender(row.gender).includes(row.size.toUpperCase()) && isSizeCompatibleWithGender(row.size, row.gender) && (
-                            <option value={row.size}>{row.size}</option>
-                          )}
-                          {getAvailableSizesForGender(row.gender).map(size => (
-                            <option key={size} value={size}>{size}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="text-xs text-slate-300">
-                        Quantidade *
-                        <input
-                          aria-label={"Quantidade da linha " + (index + 1)}
-                          type="number"
-                          required
-                          min={1}
-                          step={1}
-                          value={row.quantity}
-                          onChange={event => updateGradeRow(row.key, { quantity: event.target.value })}
-                          placeholder="Ex. 10"
-                          className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        aria-label={"Remover linha " + (index + 1)}
-                        disabled={grade.length === 1}
-                        onClick={() => setGrade(rows => rows.filter(item => item.key !== row.key))}
-                        className="inline-flex items-center justify-center rounded-lg border border-slate-700 px-2 py-2 text-slate-300 hover:text-rose-300 disabled:opacity-35"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  ))}
+                <fieldset className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <legend className="text-xs font-medium text-slate-300">Grade de tamanhos</legend>
+                    {!showCustomizationFields && (
+                      <span className="text-[10px] text-slate-500">
+                        Marque "Nome" ou "Número" nos opcionais abaixo para personalizar por peça
+                      </span>
+                    )}
+                  </div>
+                  {grade.map((row, index) => {
+                    const rowCount = Math.max(0, parseInt(row.quantity, 10) || 0);
+                    const rowPieces = getPiecesForRow(row, rowCount);
+
+                    return (
+                      <div key={row.key} className="rounded-lg bg-slate-900/50 border border-slate-800/80 p-2.5 space-y-2.5">
+                        <div className="grid grid-cols-3 items-end gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
+                          <label className="text-xs text-slate-300">
+                            Gênero *
+                            <select
+                              aria-label={"Gênero da linha " + (index + 1)}
+                              required
+                              value={row.gender}
+                              onChange={event => updateGradeRow(row.key, { gender: event.target.value })}
+                              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
+                            >
+                              <option value="" disabled>Selecione</option>
+                              {genderOptions.map(option => (
+                                <option key={option.value} value={option.value}>{option.label}</option>
+                              ))}
+                              {row.gender && !genderOptions.some(option => option.value === row.gender) && (
+                                <option value={row.gender}>
+                                  {GENDER_OPTIONS.find(option => option.value === row.gender)?.label ?? row.gender}
+                                </option>
+                              )}
+                            </select>
+                          </label>
+                          <label className="text-xs text-slate-300">
+                            Tamanho *
+                            <select
+                              aria-label={"Tamanho da linha " + (index + 1)}
+                              required
+                              disabled={!row.gender}
+                              value={row.size}
+                              onChange={event => updateGradeRow(row.key, { size: event.target.value })}
+                              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white disabled:opacity-40"
+                            >
+                              <option value="" disabled>
+                                {row.gender ? "Selecione o tamanho" : "Selecione o gênero 1º"}
+                              </option>
+                              {/* Preservar tamanho legado registrado em ficha antiga se ainda compatível */}
+                              {row.size && !getAvailableSizesForGender(row.gender).includes(row.size.toUpperCase()) && isSizeCompatibleWithGender(row.size, row.gender) && (
+                                <option value={row.size}>{row.size}</option>
+                              )}
+                              {getAvailableSizesForGender(row.gender).map(size => (
+                                <option key={size} value={size}>{size}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="text-xs text-slate-300">
+                            Quantidade *
+                            <input
+                              aria-label={"Quantidade da linha " + (index + 1)}
+                              type="number"
+                              required
+                              min={1}
+                              step={1}
+                              value={row.quantity}
+                              onChange={event => updateGradeRow(row.key, { quantity: event.target.value })}
+                              placeholder="Ex. 10"
+                              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-xs text-white"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            aria-label={"Remover linha " + (index + 1)}
+                            disabled={grade.length === 1}
+                            onClick={() => setGrade(rows => rows.filter(item => item.key !== row.key))}
+                            className="inline-flex items-center justify-center rounded-lg border border-slate-700 px-2 py-2 text-slate-300 hover:text-rose-300 disabled:opacity-35"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+
+                        {/* Campos de Personalização por Peça (Nome / Número) vinculados aos checkboxes */}
+                        {showCustomizationFields && rowCount > 0 && (
+                          <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 space-y-2">
+                            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
+                              <span className="flex items-center gap-1.5">
+                                <span className="inline-block h-2 w-2 rounded-full bg-sky-400" />
+                                Personalização por Peça ({rowCount} {rowCount === 1 ? "peça" : "peças"} · {genderLabels[row.gender.toUpperCase()] || row.gender || "Gênero"} / {row.size || "Tamanho"}):
+                              </span>
+                              <span className="text-[10px] font-normal text-sky-400">R$ 0,00 (sem acréscimo)</span>
+                            </div>
+                            <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                              {rowPieces.map((piece, pIdx) => (
+                                <div key={pIdx} className="flex flex-col sm:flex-row sm:items-center gap-2 rounded bg-slate-900/90 border border-slate-800 px-2.5 py-1.5 text-xs">
+                                  <span className="font-bold text-slate-300 shrink-0 min-w-[55px]">
+                                    Peça {pIdx + 1}:
+                                  </span>
+                                  {hasNameCustomization && (
+                                    <div className="flex-1 flex items-center gap-1.5">
+                                      <label htmlFor={`piece-name-${row.key}-${pIdx}`} className="text-[11px] text-slate-400 shrink-0">
+                                        Nome a estampar:
+                                      </label>
+                                      <input
+                                        id={`piece-name-${row.key}-${pIdx}`}
+                                        aria-label={`Nome a estampar da Peça ${pIdx + 1}`}
+                                        type="text"
+                                        value={piece.customName || ""}
+                                        onChange={(e) => updateGradePiece(row.key, pIdx, "customName", e.target.value)}
+                                        placeholder="Ex: SILVA"
+                                        className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white focus:border-sky-500 focus:outline-none"
+                                      />
+                                    </div>
+                                  )}
+                                  {hasNumberCustomization && (
+                                    <div className="flex-1 sm:max-w-[170px] flex items-center gap-1.5">
+                                      <label htmlFor={`piece-number-${row.key}-${pIdx}`} className="text-[11px] text-slate-400 shrink-0">
+                                        Número a estampar:
+                                      </label>
+                                      <input
+                                        id={`piece-number-${row.key}-${pIdx}`}
+                                        aria-label={`Número a estampar da Peça ${pIdx + 1}`}
+                                        type="text"
+                                        value={piece.customNumber || ""}
+                                        onChange={(e) => updateGradePiece(row.key, pIdx, "customNumber", e.target.value)}
+                                        placeholder="Ex: 07"
+                                        className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white focus:border-sky-500 focus:outline-none font-mono"
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                   <button type="button" onClick={addGradeRow} className="inline-flex items-center gap-1 text-xs font-semibold text-sky-300">
                     <Plus className="h-3.5 w-3.5" /> Adicionar tamanho
                   </button>
@@ -1788,14 +1982,20 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
               </div>
 
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => openEditModal(selectedQuotation)}
-                  className="flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-200 transition"
-                >
-                  <Edit className="h-3.5 w-3.5 text-sky-400" />
-                  Editar Ficha
-                </button>
+                {selectedQuotation.status !== "CONVERTIDA_VENDA" && !selectedQuotation.productionOrder ? (
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(selectedQuotation)}
+                    className="flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-200 transition"
+                  >
+                    <Edit className="h-3.5 w-3.5 text-sky-400" />
+                    Editar Ficha
+                  </button>
+                ) : (
+                  <span className="rounded bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
+                    Modo Consulta (OP Gerada)
+                  </span>
+                )}
 
                 <button
                   type="button"
@@ -2171,6 +2371,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                           <th className="p-2">Modelo</th>
                           <th className="p-2">Tecido / Gola</th>
                           <th className="p-2 text-center">Gênero / Tam.</th>
+                          <th className="p-2">Personalização</th>
                           <th className="p-2 text-center">Qtd</th>
                           <th className="p-2 text-right">Subtotal</th>
                         </tr>
@@ -2187,6 +2388,17 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                             </td>
                             <td className="p-2 text-center text-slate-300">
                               {GENDER_OPTIONS.find((g) => g.value === it.gender)?.label || it.gender || "Unissex"} / <span className="font-bold text-sky-400">{it.size || "M"}</span>
+                            </td>
+                            <td className="p-2 text-slate-300 font-mono text-xs">
+                              {it.customName || it.customNumber ? (
+                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-950/60 border border-sky-800/60 text-sky-300 text-[11px]">
+                                  {it.customName ? <span>Nome: <strong>{it.customName}</strong></span> : null}
+                                  {it.customName && it.customNumber ? <span>•</span> : null}
+                                  {it.customNumber ? <span>Nº: <strong>{it.customNumber}</strong></span> : null}
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">—</span>
+                              )}
                             </td>
                             <td className="p-2 text-center font-bold text-white">{it.quantity}</td>
                             <td className="p-2 text-right font-mono text-emerald-400">
@@ -2578,6 +2790,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                           <th className="p-2">Modelo</th>
                           <th className="p-2">Tecido / Gola</th>
                           <th className="p-2 text-center">Gênero / Tam.</th>
+                          <th className="p-2">Personalização</th>
                           <th className="p-2 text-center">Qtd</th>
                           <th className="p-2 text-right">Subtotal</th>
                         </tr>
@@ -2594,6 +2807,17 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                             </td>
                             <td className="p-2 text-center text-slate-300">
                               {GENDER_OPTIONS.find((g) => g.value === it.gender)?.label || it.gender || "Unissex"} / <span className="font-bold text-sky-400">{it.size || "M"}</span>
+                            </td>
+                            <td className="p-2 text-slate-300 font-mono text-xs">
+                              {it.customName || it.customNumber ? (
+                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-950/60 border border-sky-800/60 text-sky-300 text-[11px]">
+                                  {it.customName ? <span>Nome: <strong>{it.customName}</strong></span> : null}
+                                  {it.customName && it.customNumber ? <span>•</span> : null}
+                                  {it.customNumber ? <span>Nº: <strong>{it.customNumber}</strong></span> : null}
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">—</span>
+                              )}
                             </td>
                             <td className="p-2 text-center font-bold text-white">{it.quantity}</td>
                             <td className="p-2 text-right font-mono text-emerald-400">
@@ -2660,6 +2884,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                           <th className="p-2">Modelo</th>
                           <th className="p-2">Tecido / Gola</th>
                           <th className="p-2 text-center">Gênero / Tam.</th>
+                          <th className="p-2">Personalização</th>
                           <th className="p-2 text-center">Qtd</th>
                           <th className="p-2 text-right">Subtotal</th>
                         </tr>
@@ -2676,6 +2901,17 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                             </td>
                             <td className="p-2 text-center text-slate-300">
                               {GENDER_OPTIONS.find((g) => g.value === it.gender)?.label || it.gender || "Unissex"} / <span className="font-bold text-sky-400">{it.size || "M"}</span>
+                            </td>
+                            <td className="p-2 text-slate-300 font-mono text-xs">
+                              {it.customName || it.customNumber ? (
+                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-950/60 border border-sky-800/60 text-sky-300 text-[11px]">
+                                  {it.customName ? <span>Nome: <strong>{it.customName}</strong></span> : null}
+                                  {it.customName && it.customNumber ? <span>•</span> : null}
+                                  {it.customNumber ? <span>Nº: <strong>{it.customNumber}</strong></span> : null}
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">—</span>
+                              )}
                             </td>
                             <td className="p-2 text-center font-bold text-white">{it.quantity}</td>
                             <td className="p-2 text-right font-mono text-emerald-400">

@@ -2,6 +2,7 @@ import { Router, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { hashPassword, hashPin } from "../utils/security.js";
+import { revokeAllUserSessions } from "../utils/sessionManager.js";
 import { logAudit } from "../utils/audit.js";
 import { authenticateToken, requireAdmin, AuthenticatedRequest } from "../middleware/auth.js";
 
@@ -176,6 +177,16 @@ usersRouter.put("/:id", async (req: AuthenticatedRequest, res: Response): Promis
       data: updateData,
       include: { sector: true },
     });
+
+    // Se o acesso foi revogado (usuário desativado) ou a senha foi alterada, derruba imediatamente as sessões ativas
+    if (parseResult.data.isActive === false || Boolean(parseResult.data.password)) {
+      revokeAllUserSessions(
+        id,
+        parseResult.data.isActive === false
+          ? "Conta desativada pelo administrador."
+          : "Credenciais atualizadas pelo administrador; faça login novamente."
+      );
+    }
 
     await logAudit({
       userId: req.user!.id,

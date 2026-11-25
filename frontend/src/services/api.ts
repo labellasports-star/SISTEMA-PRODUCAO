@@ -1,21 +1,266 @@
-const API_URL = "/api";
+const SERVER_URL_STORAGE_KEY = "pcp_server_url";
+const LEGACY_LOCAL_TOKEN_KEY = "pcp_auth_token";
+const SESSION_TOKEN_KEY = "pcp_session_auth_token";
+const BOUND_LAUNCH_ID_KEY = "pcp_bound_launch_id";
+const TOKEN_REFRESHED_AT_KEY = "pcp_token_refreshed_at";
+const ACTIVE_TAB_SESSION_KEY = "pcp_active_tab";
+
+type TokenChangeListener = (token: string | null) => void;
+type UnauthorizedListener = (reason?: string) => void;
+
+const tokenListeners = new Set<TokenChangeListener>();
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+let activeRefreshPromise: Promise<any | null> | null = null;
+let unloadBeaconRegistered = false;
+
+function generateRandomId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID().replace(/-/g, "");
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/**
+ * Inicializa o vínculo de sessão por abertura (Login por Abertura):
+ * 1. Remove qualquer token legado em localStorage para impedir persistência entre fechamentos/reboots.
+ * 2. Vincula a sessão ao identificador único da abertura (?launch=...), invalidando qualquer estado
+ *    anterior caso uma nova abertura ocorra ou o navegador tente restaurar dados antigos.
+ * 3. Preserva pcp_server_url e preferências da estação em localStorage.
+ */
+function initializeLaunchBoundContext(): string {
+  try {
+    localStorage.removeItem(LEGACY_LOCAL_TOKEN_KEY);
+  } catch {
+    // Ignorar caso storage esteja restrito
+  }
+
+  let urlLaunchId: string | null = null;
+  let urlServerHint: string | null = null;
+  if (typeof window !== "undefined") {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      urlLaunchId = params.get("launch");
+      urlServerHint = params.get("srv");
+    } catch {
+      // Ignorar URL inválida
+    }
+  }
+
+  if (urlServerHint && urlServerHint.trim()) {
+    try {
+      if (!localStorage.getItem(SERVER_URL_STORAGE_KEY)) {
+        setServerUrl(urlServerHint);
+      }
+    } catch {
+      // Ignorar
+    }
+  }
+
+  try {
+    const existingLaunchId = sessionStorage.getItem(BOUND_LAUNCH_ID_KEY);
+    if (urlLaunchId && urlLaunchId.trim()) {
+      const cleanLaunch = urlLaunchId.trim();
+      if (existingLaunchId !== cleanLaunch) {
+        // Nova abertura detectada (ou tentativa de restaurar contexto diferente): limpa autenticação anterior
+        sessionStorage.removeItem(SESSION_TOKEN_KEY);
+        sessionStorage.removeItem(LEGACY_LOCAL_TOKEN_KEY);
+        sessionStorage.removeItem(TOKEN_REFRESHED_AT_KEY);
+        sessionStorage.removeItem(ACTIVE_TAB_SESSION_KEY);
+        sessionStorage.setItem(BOUND_LAUNCH_ID_KEY, cleanLaunch);
+      }
+      return cleanLaunch;
+    }
+
+    if (existingLaunchId && existingLaunchId.trim()) {
+      return existingLaunchId.trim();
+    }
+
+    const freshBrowserLaunch = `web_${generateRandomId()}`;
+    sessionStorage.setItem(BOUND_LAUNCH_ID_KEY, freshBrowserLaunch);
+    return freshBrowserLaunch;
+  } catch {
+    return `mem_${generateRandomId()}`;
+  }
+}
+
+const CURRENT_LAUNCH_ID = initializeLaunchBoundContext();
+
+function ensureWindowUnloadBeacon(): void {
+  if (unloadBeaconRegistered || typeof window === "undefined") return;
+  unloadBeaconRegistered = true;
+
+  window.addEventListener("pagehide", () => {
+    try {
+      const token = getToken();
+      if (!token) return;
+      const endpoint = `${getEffectiveApiUrl()}/auth/window-unload`;
+      const payload = JSON.stringify({ token, launchId: CURRENT_LAUNCH_ID });
+      if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+        const blob = new Blob([payload], { type: "text/plain;charset=UTF-8" });
+        navigator.sendBeacon(endpoint, blob);
+      } else {
+        fetch(endpoint, {
+          method: "POST",
+          body: payload,
+          headers: { "Content-Type": "text/plain;charset=UTF-8" },
+          keepalive: true,
+        }).catch(() => {});
+      }
+    } catch {
+      // Silencioso durante encerramento da janela
+    }
+  });
+}
+
+ensureWindowUnloadBeacon();
+
+export function getCurrentLaunchId(): string {
+  return CURRENT_LAUNCH_ID;
+}
+
+export function onSessionTokenChanged(listener: TokenChangeListener): () => void {
+  tokenListeners.add(listener);
+  return () => tokenListeners.delete(listener);
+}
+
+export function onSessionUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => unauthorizedListeners.delete(listener);
+}
+
+export function notifySessionUnauthorized(reason?: string): void {
+  removeToken();
+  for (const listener of unauthorizedListeners) {
+    try {
+      listener(reason);
+    } catch {
+      // Ignorar erro em listener
+    }
+  }
+}
+
+export function getSavedActiveTab(): string | null {
+  try {
+    return sessionStorage.getItem(ACTIVE_TAB_SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setSavedActiveTab(tab: string): void {
+  try {
+    sessionStorage.setItem(ACTIVE_TAB_SESSION_KEY, tab);
+  } catch {
+    // Ignorar
+  }
+}
+
+export function getServerUrl(): string {
+  try {
+    const custom = localStorage.getItem(SERVER_URL_STORAGE_KEY);
+    if (custom && custom.trim()) {
+      return custom.trim().replace(/\/+$/, "");
+    }
+  } catch {
+    // Ignorar
+  }
+  return "";
+}
+
+export function setServerUrl(url: string): void {
+  try {
+    if (!url || !url.trim()) {
+      localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+    } else {
+      let clean = url.trim().replace(/\/+$/, "");
+      if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+        clean = `http://${clean}`;
+      }
+      localStorage.setItem(SERVER_URL_STORAGE_KEY, clean);
+    }
+  } catch {
+    // Ignorar
+  }
+}
+
+export function getEffectiveApiUrl(): string {
+  const server = getServerUrl();
+  return server ? `${server}/api` : "/api";
+}
 
 export function getToken(): string | null {
-  return localStorage.getItem("pcp_auth_token");
+  try {
+    // Garante que nenhum resquício em localStorage seja usado
+    localStorage.removeItem(LEGACY_LOCAL_TOKEN_KEY);
+    const bound = sessionStorage.getItem(BOUND_LAUNCH_ID_KEY);
+    if (bound !== CURRENT_LAUNCH_ID) {
+      sessionStorage.removeItem(SESSION_TOKEN_KEY);
+      return null;
+    }
+    return sessionStorage.getItem(SESSION_TOKEN_KEY);
+  } catch {
+    return null;
+  }
 }
 
 export function setToken(token: string): void {
-  localStorage.setItem("pcp_auth_token", token);
+  try {
+    localStorage.removeItem(LEGACY_LOCAL_TOKEN_KEY);
+    sessionStorage.setItem(BOUND_LAUNCH_ID_KEY, CURRENT_LAUNCH_ID);
+    sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+    sessionStorage.setItem(TOKEN_REFRESHED_AT_KEY, String(Date.now()));
+  } catch {
+    // Ignorar
+  }
+  for (const listener of tokenListeners) {
+    try {
+      listener(token);
+    } catch {
+      // Ignorar
+    }
+  }
 }
 
 export function removeToken(): void {
-  localStorage.removeItem("pcp_auth_token");
+  try {
+    localStorage.removeItem(LEGACY_LOCAL_TOKEN_KEY);
+    sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    sessionStorage.removeItem(LEGACY_LOCAL_TOKEN_KEY);
+    sessionStorage.removeItem(TOKEN_REFRESHED_AT_KEY);
+    sessionStorage.removeItem(ACTIVE_TAB_SESSION_KEY);
+  } catch {
+    // Ignorar
+  }
+  for (const listener of tokenListeners) {
+    try {
+      listener(null);
+    } catch {
+      // Ignorar
+    }
+  }
+}
+
+function decodeJwtExpMs(token: string): number | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const json = atob(base64);
+    const payload = JSON.parse(json);
+    if (typeof payload.exp === "number") {
+      return payload.exp * 1000;
+    }
+  } catch {
+    // Ignorar falha de decode
+  }
+  return null;
 }
 
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    "X-PCP-Launch-Id": CURRENT_LAUNCH_ID,
     ...(options.headers as Record<string, string>),
   };
 
@@ -23,7 +268,8 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  const response = await fetch(`${API_URL}${endpoint}`, {
+  const apiBase = getEffectiveApiUrl();
+  const response = await fetch(`${apiBase}${endpoint}`, {
     ...options,
     headers,
   });
@@ -31,8 +277,8 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    if (response.status === 401) {
-      removeToken();
+    if (response.status === 401 && endpoint !== "/auth/login") {
+      notifySessionUnauthorized(data.error || "Sua sessão expirou ou foi encerrada. Faça login novamente.");
     }
     throw new Error(data.error || `Erro HTTP ${response.status}`);
   }
@@ -63,13 +309,78 @@ export const api = {
       method: "DELETE",
     }),
 
-  // Auth
+  // Auth & Ciclo de Sessão por Abertura
   login: (credentials: { email: string; password: string }) =>
-    request<{ token: string; user: any }>("/auth/login", {
+    request<{ token: string; sessionId?: string; launchId?: string | null; user: any }>("/auth/login", {
       method: "POST",
-      body: JSON.stringify(credentials),
+      body: JSON.stringify({
+        ...credentials,
+        launchId: CURRENT_LAUNCH_ID,
+      }),
     }),
-  getMe: () => request<{ user: any }>("/auth/me"),
+  getMe: () => request<{ user: any; sessionId?: string; launchId?: string | null }>("/auth/me"),
+  logout: async () => {
+    const currentToken = getToken();
+    removeToken();
+    if (!currentToken) return;
+    try {
+      await fetch(`${getEffectiveApiUrl()}/auth/logout`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${currentToken}`,
+          "X-PCP-Launch-Id": CURRENT_LAUNCH_ID,
+        },
+        body: JSON.stringify({ token: currentToken }),
+      });
+    } catch {
+      // Mesmo offline, a sessão local já foi removida
+    }
+  },
+  refreshSessionIfNeeded: async (force = false): Promise<any | null> => {
+    const currentToken = getToken();
+    if (!currentToken) return null;
+
+    if (!force) {
+      let lastRefreshed = 0;
+      try {
+        lastRefreshed = Number(sessionStorage.getItem(TOKEN_REFRESHED_AT_KEY) || "0");
+      } catch {
+        lastRefreshed = 0;
+      }
+      const now = Date.now();
+      const expMs = decodeJwtExpMs(currentToken);
+      const needsByTime = now - lastRefreshed >= 10 * 60 * 1000; // a cada 10 min de uso ativo
+      const needsByExp = expMs !== null && expMs - now <= 2 * 60 * 60 * 1000; // < 2h restantes
+      if (!needsByTime && !needsByExp) {
+        return null;
+      }
+    }
+
+    if (activeRefreshPromise) {
+      return activeRefreshPromise;
+    }
+
+    activeRefreshPromise = (async () => {
+      try {
+        const res = await request<{ token: string; user: any }>("/auth/refresh", {
+          method: "POST",
+        });
+        if (res?.token) {
+          setToken(res.token);
+        }
+        return res?.user || null;
+      } catch {
+        // Se foi 401 (revogação/logout), request() já disparou notifySessionUnauthorized.
+        // Se foi falha transitória de rede, preserva a sessão local até reconectar.
+        return null;
+      } finally {
+        activeRefreshPromise = null;
+      }
+    })();
+
+    return activeRefreshPromise;
+  },
   verifyPin: (pin: string) =>
     request<{ success: boolean; message: string }>("/auth/verify-pin", {
       method: "POST",
@@ -113,7 +424,6 @@ export const api = {
   checkHealth: () => request<any>("/health"),
 
   // --- ETAPA 2: MÓDULO COMERCIAL, DESIGN E SAC ---
-  // Customers
   getCustomers: (search = "") => request<any[]>(`/customers?search=${encodeURIComponent(search)}`),
   createCustomer: (customerData: any) =>
     request<any>("/customers", {
@@ -173,7 +483,9 @@ export const api = {
       formData.append("file", file);
 
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", `${API_URL}/files/upload/references`);
+      const apiBase = getEffectiveApiUrl();
+      xhr.open("POST", `${apiBase}/files/upload/references`);
+      xhr.setRequestHeader("X-PCP-Launch-Id", CURRENT_LAUNCH_ID);
 
       if (token) {
         xhr.setRequestHeader("Authorization", `Bearer ${token}`);
@@ -194,9 +506,12 @@ export const api = {
           if (xhr.status >= 200 && xhr.status < 300) {
             resolve(response);
           } else {
+            if (xhr.status === 401) {
+              notifySessionUnauthorized(response.error);
+            }
             reject(new Error(response.error || `Erro ${xhr.status} no upload.`));
           }
-        } catch (e: any) {
+        } catch {
           reject(new Error("Resposta inválida do servidor durante upload."));
         }
       };
@@ -213,12 +528,16 @@ export const api = {
     const token = getToken();
     const formData = new FormData();
     formData.append("file", file);
-    const response = await fetch(`${API_URL}/files/upload/reference`, {
+    const apiBase = getEffectiveApiUrl();
+    const headers: Record<string, string> = { "X-PCP-Launch-Id": CURRENT_LAUNCH_ID };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const response = await fetch(`${apiBase}/files/upload/reference`, {
       method: "POST",
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers,
       body: formData,
     });
     const data = await response.json().catch(() => ({}));
+    if (response.status === 401) notifySessionUnauthorized(data.error);
     if (!response.ok) throw new Error(data.error || "Falha no upload do arquivo de referência.");
     return data;
   },
@@ -227,12 +546,16 @@ export const api = {
     const token = getToken();
     const formData = new FormData();
     formData.append("file", file);
-    const response = await fetch(`${API_URL}/files/upload/artwork`, {
+    const apiBase = getEffectiveApiUrl();
+    const headers: Record<string, string> = { "X-PCP-Launch-Id": CURRENT_LAUNCH_ID };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const response = await fetch(`${apiBase}/files/upload/artwork`, {
       method: "POST",
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers,
       body: formData,
     });
     const data = await response.json().catch(() => ({}));
+    if (response.status === 401) notifySessionUnauthorized(data.error);
     if (!response.ok) throw new Error(data.error || "Falha no upload do arquivo de arte.");
     return data;
   },
@@ -398,20 +721,25 @@ export const api = {
       body: JSON.stringify({ pin, managerId }),
     }),
 
-  // Obter URL autenticada com token para tags <img> e previews seguros
+  // Obter URL autenticada com token da sessão atual para tags <img> e previews seguros
   getAuthenticatedFileUrl: (fileUrl: string): string => {
     if (!fileUrl) return "";
     const token = getToken();
     let cleanUrl = fileUrl.trim();
+    const server = getServerUrl();
     if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
       if (!cleanUrl.startsWith("/")) {
         cleanUrl = `/${cleanUrl}`;
       }
+      if (server) {
+        cleanUrl = `${server}${cleanUrl}`;
+      }
     }
     const separator = cleanUrl.includes("?") ? "&" : "?";
-    const withToken = token && !cleanUrl.includes("token=")
-      ? `${cleanUrl}${separator}token=${encodeURIComponent(token)}`
-      : cleanUrl;
+    const withToken =
+      token && !cleanUrl.includes("token=")
+        ? `${cleanUrl}${separator}token=${encodeURIComponent(token)}&launchId=${encodeURIComponent(CURRENT_LAUNCH_ID)}`
+        : cleanUrl;
     const inlineSep = withToken.includes("?") ? "&" : "?";
     return withToken.includes("inline=") ? withToken : `${withToken}${inlineSep}inline=1`;
   },
@@ -422,24 +750,33 @@ export const api = {
     const token = getToken();
 
     let cleanUrl = fileUrl.trim();
+    const server = getServerUrl();
     if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
       if (!cleanUrl.startsWith("/")) {
         cleanUrl = `/${cleanUrl}`;
       }
+      if (server) {
+        cleanUrl = `${server}${cleanUrl}`;
+      }
     }
 
     const separator = cleanUrl.includes("?") ? "&" : "?";
-    const authenticatedUrl = token ? `${cleanUrl}${separator}token=${encodeURIComponent(token)}` : cleanUrl;
+    const authenticatedUrl = token
+      ? `${cleanUrl}${separator}token=${encodeURIComponent(token)}&launchId=${encodeURIComponent(CURRENT_LAUNCH_ID)}`
+      : cleanUrl;
 
     try {
       const checkRes = await fetch(authenticatedUrl, {
         method: "HEAD",
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: {
+          "X-PCP-Launch-Id": CURRENT_LAUNCH_ID,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
       });
 
       if (!checkRes.ok) {
         if (checkRes.status === 401) {
-          alert("Sessão expirada ou não autenticada. Faça login novamente.");
+          notifySessionUnauthorized("Sessão expirada ou encerrada. Faça login novamente.");
           return;
         }
         if (checkRes.status === 403) {
