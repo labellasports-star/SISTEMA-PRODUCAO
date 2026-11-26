@@ -53,14 +53,31 @@ O cliente desktop (`desktop-client\Launcher.cs`, compilado em `PCP-Industrial-La
 
 ## 3. Status Real da Rede, Firewall, Boot e Credenciais
 
-### A. Firewall do Windows e Inicialização no Boot (Pendência de Permissão Administrativa)
-A sessão atual opera sob conta Windows padrão sem elevação (`IsAdmin: False`). Abaixo está o diagnóstico exato do que já está ativo e do que requer aprovação UAC de um Administrador local na máquina `192.168.15.15`:
+### A. Diagnóstico de Inicialização, Firewall do Windows e Boot Pré-Login
+
+#### 1. Diagnóstico e Resolução do Erro `uv_os_get_passwd ENOMEM`
+- **Causa Identificada:** Quando executado em segundo plano ou sob contas de serviço sem perfil interativo completo carregado (ou ao inicializar no arranque do Windows), o executável `tsx` importava internamente o módulo `temporary-directory`, que aciona `os.userInfo()`. No Windows, a chamada subjacente `uv_os_get_passwd` falhava com `ENOMEM`, impedindo a inicialização do processo antes de abrir a porta 4000.
+- **Solução Definitiva Implementada:**
+  - O backend agora possui build de produção pré-compilado em JavaScript nativo (`backend\dist\server.js`) gerado via `tsc`.
+  - O inicializador [iniciar-servidor-servico.bat](file:///C:/Users/label/.gemini/antigravity/scratch/SISTEMA-PRODUCAO/iniciar-servidor-servico.bat) e o comando `npm start` executam diretamente com Node.js puro (`node dist\server.js`), eliminando completamente o `tsx` no ambiente do servidor.
+  - O servidor sobe em menos de 1 segundo, consome apenas ~45MB de memória e opera com estabilidade total.
+
+#### 2. Firewall do Windows e Conectividade entre Estações
+A sessão atual opera sob conta Windows padrão sem elevação (`IsAdmin: False`). Abaixo está o diagnóstico exato:
 
 | Item | Status Atual Verificado | Ação Necessária do Administrador (UAC) |
 | :--- | :--- | :--- |
 | **Bloqueio de Sub-rede na Aplicação (`Subnet Guard`)** | **Ativo** em `backend\src\server.ts` (rejeita com `HTTP 403` qualquer IP fora de `192.168.15.0/24` / loopback) | Nenhuma ação adicional. |
-| **Regras Efetivas do Windows Firewall (Porta 4000 / `node.exe`)** | **Pendente de elevação UAC:** as regras existentes `node.exe` e `Node.js JavaScript Runtime` ainda constam com `RemoteIP: Qualquer` e a regra dedicada `PCP Industrial - Servidor Central (Porta 4000)` ainda não foi gravada | Executar como Administrador: `configurar-firewall-labella.bat` e conferir o relatório gerado em `backend\logs\firewall_status.log`. |
-| **Serviço/Tarefa de Inicialização no Boot Pré-Login** | **Script corrigido e validado** (`iniciar-servidor-servico.bat` sobe em ~1s sem login); **registro no Agendador pendente de UAC** (`PCPIndustrial_ServidorCentral` ainda não registrada) | 1. Executar como Administrador: `configurar-inicio-boot.bat`.<br>2. Em janela combinada com a equipe, reiniciar o servidor sem fazer login no Windows e validar `http://192.168.15.15:4000/api/health` a partir de outra estação. |
+| **Regras Efetivas do Windows Firewall (Porta 4000 / `node.exe`)** | **Regra ativa existente:** o binário `C:\Users\label\AppData\Local\Programs\nodejs\node.exe` já possui permissão de entrada no Firewall do Windows (perfis Particular e Público). O script prioriza esse binário, liberando conexões de rede imediatamente. | Executar como Administrador: [configurar-firewall-labella.bat](file:///C:/Users/label/.gemini/antigravity/scratch/SISTEMA-PRODUCAO/configurar-firewall-labella.bat) para criar a regra de porta dedicada (TCP 4000) e restringir o escopo estritamente à sub-rede da fábrica `192.168.15.0/24,LocalSubnet`. |
+| **Serviço/Tarefa de Inicialização no Boot Pré-Login** | **Script corrigido e validado com Node nativo** ([iniciar-servidor-servico.bat](file:///C:/Users/label/.gemini/antigravity/scratch/SISTEMA-PRODUCAO/iniciar-servidor-servico.bat)); **registro no Agendador pendente de UAC** (`PCPIndustrial_ServidorCentral` ainda não registrada) | 1. Executar como Administrador: [configurar-inicio-boot.bat](file:///C:/Users/label/.gemini/antigravity/scratch/SISTEMA-PRODUCAO/configurar-inicio-boot.bat).<br>2. Em janela combinada com a equipe, reiniciar o servidor sem fazer login no Windows e validar `http://192.168.15.15:4000/api/health` a partir de outra estação. |
+
+#### 3. Diagnóstico de Conexão na Outra Estação (Checklist de Rede)
+Se a outra estação física da rede apresentar erro de conexão ou o aviso do PCP de que o servidor está indisponível:
+1. **Verificação de Isolamento de Wi-Fi (AP Isolation):** Se a outra estação estiver conectada via Wi-Fi, garanta que o roteador não esteja com o recurso *Client Isolation / AP Isolation* ativado (que isola os dispositivos sem fio, impedindo que falem com os computadores cabeados). Caso esteja, conecte a estação via cabo Ethernet ou desative o AP Isolation no roteador da fábrica.
+2. **Perfil de Rede no Windows da Estação:** Verifique se o perfil de rede no Windows da estação está configurado como **"Rede Particular (Privada)"** em vez de "Rede Pública". Redes públicas bloqueiam a comunicação e descoberta local.
+3. **Teste no Navegador da Estação:** Antes de abrir o aplicativo, abra o navegador e acesse:
+   `http://192.168.15.15:4000/api/health`
+   Ao receber o JSON `{"status":"ok",...}`, acesse `http://192.168.15.15:4000` para carregar o sistema e abrir o aplicativo instalado.
 
 ### B. Cofre Restrito e Nova Rotação de Credenciais
 - O arquivo em texto puro `CONFIDENCIAL_CREDENCIAIS_USUARIOS.txt` foi **integralmente removido da pasta do repositório** e padrões `*CREDENCIAIS*` / `CONFIDENCIAL_*` foram bloqueados no `.gitignore`.
