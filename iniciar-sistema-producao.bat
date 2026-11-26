@@ -19,9 +19,22 @@ if not exist "frontend\dist\index.html" (
     cd ..
 )
 
-REM 2. Inicia o backend em modo producao (que serve a API e o Frontend estatico)
+REM 2. Verifica se o build compilado do backend existe
+if not exist "backend\dist\server.js" (
+    echo [Aviso] Build compilado do backend nao encontrado. Compilando TypeScript...
+    cd backend
+    call npm.cmd run build
+    if errorlevel 1 (
+        echo [Erro] Falha ao compilar backend. Verifique os erros acima.
+        pause
+        exit /b 1
+    )
+    cd ..
+)
+
+REM 3. Inicia o backend em modo producao (que serve a API e o Frontend estatico via node nativo)
 cd backend
-echo [Status] Inicializando backend em modo de producao...
+echo [Status] Inicializando backend em modo de producao via Node.js...
 call npm.cmd start
 
 pause
