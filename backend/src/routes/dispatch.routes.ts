@@ -3,7 +3,10 @@ import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { authenticateToken, AuthenticatedRequest } from "../middleware/auth.js";
 import { verifyPin, generateDigitalSignature } from "../utils/security.js";
+import { canUserAccessAnySector, canUserAccessSector, isRestrictedGestor } from "../utils/sectorAccess.js";
 import { logAudit } from "../utils/audit.js";
+import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
+import { getCanonicalDisplayForBatch, resolveOpBatchByIdentifier } from "../utils/batchNumbering.js";
 import { io } from "../server.js";
 
 export const dispatchRouter = Router();
@@ -97,23 +100,16 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
       });
     }
 
-    // 2. RBAC estrito: Apenas operadores do setor de Despache, GESTOR ou ADMIN
-    if (user.role !== "ADMIN" && user.role !== "GESTOR") {
-      if (user.role !== "OPERADOR") {
-        return res.status(403).json({
-          error: `Acesso negado: O perfil '${user.role}' não possui permissão para despachar lotes de produção.`,
-        });
-      }
-
-      const isUserInDespache =
-        user.sectorCode === "DESPACHE_OFICINA" ||
-        (user as any).sectorSequence === 11;
-
-      if (!isUserInDespache) {
-        return res.status(403).json({
-          error: `Acesso negado: Você pertence a '${user.sectorCode || "Nenhum"}' e não pode realizar despaches no setor 'Despache para Oficina'.`,
-        });
-      }
+    // 2. RBAC estrito: Apenas operadores do setor de Despache, GESTOR autorizado ou ADMIN
+    if (user.role !== "ADMIN" && user.role !== "GESTOR" && user.role !== "OPERADOR") {
+      return res.status(403).json({
+        error: `Acesso negado: O perfil '${user.role}' não possui permissão para despachar lotes de produção.`,
+      });
+    }
+    if (!canUserAccessSector(user, "DESPACHE_OFICINA")) {
+      return res.status(403).json({
+        error: `Acesso negado: Você não possui permissão para realizar despaches no setor 'Despache para Oficina'.`,
+      });
     }
 
     // 3. Validação do PIN de assinatura digital do operador
@@ -178,9 +174,10 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
       timestamp: nowIso,
     });
 
-    // 10. Payload estruturado para QR Code
+    // 10. Payload estruturado para QR Code (inclui batchId imutável para abrir o lote mesmo após renumerações)
     const qrPayload = JSON.stringify({
       manifestNumber,
+      batchId: batch.id,
       batchNumber: batch.batchNumber,
       opNumber: batch.productionOrder.opNumber,
       customerName: batch.productionOrder.customer?.companyName || "Cliente",
@@ -295,20 +292,39 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
       userAgent: req.headers["user-agent"],
     });
 
-    // 13. Notificação via Socket.io
-    io.to("sector_DESPACHE_OFICINA")
+    // 13. Notificação via Socket.io para origem (Setor 11), destino (Setor 12) e gestão
+    const dispatchEventPayload = {
+      manifestNumber: result.manifest.manifestNumber,
+      opId: batch.productionOrderId,
+      batchId: batch.id,
+      batchNumber: batch.batchNumber,
+      opNumber: batch.productionOrder.opNumber,
+      fromSectorCode: "DESPACHE_OFICINA",
+      toSectorCode: "COSTURA",
+      partnerName: partner.name,
+      totalQuantity: batch.quantity,
+      dispatchedBy: user.name,
+    };
+
+    const dispatchEmitter = io
+      .to("sector_DESPACHE_OFICINA")
       .to("sector_COSTURA")
       .to("sector_ADMIN")
-      .to("sector_GESTAO")
-      .emit("batch_dispatched", {
-        manifestNumber: result.manifest.manifestNumber,
-        batchId: batch.id,
-        batchNumber: batch.batchNumber,
-        opNumber: batch.productionOrder.opNumber,
-        partnerName: partner.name,
-        totalQuantity: batch.quantity,
-        dispatchedBy: user.name,
-      });
+      .to("sector_GESTAO");
+
+    dispatchEmitter.emit("batch_dispatched", dispatchEventPayload);
+    dispatchEmitter.emit("batch_moved", dispatchEventPayload);
+
+    emitOpTrackingUpdate(io, {
+      opId: batch.productionOrderId,
+      opNumber: batch.productionOrder.opNumber,
+      batchId: batch.id,
+      batchNumber: batch.batchNumber,
+      eventType: "BATCH_DISPATCHED",
+      fromSectorCode: "DESPACHE_OFICINA",
+      toSectorCode: "COSTURA",
+      batchStatus: "WAITING",
+    });
 
     return res.status(201).json({
       message: `Lote ${batch.batchNumber} despachado com sucesso para ${partner.name}! Romaneio ${result.manifest.manifestNumber} gerado.`,
@@ -329,6 +345,13 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
 dispatchRouter.get("/dispatch/manifests/:id", async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
+    const user = req.user!;
+    if (user.role === "GESTOR" && isRestrictedGestor(user) && !canUserAccessAnySector(user, ["DESPACHE_OFICINA", "COSTURA"])) {
+      return res.status(403).json({
+        error: "Acesso negado: Você não possui vínculo com os setores de Despache ou Costura para consultar romaneios de envio.",
+      });
+    }
+
     const manifest = await prisma.dispatchManifest.findUnique({
       where: { id },
       include: {
@@ -367,14 +390,40 @@ dispatchRouter.get("/dispatch/manifests/:id", async (req: AuthenticatedRequest, 
 dispatchRouter.get("/dispatch/manifests/by-batch/:batchId", async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { batchId } = req.params;
+    const user = req.user!;
+    if (user.role === "GESTOR" && isRestrictedGestor(user) && !canUserAccessAnySector(user, ["DESPACHE_OFICINA", "COSTURA"])) {
+      return res.status(403).json({
+        error: "Acesso negado: Você não possui vínculo com os setores de Despache ou Costura para consultar romaneios de envio.",
+      });
+    }
+
+    const resolvedBatch = await resolveOpBatchByIdentifier(batchId);
+    const targetBatchId = resolvedBatch?.id || batchId;
+
     const manifest = await prisma.dispatchManifest.findFirst({
-      where: { opBatchId: batchId },
+      where: { opBatchId: targetBatchId },
       orderBy: { createdAt: "desc" },
       include: {
         sewingPartner: true,
         createdBy: { select: { id: true, name: true, role: true } },
         lastReprintBy: { select: { id: true, name: true, role: true } },
-        productionOrder: { include: { customer: true } },
+        opBatch: {
+          include: { currentSector: true },
+        },
+        productionOrder: {
+          include: {
+            customer: true,
+            batches: {
+              select: {
+                id: true,
+                batchNumber: true,
+                subdivisionCode: true,
+                parentBatchId: true,
+                createdAt: true,
+              },
+            },
+          },
+        },
       },
     });
 
@@ -382,7 +431,25 @@ dispatchRouter.get("/dispatch/manifests/by-batch/:batchId", async (req: Authenti
       return res.status(404).json({ error: "Nenhum romaneio de envio encontrado para este lote." });
     }
 
-    return res.json(manifest);
+    const canonical =
+      manifest.opBatch && manifest.productionOrder
+        ? getCanonicalDisplayForBatch(
+            manifest.productionOrder.opNumber,
+            manifest.opBatch.id,
+            manifest.productionOrder.batches
+          )
+        : null;
+
+    return res.json({
+      ...manifest,
+      opBatch: manifest.opBatch
+        ? {
+            ...manifest.opBatch,
+            batchNumber: canonical?.batchNumber || manifest.opBatch.batchNumber,
+            subdivisionCode: canonical?.subdivisionCode || manifest.opBatch.subdivisionCode,
+          }
+        : manifest.opBatch,
+    });
   } catch (err: any) {
     console.error("Erro ao consultar romaneio por lote:", err);
     return res.status(500).json({ error: "Erro ao buscar romaneio do lote." });
@@ -404,8 +471,14 @@ dispatchRouter.post("/dispatch/manifests/:id/reprint", async (req: Authenticated
     const parseResult = reprintSchema.safeParse(req.body);
     const reason = parseResult.success && parseResult.data.reason ? parseResult.data.reason : "Reimpressão solicitada";
 
-    // RBAC: Despache, Gestor ou Admin
-    if (user.role !== "ADMIN" && user.role !== "GESTOR") {
+    // RBAC: Despache, Costura, Gestor autorizado ou Admin
+    if (user.role === "GESTOR" && isRestrictedGestor(user)) {
+      if (!canUserAccessAnySector(user, ["DESPACHE_OFICINA", "COSTURA"])) {
+        return res.status(403).json({
+          error: "Acesso negado: Você não possui vínculo com os setores de Despache ou Costura para reimprimir romaneios de envio.",
+        });
+      }
+    } else if (user.role !== "ADMIN" && user.role !== "GESTOR") {
       const isDespacheOp =
         user.role === "OPERADOR" &&
         (user.sectorCode === "DESPACHE_OFICINA" || user.sectorCode === "COSTURA");
@@ -471,6 +544,13 @@ dispatchRouter.post("/dispatch/manifests/:id/reprint", async (req: Authenticated
 dispatchRouter.get("/dispatch/manifests/:id/qr-code", async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
+    const user = req.user!;
+    if (user.role === "GESTOR" && isRestrictedGestor(user) && !canUserAccessAnySector(user, ["DESPACHE_OFICINA", "COSTURA"])) {
+      return res.status(403).json({
+        error: "Acesso negado: Você não possui vínculo com os setores de Despache ou Costura para consultar QR Code de romaneios.",
+      });
+    }
+
     const manifest = await prisma.dispatchManifest.findUnique({
       where: { id },
       select: { manifestNumber: true, qrPayload: true, digitalSignatureHash: true },

@@ -5,6 +5,7 @@ export interface ActiveSessionRecord {
   sessionId: string;
   userId: string;
   launchId: string | null;
+  revocationEpoch: number;
   createdAt: number;
   lastActivityAt: number;
   unloadedAt: number | null;
@@ -23,6 +24,7 @@ const RELOAD_GRACE_MS = Number(process.env.PCP_RELOAD_GRACE_MS) || 12_000;
 
 const sessions = new Map<string, ActiveSessionRecord>();
 const userRevokedBefore = new Map<string, number>();
+const userRevocationEpoch = new Map<string, number>();
 let boundIo: SocketIOServer | null = null;
 
 export function bindSocketServerForSessions(io: SocketIOServer): void {
@@ -35,10 +37,12 @@ export function createLaunchBoundSession(params: {
 }): ActiveSessionRecord {
   const now = Date.now();
   const sessionId = crypto.randomUUID();
+  const currentEpoch = userRevocationEpoch.get(params.userId) ?? 0;
   const record: ActiveSessionRecord = {
     sessionId,
     userId: params.userId,
     launchId: params.launchId ? params.launchId.trim() : null,
+    revocationEpoch: currentEpoch,
     createdAt: now,
     lastActivityAt: now,
     unloadedAt: null,
@@ -56,16 +60,15 @@ export function validateAndTouchSession(params: {
 }): { valid: boolean; reason?: string } {
   const now = Date.now();
 
-  // Verifica revogação global do usuário (ex.: desativação de conta ou troca de senha)
-  const revokedTimestamp = userRevokedBefore.get(params.userId);
-  if (revokedTimestamp && params.tokenIssuedAtSec) {
-    if (params.tokenIssuedAtSec * 1000 < revokedTimestamp) {
-      return { valid: false, reason: "Acesso revogado ou credenciais alteradas." };
-    }
-  }
-
-  // Compatibilidade com tokens internos gerados diretamente em suítes unitárias sem sid
+  // Compatibilidade com tokens internos gerados diretamente em suítes unitárias sem sid:
+  // valida apenas contra o carimbo global de revogação.
   if (!params.sessionId) {
+    const revokedTimestamp = userRevokedBefore.get(params.userId);
+    if (revokedTimestamp && params.tokenIssuedAtSec) {
+      if (params.tokenIssuedAtSec * 1000 < revokedTimestamp) {
+        return { valid: false, reason: "Acesso revogado ou credenciais alteradas." };
+      }
+    }
     return { valid: true };
   }
 
@@ -80,6 +83,17 @@ export function validateAndTouchSession(params: {
 
   if (session.revokedAt !== null) {
     return { valid: false, reason: session.revokeReason || "Sessão encerrada." };
+  }
+
+  // Validação por geração monotônica de revogação:
+  // impede o falso-positivo de 401 quando um novo login ocorre no mesmo segundo (mesmo `iat`)
+  // logo após revokeAllUserSessions, garantindo que sessões antigas continuem 100% revogadas
+  // e novas sessões criadas depois da revogação funcionem imediatamente.
+  const currentEpoch = userRevocationEpoch.get(params.userId) ?? 0;
+  if (session.revocationEpoch < currentEpoch) {
+    session.revokedAt = now;
+    session.revokeReason = "Acesso revogado ou credenciais alteradas.";
+    return { valid: false, reason: session.revokeReason };
   }
 
   // Se o cliente informou um launchId na abertura, ele deve coincidir com o launchId vinculado à sessão
@@ -138,6 +152,7 @@ export function revokeAllUserSessions(
 ): void {
   const now = Date.now();
   userRevokedBefore.set(userId, now);
+  userRevocationEpoch.set(userId, (userRevocationEpoch.get(userId) ?? 0) + 1);
 
   for (const [, session] of sessions) {
     if (session.userId === userId && session.revokedAt === null) {

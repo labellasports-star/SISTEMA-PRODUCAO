@@ -4,14 +4,85 @@ const SESSION_TOKEN_KEY = "pcp_session_auth_token";
 const BOUND_LAUNCH_ID_KEY = "pcp_bound_launch_id";
 const TOKEN_REFRESHED_AT_KEY = "pcp_token_refreshed_at";
 const ACTIVE_TAB_SESSION_KEY = "pcp_active_tab";
+const ACCEPTED_VERSION_STORAGE_KEY = "pcp_accepted_web_version";
+
+export interface AppVersionManifest {
+  system?: string;
+  webVersion: string;
+  webBaseVersion?: string;
+  webBuildHash?: string;
+  serverBuildHash?: string;
+  systemRevision?: string;
+  webBundleFile?: string | null;
+  desktopVersion?: string;
+  latestInstallerVersion?: string;
+  manualDesktopUpgradeAvailable?: boolean;
+  publishedAt?: string;
+  timestamp?: string;
+}
+
+export interface MandatoryUpdateState {
+  updateRequired: boolean;
+  currentVersion: string;
+  requiredVersion: string;
+  publishedAt?: string;
+  reason?: string;
+  unreachable?: boolean;
+  serverInfo?: AppVersionManifest;
+}
 
 type TokenChangeListener = (token: string | null) => void;
 type UnauthorizedListener = (reason?: string) => void;
+type UpdateRequiredListener = (info: MandatoryUpdateState) => void;
 
 const tokenListeners = new Set<TokenChangeListener>();
 const unauthorizedListeners = new Set<UnauthorizedListener>();
+const updateRequiredListeners = new Set<UpdateRequiredListener>();
 let activeRefreshPromise: Promise<any | null> | null = null;
 let unloadBeaconRegistered = false;
+let bootServerWebVersion: string | null = null;
+
+export function detectRunningWebBundle(): string | null {
+  if (typeof document === "undefined") return null;
+  try {
+    const scripts = Array.from(document.querySelectorAll('script[type="module"][src]'));
+    for (const s of scripts) {
+      const src = s.getAttribute("src") || "";
+      const match = src.match(/assets\/(index-[A-Za-z0-9_-]+\.js)/);
+      if (match) return match[1];
+    }
+  } catch {
+    // Ignorar
+  }
+  return null;
+}
+
+function getStoredAcceptedWebVersion(): string | null {
+  try {
+    const v = localStorage.getItem(ACCEPTED_VERSION_STORAGE_KEY);
+    return v && v.trim() ? v.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function setStoredAcceptedWebVersion(version: string): void {
+  try {
+    localStorage.setItem(ACCEPTED_VERSION_STORAGE_KEY, version);
+  } catch {
+    // Ignorar
+  }
+}
+
+function getUrlVersionParam(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const v = new URLSearchParams(window.location.search).get("v");
+    return v && v.trim() ? v.trim() : null;
+  } catch {
+    return null;
+  }
+}
 
 function generateRandomId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -126,6 +197,139 @@ export function onSessionTokenChanged(listener: TokenChangeListener): () => void
 export function onSessionUnauthorized(listener: UnauthorizedListener): () => void {
   unauthorizedListeners.add(listener);
   return () => unauthorizedListeners.delete(listener);
+}
+
+export function onUpdateRequired(listener: UpdateRequiredListener): () => void {
+  updateRequiredListeners.add(listener);
+  return () => updateRequiredListeners.delete(listener);
+}
+
+export function notifyUpdateRequired(info: MandatoryUpdateState): void {
+  for (const listener of updateRequiredListeners) {
+    try {
+      listener(info);
+    } catch {
+      // Ignorar erro em listener
+    }
+  }
+}
+
+export async function fetchServerAppVersion(): Promise<AppVersionManifest | null> {
+  try {
+    const apiBase = getEffectiveApiUrl();
+    const res = await fetch(`${apiBase}/app-version?_t=${Date.now()}`, {
+      method: "GET",
+      cache: "no-store",
+      headers: {
+        "Cache-Control": "no-cache, no-store",
+        Pragma: "no-cache",
+      },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || !data.webVersion) return null;
+    return data as AppVersionManifest;
+  } catch {
+    return null;
+  }
+}
+
+export async function checkMandatoryUpdate(): Promise<MandatoryUpdateState> {
+  const serverInfo = await fetchServerAppVersion();
+  if (!serverInfo) {
+    return {
+      updateRequired: false,
+      currentVersion: bootServerWebVersion || getStoredAcceptedWebVersion() || "",
+      requiredVersion: "",
+      unreachable: true,
+    };
+  }
+
+  const runningBundle = detectRunningWebBundle();
+  const urlVersion = getUrlVersionParam();
+  const storedAccepted = getStoredAcceptedWebVersion();
+
+  const bundleMismatch = Boolean(
+    runningBundle && serverInfo.webBundleFile && runningBundle !== serverInfo.webBundleFile
+  );
+  const bootMismatch = Boolean(
+    bootServerWebVersion &&
+      bootServerWebVersion.toLowerCase() !== serverInfo.webVersion.toLowerCase()
+  );
+
+  // Se a URL já traz ?v=<versão atual do servidor> (vinda do Launcher Windows ou de um clique em Atualizar)
+  // e o bundle carregado coincide com o publicado, sincroniza e libera sem pedir atualização duplicada.
+  if (
+    !bundleMismatch &&
+    !bootMismatch &&
+    urlVersion &&
+    urlVersion.toLowerCase() === serverInfo.webVersion.toLowerCase()
+  ) {
+    bootServerWebVersion = serverInfo.webVersion;
+    setStoredAcceptedWebVersion(serverInfo.webVersion);
+    return {
+      updateRequired: false,
+      currentVersion: serverInfo.webVersion,
+      requiredVersion: serverInfo.webVersion,
+      serverInfo,
+    };
+  }
+
+  const storedMismatch = Boolean(
+    storedAccepted && storedAccepted.toLowerCase() !== serverInfo.webVersion.toLowerCase()
+  );
+
+  if (bundleMismatch || bootMismatch || storedMismatch) {
+    return {
+      updateRequired: true,
+      currentVersion:
+        storedAccepted || bootServerWebVersion || runningBundle || "versão anterior",
+      requiredVersion: serverInfo.webVersion,
+      publishedAt: serverInfo.publishedAt,
+      reason:
+        "Uma nova alteração foi publicada no servidor central do PCP Industrial. Atualize agora para conseguir entrar no sistema.",
+      serverInfo,
+    };
+  }
+
+  // Primeiro acesso limpo com o bundle mais recente publicado
+  bootServerWebVersion = serverInfo.webVersion;
+  setStoredAcceptedWebVersion(serverInfo.webVersion);
+
+  return {
+    updateRequired: false,
+    currentVersion: serverInfo.webVersion,
+    requiredVersion: serverInfo.webVersion,
+    serverInfo,
+  };
+}
+
+export async function applyMandatoryWebUpdate(targetVersion: string): Promise<void> {
+  try {
+    if (typeof window !== "undefined" && "caches" in window) {
+      const keys = await window.caches.keys();
+      await Promise.all(keys.map((k) => window.caches.delete(k).catch(() => false)));
+    }
+  } catch {
+    // Ignorar falha ao limpar Cache Storage
+  }
+
+  if (targetVersion && targetVersion.trim()) {
+    setStoredAcceptedWebVersion(targetVersion.trim());
+  }
+
+  if (typeof window !== "undefined") {
+    try {
+      const nextUrl = new URL(window.location.href);
+      if (targetVersion && targetVersion.trim()) {
+        nextUrl.searchParams.set("v", targetVersion.trim());
+      }
+      nextUrl.searchParams.set("_upd", String(Date.now()));
+      window.location.replace(nextUrl.toString());
+    } catch {
+      window.location.reload();
+    }
+  }
 }
 
 export function notifySessionUnauthorized(reason?: string): void {
@@ -277,6 +481,26 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
+    if (response.status === 426 || data?.code === "UPDATE_REQUIRED") {
+      notifyUpdateRequired({
+        updateRequired: true,
+        currentVersion:
+          data.currentWebVersion ||
+          bootServerWebVersion ||
+          getStoredAcceptedWebVersion() ||
+          "versão anterior",
+        requiredVersion: data.requiredWebVersion || "nova versão",
+        publishedAt: data.publishedAt,
+        reason:
+          data.error ||
+          "Uma nova alteração do PCP Industrial foi publicada. Atualize o sistema agora para conseguir entrar.",
+      });
+      const err: any = new Error(
+        data.error || "Atualização obrigatória necessária para acessar o sistema."
+      );
+      err.code = "UPDATE_REQUIRED";
+      throw err;
+    }
     if (response.status === 401 && endpoint !== "/auth/login") {
       notifySessionUnauthorized(data.error || "Sua sessão expirou ou foi encerrada. Faça login novamente.");
     }
@@ -310,14 +534,28 @@ export const api = {
     }),
 
   // Auth & Ciclo de Sessão por Abertura
-  login: (credentials: { email: string; password: string }) =>
-    request<{ token: string; sessionId?: string; launchId?: string | null; user: any }>("/auth/login", {
-      method: "POST",
-      body: JSON.stringify({
-        ...credentials,
-        launchId: CURRENT_LAUNCH_ID,
-      }),
-    }),
+  login: (credentials: { email: string; password: string }) => {
+    const versionHeaders: Record<string, string> = {};
+    const effectiveClientVersion = bootServerWebVersion || getStoredAcceptedWebVersion();
+    const runningBundle = detectRunningWebBundle();
+    if (effectiveClientVersion) {
+      versionHeaders["X-PCP-Web-Version"] = effectiveClientVersion;
+    }
+    if (runningBundle) {
+      versionHeaders["X-PCP-Web-Bundle"] = runningBundle;
+    }
+    return request<{ token: string; sessionId?: string; launchId?: string | null; user: any }>(
+      "/auth/login",
+      {
+        method: "POST",
+        headers: versionHeaders,
+        body: JSON.stringify({
+          ...credentials,
+          launchId: CURRENT_LAUNCH_ID,
+        }),
+      }
+    );
+  },
   getMe: () => request<{ user: any; sessionId?: string; launchId?: string | null }>("/auth/me"),
   logout: async () => {
     const currentToken = getToken();
@@ -407,6 +645,10 @@ export const api = {
     request<any>(`/users/${id}`, {
       method: "PUT",
       body: JSON.stringify(userData),
+    }),
+  deleteUser: (id: string) =>
+    request<{ success: boolean; message: string; deletedUser?: any }>(`/users/${id}`, {
+      method: "DELETE",
     }),
 
   // Sewing
@@ -655,9 +897,79 @@ export const api = {
   getUniversalSheetByQuotation: (quotationId: string) =>
     request<any>(`/universal-sheet/quotations/${encodeURIComponent(quotationId)}`),
 
+  // Preferência de Tema por conta de usuário (DARK | LIGHT)
+  updateThemePreference: (themePreference: "DARK" | "LIGHT") =>
+    request<{ success: boolean; themePreference: "DARK" | "LIGHT"; user: any }>("/auth/preferences", {
+      method: "PATCH",
+      body: JSON.stringify({ themePreference }),
+    }),
+
+  // Meu Perfil (foto de perfil, senha de login e PIN de assinatura da própria conta)
+  getProfile: () => request<{ user: any }>("/auth/profile"),
+
+  uploadProfileAvatar: async (file: File) => {
+    const token = getToken();
+    const formData = new FormData();
+    formData.append("file", file);
+    const apiBase = getEffectiveApiUrl();
+    const headers: Record<string, string> = { "X-PCP-Launch-Id": CURRENT_LAUNCH_ID };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const response = await fetch(`${apiBase}/auth/profile/avatar`, {
+      method: "POST",
+      headers,
+      body: formData,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) notifySessionUnauthorized(data.error);
+    if (!response.ok) throw new Error(data.error || "Falha ao atualizar foto de perfil.");
+    return data as { success: boolean; message: string; avatarUrl: string; user: any };
+  },
+
+  removeProfileAvatar: () =>
+    request<{ success: boolean; message: string; avatarUrl: null; user: any }>("/auth/profile/avatar", {
+      method: "DELETE",
+    }),
+
+  changeOwnPassword: (data: {
+    currentPassword: string;
+    newPassword: string;
+    confirmPassword: string;
+  }) =>
+    request<{ success: boolean; message: string }>("/auth/profile/password", {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+
+  updateOwnPin: (data: { currentPassword: string; pin: string; confirmPin: string }) =>
+    request<{ success: boolean; message: string; user: any }>("/auth/profile/pin", {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+
+  // Resolver lote por ID, batchNumber atual/antigo ou QR code antigo
+  resolveBatchByCode: (identifier: string) =>
+    request<any>(`/batches/resolve/${encodeURIComponent(identifier)}`),
+
+  // Ficha de Impressão Completa da Ordem de Produção (validada no backend)
+  getOpPrintSheet: (opId: string) =>
+    request<any>(`/universal-sheet/orders/${encodeURIComponent(opId)}/print`),
+
+  getOpPrintSheetByQuotation: (quotationId: string) =>
+    request<any>(`/universal-sheet/quotations/${encodeURIComponent(quotationId)}/print`),
+
   // Dashboard & Riscos (Administrador Geral e Gestor)
   getDashboardOverview: (period: "days" | "weeks" | "months" | "years" = "days") =>
     request<any>(`/dashboard/overview?period=${encodeURIComponent(period)}`),
+
+  // Fluxo de Trabalho e Rastreio Geral (Somente Consulta — Administradores e todos os Gestores)
+  getWorkflowTracking: (params?: { search?: string; sectorCode?: string; status?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.search?.trim()) qs.set("search", params.search.trim());
+    if (params?.sectorCode && params.sectorCode !== "ALL") qs.set("sectorCode", params.sectorCode);
+    if (params?.status && params.status !== "ALL") qs.set("status", params.status);
+    const query = qs.toString();
+    return request<any>(`/dashboard/tracking${query ? `?${query}` : ""}`);
+  },
 
   // Catálogo Oficial Labella Sports & Orçamentos Inteligentes
   getCatalogCategories: () =>
@@ -742,6 +1054,46 @@ export const api = {
         : cleanUrl;
     const inlineSep = withToken.includes("?") ? "&" : "?";
     return withToken.includes("inline=") ? withToken : `${withToken}${inlineSep}inline=1`;
+  },
+
+  // Pré-carrega uma imagem protegida como Data URL (ideal para impressão A4 / PDF confiável)
+  fetchAuthenticatedImageDataUrl: async (fileUrl: string): Promise<string | null> => {
+    if (!fileUrl) return null;
+    try {
+      const token = getToken();
+      let cleanUrl = fileUrl.trim();
+      const server = getServerUrl();
+      if (cleanUrl.startsWith("data:") || cleanUrl.startsWith("blob:")) {
+        return cleanUrl;
+      }
+      if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
+        if (!cleanUrl.startsWith("/")) {
+          cleanUrl = `/${cleanUrl}`;
+        }
+        if (server && cleanUrl.startsWith("/api/")) {
+          cleanUrl = `${server}${cleanUrl}`;
+        }
+      }
+      const headers: Record<string, string> = {
+        "X-PCP-Launch-Id": CURRENT_LAUNCH_ID,
+      };
+      if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+      }
+      const separator = cleanUrl.includes("?") ? "&" : "?";
+      const fetchUrl = cleanUrl.includes("inline=") ? cleanUrl : `${cleanUrl}${separator}inline=1`;
+      const response = await fetch(fetchUrl, { headers });
+      if (!response.ok) return null;
+      const blob = await response.blob();
+      return await new Promise<string | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : null);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+      });
+    } catch {
+      return null;
+    }
   },
 
   // Download seguro de anexos com streaming no navegador e preservação de permissões

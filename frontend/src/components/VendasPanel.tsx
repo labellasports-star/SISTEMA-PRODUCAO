@@ -10,10 +10,12 @@ import {
   RefreshCw,
   FileCheck,
   Eye,
+  Printer,
 } from "lucide-react";
 import { api } from "../services/api.js";
 import { getSocket } from "../services/socket.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
+import { OpPrintSheetModal } from "./OpPrintSheetModal.js";
 
 export function VendasPanel({ currentUser }: { currentUser?: any }) {
   const [quotations, setQuotations] = useState<any[]>([]);
@@ -22,6 +24,23 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
   // Ficha Universal
   const [isSheetModalOpen, setIsSheetModalOpen] = useState(false);
   const [sheetQuotationId, setSheetQuotationId] = useState<string | null>(null);
+  const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
+  const [printTarget, setPrintTarget] = useState<{ opId?: string; quotationId?: string } | null>(null);
+
+  const canPrintConvertedQuotation = (q: any): boolean => {
+    const hasOp = Boolean(q?.productionOrder?.id || q?.status === "CONVERTIDA_VENDA");
+    if (!hasOp || !currentUser) return false;
+    if (currentUser.role === "ADMIN" || currentUser.role === "GESTOR") return true;
+    if (currentUser.role === "VENDEDOR") {
+      const sellerId = q.sellerId || q.seller?.id;
+      return !sellerId || sellerId === currentUser.id;
+    }
+    if (currentUser.role === "OPERADOR") {
+      const code = (currentUser.sectorCode || currentUser.sector?.code || "").toUpperCase();
+      return code === "PRE_VENDA" || code === "VENDAS";
+    }
+    return false;
+  };
 
   // Modal aprovação de cliente
   const [selectedForApproval, setSelectedForApproval] = useState<any | null>(null);
@@ -178,7 +197,7 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
                   }`}
                 >
                   {isConverted
-                    ? "OP Gerada"
+                    ? item.productionOrder?.opNumber || "OP Gerada"
                     : isApproved
                     ? "Arte Aprovada"
                     : "Aguardando Cliente"}
@@ -228,6 +247,25 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
                   >
                     <FileCheck className="h-4 w-4" />
                     Converter em OP Oficial
+                  </button>
+                )}
+
+                {canPrintConvertedQuotation(item) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrintTarget({
+                        opId: item.productionOrder?.id || undefined,
+                        quotationId: item.productionOrder?.id ? undefined : item.id,
+                      });
+                      setIsPrintModalOpen(true);
+                    }}
+                    data-testid={`btn-print-op-vendas-${item.id}`}
+                    className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-500 transition shadow-lg shadow-emerald-600/25"
+                    title="Imprimir Ficha Completa da Ordem de Produção (A4 / PDF)"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    Imprimir Ficha da OP
                   </button>
                 )}
 
@@ -436,6 +474,17 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
         }}
         quotationId={sheetQuotationId || undefined}
         currentUser={currentUser || { id: "", name: "Vendas", role: "VENDEDOR", hasPin: true }}
+      />
+
+      {/* MODAL DE IMPRESSÃO A4 DA FICHA DA OP */}
+      <OpPrintSheetModal
+        isOpen={isPrintModalOpen}
+        onClose={() => {
+          setIsPrintModalOpen(false);
+          setPrintTarget(null);
+        }}
+        opId={printTarget?.opId}
+        quotationId={printTarget?.quotationId}
       />
     </div>
   );

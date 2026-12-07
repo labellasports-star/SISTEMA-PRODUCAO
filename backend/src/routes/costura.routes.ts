@@ -3,7 +3,9 @@ import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { authenticateToken, AuthenticatedRequest } from "../middleware/auth.js";
 import { verifyPin, generateDigitalSignature } from "../utils/security.js";
+import { canUserAccessAnySector, canUserAccessSector, isRestrictedGestor } from "../utils/sectorAccess.js";
 import { logAudit } from "../utils/audit.js";
+import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
 import { io } from "../server.js";
 import { getSectorSequenceIndex } from "./production.routes.js";
 
@@ -39,23 +41,16 @@ costuraRouter.post("/batches/:batchId/sewing-receipt", async (req: Authenticated
     const { batchId } = req.params;
     const user = req.user!;
 
-    // 1. RBAC estrito: Apenas OPERADOR de Costura, GESTOR ou ADMIN
-    if (user.role !== "ADMIN" && user.role !== "GESTOR") {
-      if (user.role !== "OPERADOR") {
-        return res.status(403).json({
-          error: `Acesso negado: O perfil '${user.role}' não possui permissão para registrar recebimentos de costura.`,
-        });
-      }
-
-      const isUserInCostura =
-        user.sectorCode === "COSTURA" ||
-        (user as any).sectorSequence === 12;
-
-      if (!isUserInCostura) {
-        return res.status(403).json({
-          error: `Acesso negado: Você pertence a '${user.sectorCode || "Nenhum"}' e não pode registrar recebimentos na Costura.`,
-        });
-      }
+    // 1. RBAC estrito: Apenas OPERADOR de Costura, GESTOR autorizado ou ADMIN
+    if (user.role !== "ADMIN" && user.role !== "GESTOR" && user.role !== "OPERADOR") {
+      return res.status(403).json({
+        error: `Acesso negado: O perfil '${user.role}' não possui permissão para registrar recebimentos de costura.`,
+      });
+    }
+    if (!canUserAccessSector(user, "COSTURA")) {
+      return res.status(403).json({
+        error: `Acesso negado: Você não possui permissão para registrar recebimentos na Costura.`,
+      });
     }
 
     const parseResult = sewingReceiptSchema.safeParse(req.body);
@@ -294,12 +289,25 @@ costuraRouter.post("/batches/:batchId/sewing-receipt", async (req: Authenticated
       },
     });
 
-    io.to("sector_COSTURA").emit("batch_updated", {
+    io.to("sector_COSTURA")
+      .to("sector_ADMIN")
+      .to("sector_GESTAO")
+      .emit("batch_updated", {
       type: "SEWING_RECEIPT_REGISTERED",
       batchId: batch.id,
       manifestId: manifest.id,
       receiptNumber: nextReceiptNumber,
       isReceiptClosed: result.manifest.isReceiptClosed,
+    });
+
+    emitOpTrackingUpdate(io, {
+      opId: batch.productionOrderId,
+      batchId: batch.id,
+      batchNumber: batch.batchNumber,
+      eventType: "SEWING_RECEIPT",
+      fromSectorCode: "COSTURA",
+      toSectorCode: "COSTURA",
+      batchStatus: batch.batchStatus,
     });
 
     return res.status(201).json({
@@ -322,10 +330,15 @@ costuraRouter.post("/batches/:batchId/close-receipt", async (req: AuthenticatedR
     const { batchId } = req.params;
     const user = req.user!;
 
-    // RBAC: Apenas ADMIN ou GESTOR podem autorizar encerramento com divergência
+    // RBAC: Apenas ADMIN ou GESTOR autorizado para Costura podem encerrar com divergência
     if (user.role !== "ADMIN" && user.role !== "GESTOR") {
       return res.status(403).json({
         error: `Acesso negado: Apenas Gestores e Administradores podem encerrar romaneios com divergência de peças.`,
+      });
+    }
+    if (!canUserAccessSector(user, "COSTURA")) {
+      return res.status(403).json({
+        error: `Acesso negado: Este gestor não possui vínculo com o setor de Costura.`,
       });
     }
 
@@ -388,10 +401,21 @@ costuraRouter.post("/batches/:batchId/close-receipt", async (req: AuthenticatedR
       },
     });
 
-    io.to("sector_COSTURA").emit("batch_updated", {
+    io.to("sector_COSTURA")
+      .to("sector_ADMIN")
+      .to("sector_GESTAO")
+      .emit("batch_updated", {
       type: "SEWING_RECEIPT_CLOSED_WITH_DIVERGENCE",
       batchId,
       manifestId: manifest.id,
+    });
+
+    emitOpTrackingUpdate(io, {
+      opId: manifest.productionOrderId,
+      batchId,
+      eventType: "SEWING_RECEIPT",
+      fromSectorCode: "COSTURA",
+      toSectorCode: "COSTURA",
     });
 
     return res.json({
@@ -411,6 +435,13 @@ costuraRouter.post("/batches/:batchId/close-receipt", async (req: AuthenticatedR
 costuraRouter.get("/batches/:batchId/sewing-receipts", async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { batchId } = req.params;
+    const user = req.user!;
+
+    if (user.role === "GESTOR" && isRestrictedGestor(user) && !canUserAccessAnySector(user, ["COSTURA", "DESPACHE_OFICINA"])) {
+      return res.status(403).json({
+        error: "Acesso negado: Você não possui vínculo com os setores de Costura ou Despache para consultar recebimentos de costura.",
+      });
+    }
 
     const manifest = await prisma.dispatchManifest.findFirst({
       where: { opBatchId: batchId },
@@ -465,8 +496,14 @@ costuraRouter.get("/sewing/yield-report", async (req: AuthenticatedRequest, res:
   try {
     const user = req.user!;
 
-    // RBAC: Apenas GESTOR, ADMIN e operadores de COSTURA
-    if (user.role !== "ADMIN" && user.role !== "GESTOR") {
+    // RBAC: Apenas ADMIN, GESTOR autorizado (geral ou vinculado a COSTURA/DESPACHE_OFICINA) e operadores de COSTURA
+    if (user.role === "GESTOR" && isRestrictedGestor(user)) {
+      if (!canUserAccessAnySector(user, ["COSTURA", "DESPACHE_OFICINA"])) {
+        return res.status(403).json({
+          error: "Acesso negado: Este gestor não possui vínculo com os setores de Costura ou Despache para visualizar o relatório de rendimento.",
+        });
+      }
+    } else if (user.role !== "ADMIN" && user.role !== "GESTOR") {
       const isCostura = user.sectorCode === "COSTURA" || (user as any).sectorSequence === 12;
       if (!isCostura) {
         return res.status(403).json({

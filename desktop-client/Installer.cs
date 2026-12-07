@@ -10,12 +10,12 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-#if DESKTOP_V220
+#if DESKTOP_V230
+[assembly: AssemblyVersion("2.3.0.0")]
+[assembly: AssemblyFileVersion("2.3.0.0")]
+#else
 [assembly: AssemblyVersion("2.2.0.0")]
 [assembly: AssemblyFileVersion("2.2.0.0")]
-#else
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
 #endif
 [assembly: AssemblyTitle("Instalador PCP Industrial - Labella Sports")]
 [assembly: AssemblyProduct("PCP Industrial Labella Sports")]
@@ -25,12 +25,12 @@ namespace LabellaSports.Installer
 {
     public static class InstallerMeta
     {
-#if DESKTOP_V220
-        public const string DesktopVersion = "2.2.0";
+#if DESKTOP_V230
+        public const string DesktopVersion = "2.3.0";
 #else
-        public const string DesktopVersion = "2.1.0";
+        public const string DesktopVersion = "2.2.0";
 #endif
-        public const string DefaultWebVersion = "2.1.0";
+        public const string DefaultWebVersion = "2.2.0";
         public const string DefaultServerUrl = "http://192.168.15.15:4000";
     }
 
@@ -149,7 +149,7 @@ namespace LabellaSports.Installer
             this.Controls.Add(lblServer);
 
             txtServerUrl = new TextBox();
-            txtServerUrl.Text = InstallerMeta.DefaultServerUrl;
+            txtServerUrl.Text = DetectExistingServerUrl() ?? InstallerMeta.DefaultServerUrl;
             txtServerUrl.Font = new Font("Segoe UI", 10F);
             txtServerUrl.BackColor = Color.FromArgb(30, 41, 59);
             txtServerUrl.ForeColor = Color.White;
@@ -261,6 +261,27 @@ namespace LabellaSports.Installer
                 lblStatus.ForeColor = Color.FromArgb(248, 113, 113);
                 lblStatus.Text = "Não foi possível conectar: " + ex.Message + "\nVerifique se o computador servidor está ligado na rede e na porta 4000.";
             }
+        }
+
+        private static string DetectExistingServerUrl()
+        {
+            try
+            {
+                string cfgPath = Path.Combine(GetDefaultInstallDir(), "config.json");
+                if (File.Exists(cfgPath))
+                {
+                    var ser = new JavaScriptSerializer();
+                    var dict = ser.Deserialize<Dictionary<string, object>>(File.ReadAllText(cfgPath, Encoding.UTF8));
+                    object urlObj;
+                    if (dict != null && dict.TryGetValue("serverUrl", out urlObj) && urlObj != null)
+                    {
+                        string val = Convert.ToString(urlObj).Trim();
+                        if (!string.IsNullOrEmpty(val)) return val;
+                    }
+                }
+            }
+            catch { }
+            return null;
         }
 
         private static string NormalizeServerUrl(string raw)

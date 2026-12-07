@@ -4,7 +4,9 @@ import crypto from "crypto";
 
 export interface VersionManifestConfig {
   webVersion: string;
+  autoAppendBuildRevision?: boolean;
   desktopVersion: string;
+  legacyCompatibleDesktopVersion?: string;
   installerUrl: string;
   installerFileName: string;
   autoExeDistributionEnabled: boolean;
@@ -14,9 +16,21 @@ export interface VersionManifestConfig {
   publishedAt: string;
 }
 
+export interface PublishedVersionClientContext {
+  clientDesktopVersion?: string | null;
+  rawQueryT?: string | null;
+}
+
 export interface PublishedVersionInfo extends VersionManifestConfig {
   system: string;
+  webBaseVersion: string;
   webBuildHash: string;
+  serverBuildHash: string;
+  systemRevision: string;
+  webBundleFile: string | null;
+  updateEnforcementEnabled: boolean;
+  latestInstallerVersion: string;
+  manualDesktopUpgradeAvailable: boolean;
   installerAvailable: boolean;
   installerSize: number;
   installerSha256: string;
@@ -27,6 +41,73 @@ export interface PublishedVersionInfo extends VersionManifestConfig {
 function sha256File(filePath: string): string {
   const buf = fs.readFileSync(filePath);
   return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+/**
+ * Coleta recursivamente todos os arquivos .js compilados do backend (dist/)
+ * para gerar um hash determinístico que muda automaticamente a cada alteração compilada.
+ */
+function collectJsFiles(dir: string, out: string[] = []): string[] {
+  if (!fs.existsSync(dir)) return out;
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectJsFiles(full, out);
+    } else if (entry.isFile() && entry.name.endsWith(".js")) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+let cachedServerHashKey = "";
+let cachedServerHashValue = "dev";
+
+function computeBackendDistBuildHash(): string {
+  const candidates = [
+    path.resolve(process.cwd(), "dist"),
+    path.resolve(process.cwd(), "backend", "dist"),
+  ];
+  const distDir = candidates.find((d) => fs.existsSync(path.join(d, "server.js")));
+  if (!distDir) return "dev";
+
+  const files = collectJsFiles(distDir).sort();
+  if (files.length === 0) return "dev";
+
+  // Fingerprint rápido por mtime+size para evitar reler arquivos sem mudança
+  const statSig = files
+    .map((f) => {
+      const st = fs.statSync(f);
+      return `${path.relative(distDir, f)}:${st.size}:${Math.floor(st.mtimeMs)}`;
+    })
+    .join("|");
+
+  if (statSig === cachedServerHashKey && cachedServerHashValue) {
+    return cachedServerHashValue;
+  }
+
+  const hash = crypto.createHash("sha256");
+  for (const f of files) {
+    hash.update(path.relative(distDir, f).replace(/\\/g, "/"));
+    hash.update("\0");
+    hash.update(fs.readFileSync(f));
+    hash.update("\0");
+  }
+  cachedServerHashKey = statSig;
+  cachedServerHashValue = hash.digest("hex").slice(0, 16);
+  return cachedServerHashValue;
+}
+
+function extractWebBundleFile(indexHtmlPath: string | null): string | null {
+  if (!indexHtmlPath || !fs.existsSync(indexHtmlPath)) return null;
+  try {
+    const html = fs.readFileSync(indexHtmlPath, "utf8");
+    const match = html.match(/assets\/(index-[A-Za-z0-9_-]+\.js)/);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -78,6 +159,9 @@ export function resolveInstallerBinaryPath(): string | null {
 }
 
 export function resolveFrontendIndexHtmlPath(): string | null {
+  if (process.env.PCP_FRONTEND_INDEX_PATH && fs.existsSync(process.env.PCP_FRONTEND_INDEX_PATH)) {
+    return path.resolve(process.env.PCP_FRONTEND_INDEX_PATH);
+  }
   const candidates = [
     path.resolve(process.cwd(), "frontend", "dist", "index.html"),
     path.resolve(process.cwd(), "..", "frontend", "dist", "index.html"),
@@ -96,11 +180,15 @@ export function resolveManifestConfigPath(): string {
   return candidates.find((p) => fs.existsSync(p)) || candidates[0];
 }
 
-export function getPublishedVersionInfo(): PublishedVersionInfo {
+export function getPublishedVersionInfo(
+  clientCtx?: PublishedVersionClientContext
+): PublishedVersionInfo {
   const manifestPath = resolveManifestConfigPath();
   let cfg: VersionManifestConfig = {
-    webVersion: "2.1.0",
-    desktopVersion: "2.1.0",
+    webVersion: "2.3.0",
+    autoAppendBuildRevision: true,
+    desktopVersion: "2.2.0",
+    legacyCompatibleDesktopVersion: "2.1.0",
     installerUrl: "/download/instalador",
     installerFileName: "Instalador-PCP-Labella-Sports.exe",
     autoExeDistributionEnabled: false,
@@ -111,9 +199,13 @@ export function getPublishedVersionInfo(): PublishedVersionInfo {
     publishedAt: new Date().toISOString(),
   };
 
+  let explicitManifestLoaded = false;
+  let parsedAutoAppend: boolean | undefined = undefined;
   if (fs.existsSync(manifestPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      explicitManifestLoaded = true;
+      parsedAutoAppend = parsed.autoAppendBuildRevision;
       cfg = { ...cfg, ...parsed };
     } catch (err) {
       console.error("[AppVersion] Falha ao ler version-manifest.json:", err);
@@ -122,6 +214,25 @@ export function getPublishedVersionInfo(): PublishedVersionInfo {
 
   const indexHtml = resolveFrontendIndexHtmlPath();
   const webBuildHash = indexHtml ? sha256File(indexHtml).slice(0, 16) : "dev";
+  const webBundleFile = extractWebBundleFile(indexHtml);
+  const serverBuildHash = computeBackendDistBuildHash();
+
+  const webBaseVersion = cfg.webVersion;
+  const systemRevision = crypto
+    .createHash("sha256")
+    .update(`${webBaseVersion}|${webBuildHash}|${serverBuildHash}`)
+    .digest("hex")
+    .slice(0, 8);
+
+  // Quando autoAppendBuildRevision estiver habilitado no manifesto, qualquer nova alteração
+  // compilada no frontend ou backend gera automaticamente um novo webVersion (ex.: 2.3.0-r.a1b2c3d4),
+  // obrigando todas as estações (Windows e navegador) a atualizar antes de entrar.
+  const shouldAppendRevision =
+    parsedAutoAppend === true || (!explicitManifestLoaded && cfg.autoAppendBuildRevision === true);
+
+  const effectiveWebVersion = shouldAppendRevision
+    ? `${webBaseVersion}-r.${systemRevision}`
+    : webBaseVersion;
 
   const installerPath = resolveInstallerBinaryPath();
   let installerAvailable = false;
@@ -145,11 +256,42 @@ export function getPublishedVersionInfo(): PublishedVersionInfo {
     installerSigned &&
     Boolean(cfg.trustedSignerThumbprint && cfg.trustedSignerThumbprint.trim().length >= 40);
 
+  // Compatibilidade sem bloqueio para estações já instaladas na v2.1.0 enquanto o pacote estiver sem assinatura digital:
+  // O Launcher v2.1.0 consulta /api/app-version?_t=<.NET ticks> sem enviar X-PCP-Desktop-Version/clientDesktop.
+  // Retornando desktopVersion=2.1.0 apenas para o cliente legado 2.1.0 (mantendo webVersion dinâmico atualizado),
+  // a estação solicita atualização obrigatória da interface web e opera sem travar por .exe sem assinatura.
+  const rawT = (clientCtx?.rawQueryT || "").trim();
+  const clientDesktop = (clientCtx?.clientDesktopVersion || "").trim();
+  const isLegacyLauncherV210 =
+    !canEnableAutoExe &&
+    !clientDesktop &&
+    /^\d{15,20}$/.test(rawT) &&
+    Boolean(cfg.legacyCompatibleDesktopVersion) &&
+    cfg.legacyCompatibleDesktopVersion !== cfg.desktopVersion;
+
+  const effectiveDesktopVersion = isLegacyLauncherV210
+    ? cfg.legacyCompatibleDesktopVersion!
+    : cfg.desktopVersion;
+
+  const manualDesktopUpgradeAvailable =
+    !canEnableAutoExe &&
+    (isLegacyLauncherV210 ||
+      (Boolean(clientDesktop) &&
+        clientDesktop.toLowerCase() !== cfg.desktopVersion.toLowerCase()));
+
   return {
     system: "PCP Industrial - Labella Sports",
-    webVersion: cfg.webVersion,
+    webVersion: effectiveWebVersion,
+    webBaseVersion,
+    autoAppendBuildRevision: shouldAppendRevision,
     webBuildHash,
-    desktopVersion: cfg.desktopVersion,
+    serverBuildHash,
+    systemRevision,
+    webBundleFile,
+    updateEnforcementEnabled: true,
+    desktopVersion: effectiveDesktopVersion,
+    latestInstallerVersion: cfg.desktopVersion,
+    manualDesktopUpgradeAvailable,
     installerUrl: cfg.installerUrl || "/download/instalador",
     installerFileName: cfg.installerFileName || "Instalador-PCP-Labella-Sports.exe",
     installerAvailable,

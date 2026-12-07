@@ -23,6 +23,7 @@ model Sector {
   updatedAt               DateTime @updatedAt
 
   users                   User[]
+  userSectors             UserSector[]
   currentBatches          OpBatch[]      @relation("CurrentSectorBatches")
   reworkBatches           OpBatch[]      @relation("ReworkOriginSectorBatches")
   movementsFrom           OpMovement[]   @relation("MovementsFromSector")
@@ -42,7 +43,14 @@ model User {
   signaturePinHash  String?      // Hash do PIN de 4 a 6 dígitos para assinatura de OPs
   sectorId          String?
   sector            Sector?      @relation(fields: [sectorId], references: [id])
+  userSectors       UserSector[]
   isActive          Boolean      @default(true)
+  themePreference   String       @default("DARK") // "DARK" | "LIGHT"
+  avatarUrl         String?      // URL autenticada da foto de perfil (/api/files/avatars/...)
+  deletedAt         DateTime?
+  deletedById       String?
+  deletedBy         User?        @relation("UserDeletedBy", fields: [deletedById], references: [id])
+  deletedUsers      User[]       @relation("UserDeletedBy")
   phone             String?
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
@@ -78,6 +86,22 @@ model User {
   createdPackageVolumes   PackageVolume[]       @relation("UserCreatedPackageVolumes")
   dispatchedDeliveries    DeliveryManifest[]    @relation("UserDispatchedDeliveries")
   reprintedDeliveries     DeliveryManifest[]    @relation("UserReprintedDeliveries")
+}
+
+// -------------------------------------------------------------
+// 2.1 VÍNCULOS MULTI-SETOR (PERFIL GESTOR)
+// -------------------------------------------------------------
+model UserSector {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sectorId  String
+  sector    Sector   @relation(fields: [sectorId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, sectorId])
+  @@index([userId])
+  @@index([sectorId])
 }
 
 // -------------------------------------------------------------
@@ -334,6 +358,7 @@ model OpBatch {
 
   // Desmembramento e Subdivisões (ex: OP - 2001 - 1/5)
   subdivisionCode       String?        // Ex: "1/5", "2/5"
+  legacyBatchNumbers    String?        // JSON array de batchNumbers anteriores para compatibilidade com QR codes antigos
   sizeGridJson          String?        // JSON breakdown da grade deste sublote específico
   parentBatchId         String?        // ID do lote pai em caso de desmembramento parcial
 

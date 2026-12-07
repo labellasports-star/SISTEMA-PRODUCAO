@@ -12,12 +12,12 @@ using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-#if DESKTOP_V220
+#if DESKTOP_V230
+[assembly: AssemblyVersion("2.3.0.0")]
+[assembly: AssemblyFileVersion("2.3.0.0")]
+#else
 [assembly: AssemblyVersion("2.2.0.0")]
 [assembly: AssemblyFileVersion("2.2.0.0")]
-#else
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
 #endif
 [assembly: AssemblyTitle("PCP Industrial - Labella Sports")]
 [assembly: AssemblyProduct("PCP Industrial Labella Sports")]
@@ -27,12 +27,12 @@ namespace LabellaSports.PCPIndustrial
 {
     public static class AppConstants
     {
-#if DESKTOP_V220
-        public const string CompiledDesktopVersion = "2.2.0";
+#if DESKTOP_V230
+        public const string CompiledDesktopVersion = "2.3.0";
 #else
-        public const string CompiledDesktopVersion = "2.1.0";
+        public const string CompiledDesktopVersion = "2.2.0";
 #endif
-        public const string DefaultWebVersion = "2.1.0";
+        public const string DefaultWebVersion = "2.2.0";
         public const string DefaultServerUrl = "http://192.168.15.15:4000";
 
         // Thumbprint confiável corporativo (vazio até emissão do certificado Code Signing da Labella Sports)
@@ -874,21 +874,35 @@ namespace LabellaSports.PCPIndustrial
                 bool desktopChanged = !string.Equals(manifest.DesktopVersion, localDesktop, StringComparison.OrdinalIgnoreCase);
                 bool webChanged = !string.Equals(manifest.WebVersion, localWeb, StringComparison.OrdinalIgnoreCase);
 
-                // Estação já está atualizada: abre normalmente sem prompt
-                if (!desktopChanged && !webChanged)
+                // Enquanto o pacote .exe estiver sem assinatura confiável (autoExeDistributionEnabled=false),
+                // a troca do executável permanece manual sem bloquear as estações que já usam o PCP.
+                bool desktopAutoUpdateRequired = desktopChanged && manifest.AutoExeDistributionEnabled;
+
+                if (desktopChanged && !manifest.AutoExeDistributionEnabled)
+                {
+                    LogStationEvent(
+                        "DESKTOP_MANUAL_UPDATE_AVAILABLE",
+                        string.Format("LocalDesktop={0} ServerDesktop={1} (instalacao manual enquanto sem assinatura confiavel)",
+                            localDesktop, manifest.DesktopVersion)
+                    );
+                }
+
+                // Estação já está atualizada (ou apenas atualização manual de .exe sem assinatura): abre normalmente sem bloquear
+                if (!desktopAutoUpdateRequired && !webChanged)
                 {
                     LogStationEvent("ALREADY_UPDATED", "Web=" + localWeb + " Desktop=" + localDesktop);
                     LaunchSystemWindow(config.ServerUrl, manifest.WebVersion);
                     return;
                 }
 
+                string promptTargetDesktop = desktopAutoUpdateRequired ? manifest.DesktopVersion : localDesktop;
                 LogStationEvent(
                     "UPDATE_AVAILABLE",
-                    string.Format("Local(Web={0},Desktop={1}) -> Server(Web={2},Desktop={3})",
-                        localWeb, localDesktop, manifest.WebVersion, manifest.DesktopVersion)
+                    string.Format("Local(Web={0},Desktop={1}) -> Server(Web={2},Desktop={3}) AutoExe={4}",
+                        localWeb, localDesktop, manifest.WebVersion, manifest.DesktopVersion, manifest.AutoExeDistributionEnabled)
                 );
 
-                var prompt = new UpdatePromptForm(localWeb, manifest.WebVersion, localDesktop, manifest.DesktopVersion);
+                var prompt = new UpdatePromptForm(localWeb, manifest.WebVersion, localDesktop, promptTargetDesktop);
                 DialogResult choice = prompt.ShowDialog();
                 if (choice != DialogResult.Yes)
                 {
@@ -902,7 +916,7 @@ namespace LabellaSports.PCPIndustrial
                 while (true)
                 {
                     string applyError;
-                    if (desktopChanged)
+                    if (desktopAutoUpdateRequired)
                     {
                         bool launchedUpdatedExe;
                         if (TryApplyExecutableUpdate(config, manifest, out launchedUpdatedExe, out applyError))
@@ -939,7 +953,8 @@ namespace LabellaSports.PCPIndustrial
                             manifest = refreshed;
                             desktopChanged = !string.Equals(manifest.DesktopVersion, localDesktop, StringComparison.OrdinalIgnoreCase);
                             webChanged = !string.Equals(manifest.WebVersion, localWeb, StringComparison.OrdinalIgnoreCase);
-                            if (!desktopChanged && !webChanged)
+                            desktopAutoUpdateRequired = desktopChanged && manifest.AutoExeDistributionEnabled;
+                            if (!desktopAutoUpdateRequired && !webChanged)
                             {
                                 LaunchSystemWindow(config.ServerUrl, manifest.WebVersion);
                                 return;
@@ -962,13 +977,15 @@ namespace LabellaSports.PCPIndustrial
             error = null;
             try
             {
-                string endpoint = baseUrl.TrimEnd('/') + "/api/app-version?_t=" + DateTime.UtcNow.Ticks;
+                string endpoint = baseUrl.TrimEnd('/') + "/api/app-version?_t=" + DateTime.UtcNow.Ticks
+                    + "&clientDesktop=" + Uri.EscapeDataString(AppConstants.CompiledDesktopVersion);
                 var req = (HttpWebRequest)WebRequest.Create(endpoint);
                 req.Timeout = 5000;
                 req.ReadWriteTimeout = 5000;
                 req.Method = "GET";
                 req.Headers["Cache-Control"] = "no-cache, no-store";
                 req.Headers["Pragma"] = "no-cache";
+                req.Headers["X-PCP-Desktop-Version"] = AppConstants.CompiledDesktopVersion;
 
                 using (var res = (HttpWebResponse)req.GetResponse())
                 {

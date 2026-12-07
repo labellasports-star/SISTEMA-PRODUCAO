@@ -62,6 +62,12 @@ async function run() {
     "test/quotation-edit-lock.test.ts",
     "test/mandatory-update-manifest.test.ts",
     "test/login-per-launch-session.test.ts",
+    "test/realtime-gestor-delete-user.test.ts",
+    "test/session-relogin-and-sector-restrictions.test.ts",
+    "test/op-print-and-workflow-tracking.test.ts",
+    "test/multi-modelagem-quotation.test.ts",
+    "test/batch-numbering-and-theme.test.ts",
+    "test/profile-authorship-and-quality-concurrency.test.ts",
     "test/end-to-end-pipeline.test.ts",
   ];
 

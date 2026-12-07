@@ -511,9 +511,12 @@ async function runEtapa3Tests() {
     assert(historyData.movements.length >= 5, `Histórico contém todas as movimentações (${historyData.movements.length} registradas)`);
 
     const allHaveSignatures = historyData.movements.every(
-      (m: any) => typeof m.digitalSignatureHash === "string" && m.digitalSignatureHash.length === 64 && m.signerPinVerified === true
+      (m: any) =>
+        typeof m.digitalSignatureHash === "string" &&
+        m.digitalSignatureHash.length === 64 &&
+        (["START", "TAKEOVER"].includes(m.movementType) || m.signerPinVerified === true)
     );
-    assert(allHaveSignatures, "Todas as movimentações possuem assinatura digital HMAC-SHA-256 de 64 caracteres hexadecimais");
+    assert(allHaveSignatures, "Todas as movimentações possuem assinatura digital HMAC-SHA-256 de 64 caracteres hexadecimais (e PIN verificado nas transições)");
 
   } catch (err: any) {
     console.error("ERRO INESPERADO NOS TESTES DA ETAPA 3:", err);

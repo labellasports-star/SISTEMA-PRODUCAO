@@ -31,6 +31,14 @@ import { catalogRouter } from "./routes/catalog.routes.js";
 import { verifyToken } from "./utils/security.js";
 import { bindSocketServerForSessions, validateAndTouchSession } from "./utils/sessionManager.js";
 import { getPublishedVersionInfo, resolveInstallerBinaryPath } from "./utils/appVersion.js";
+import {
+  canUserAccessSector,
+  extractUserSectors,
+  getSocketRoomNamesForSector,
+  isRestrictedGestor,
+} from "./utils/sectorAccess.js";
+import { TRACKING_SOCKET_ROOM } from "./utils/trackingEvents.js";
+import { normalizeAllLegacyOpBatches } from "./utils/batchNumbering.js";
 import { prisma } from "./prisma.js";
 
 dotenv.config();
@@ -90,14 +98,25 @@ io.use(async (socket, next) => {
 
     const user = await prisma.user.findUnique({
       where: { id: payload.userId },
-      include: { sector: true },
+      include: {
+        sector: true,
+        userSectors: {
+          include: {
+            sector: {
+              select: { id: true, name: true, code: true, sequenceOrder: true },
+            },
+          },
+        },
+      },
     });
 
-    if (!user || !user.isActive) {
+    if (!user || !user.isActive || user.deletedAt) {
       return next(
-        new Error("AUTHENTICATION_ERROR: Usuário inativo ou não cadastrado.")
+        new Error("AUTHENTICATION_ERROR: Usuário inativo, excluído ou não cadastrado.")
       );
     }
+
+    const { sectors, sectorIds, sectorCodes, hasRestrictedSectors } = extractUserSectors(user);
 
     socket.data.sessionId = payload.sid;
     socket.data.launchId = payload.lid || clientLaunchId || null;
@@ -110,6 +129,19 @@ io.use(async (socket, next) => {
       sectorId: user.sectorId,
       sectorCode: user.sector?.code || null,
       sectorName: user.sector?.name || null,
+      sector: user.sector
+        ? {
+            id: user.sector.id,
+            name: user.sector.name,
+            code: user.sector.code,
+            sequenceOrder: user.sector.sequenceOrder,
+          }
+        : undefined,
+      sectors,
+      sectorIds,
+      sectorCodes,
+      hasRestrictedSectors,
+      avatarUrl: user.avatarUrl || null,
     };
 
     next();
@@ -127,51 +159,88 @@ io.on("connection", (socket) => {
   // Ingressar automaticamente na sala individual do usuário
   socket.join(`user_${user.id}`);
 
-  // Ingressar automaticamente na sala do seu próprio setor
-  if (user.sectorCode) {
-    socket.join(`sector_${user.sectorCode}`);
-    if (user.sectorCode === "DESIGNER") socket.join("sector_DESIGN");
-    if (user.sectorCode === "DESIGN") socket.join("sector_DESIGNER");
+  if (user.role === "ADMIN") {
+    socket.join("sector_ADMIN");
+    socket.join("sector_GESTAO");
+    socket.join(TRACKING_SOCKET_ROOM);
+    if (user.sectorCode) {
+      for (const room of getSocketRoomNamesForSector(user.sectorCode)) {
+        socket.join(room);
+      }
+    }
+  } else if (user.role === "GESTOR") {
+    // Todos os Gestores (gerais ou restritos) recebem eventos somente-leitura de rastreio geral
+    socket.join(TRACKING_SOCKET_ROOM);
+    if (isRestrictedGestor(user)) {
+      // Gestor vinculado a setores específicos: ingressa apenas nas salas operacionais de seus setores
+      // (NÃO ingressa em sector_ADMIN nem sector_GESTAO)
+      for (const code of user.sectorCodes || []) {
+        for (const room of getSocketRoomNamesForSector(code)) {
+          socket.join(room);
+        }
+      }
+      console.log(
+        `[Socket.io] Gestor ${user.name} ingressou nas salas vinculadas: ${(user.sectorCodes || []).join(", ")} + ${TRACKING_SOCKET_ROOM}`
+      );
+    } else {
+      // Gestor geral / legado sem vínculos explícitos: preserva acesso amplo
+      socket.join("sector_ADMIN");
+      socket.join("sector_GESTAO");
+      if (user.sectorCode) {
+        for (const room of getSocketRoomNamesForSector(user.sectorCode)) {
+          socket.join(room);
+        }
+      }
+    }
+  } else if (user.sectorCode) {
+    // Operadores, Vendedores e Designers ingressam automaticamente na sala do seu setor
+    for (const room of getSocketRoomNamesForSector(user.sectorCode)) {
+      socket.join(room);
+    }
+    if (user.role === "VENDEDOR") {
+      socket.join("sector_PRE_VENDA");
+      socket.join("sector_VENDAS");
+    }
     console.log(`[Socket.io] Usuário ${user.name} ingressou na sala sector_${user.sectorCode}`);
   }
 
-  // Perfis administrativos ingressam nas salas de gestão e controle
-  if (user.role === "ADMIN" || user.role === "GESTOR") {
-    socket.join("sector_ADMIN");
-    socket.join("sector_GESTAO");
-  }
-
-  // Operadores e telas solicitam ingresso em sala de setor com validação estrita
+  // Operadores, gestores e telas solicitam ingresso em sala de setor com validação estrita
   socket.on("join_sector", async (sectorCode: string) => {
-    // 1. ADMIN e GESTOR podem monitorar qualquer setor fabril válido
-    if (user.role === "ADMIN" || user.role === "GESTOR") {
-      const sector = await prisma.sector.findUnique({ where: { code: sectorCode } });
-      if (sector) {
-        socket.join(`sector_${sectorCode}`);
-        console.log(`[Socket.io Security] Gestor/Admin ${user.name} ingressou na sala sector_${sectorCode}`);
-      } else {
-        socket.emit("sector_access_denied", { error: `Setor '${sectorCode}' inexistente no sistema.` });
-      }
+    const cleanCode = (sectorCode || "").trim().toUpperCase();
+    if (!cleanCode) return;
+
+    if (!canUserAccessSector(user, cleanCode)) {
+      console.warn(
+        `[Socket.io Security] Acesso negado: Usuário ${user.name} (${user.role}, Setores: ${
+          user.sectorCodes?.length ? user.sectorCodes.join(",") : user.sectorCode || "Nenhum"
+        }) tentou ingressar na sala não autorizada 'sector_${cleanCode}'.`
+      );
+      socket.emit("sector_access_denied", {
+        error: `Acesso negado: Você não possui autorização para ingressar na sala do setor ${cleanCode}.`,
+      });
       return;
     }
 
-    // 2. Operadores, Vendedores e Designers só podem ingressar no seu setor de lotação
-    const isAuthorizedSector =
-      user.sectorCode === sectorCode ||
-      (user.sectorCode === "DESIGNER" && sectorCode === "DESIGN") ||
-      (user.sectorCode === "DESIGN" && sectorCode === "DESIGNER");
-
-    if (isAuthorizedSector) {
-      socket.join(`sector_${sectorCode}`);
-      console.log(`[Socket.io Security] Usuário ${user.name} confirmou sala autorizada sector_${sectorCode}`);
-    } else {
-      console.warn(
-        `[Socket.io Security] Acesso negado: Usuário ${user.name} (${user.role}, Setor: ${user.sectorCode}) tentou ingressar na sala não autorizada 'sector_${sectorCode}'.`
-      );
-      socket.emit("sector_access_denied", {
-        error: `Acesso negado: Você não possui autorização para ingressar na sala do setor ${sectorCode}.`,
-      });
+    // Para ADMIN e GESTOR geral, valida se o código corresponde a um setor existente no banco
+    if (user.role === "ADMIN" || (user.role === "GESTOR" && !isRestrictedGestor(user))) {
+      const lookupCodes =
+        cleanCode === "DESIGN" || cleanCode === "DESIGNER"
+          ? ["DESIGN", "DESIGNER"]
+          : cleanCode === "DESPACHE" || cleanCode === "DESPACHE_OFICINA"
+          ? ["DESPACHE", "DESPACHE_OFICINA"]
+          : [cleanCode];
+      const sector = await prisma.sector.findFirst({ where: { code: { in: lookupCodes } } });
+      if (!sector) {
+        socket.emit("sector_access_denied", { error: `Setor '${cleanCode}' inexistente no sistema.` });
+        return;
+      }
     }
+
+    for (const room of getSocketRoomNamesForSector(cleanCode)) {
+      socket.join(room);
+    }
+    socket.emit("sector_joined", { sectorCode: cleanCode });
+    console.log(`[Socket.io Security] Usuário ${user.name} (${user.role}) confirmado na sala sector_${cleanCode}`);
   });
 
   socket.on("disconnect", () => {
@@ -251,11 +320,23 @@ app.get("/api/health", (_req, res) => {
 });
 
 // Endpoint de versão publicada para verificação obrigatória na abertura do aplicativo Windows
-app.get("/api/app-version", (_req, res) => {
+app.get("/api/app-version", (req, res) => {
   res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
   res.setHeader("Pragma", "no-cache");
   res.setHeader("Expires", "0");
-  res.json(getPublishedVersionInfo());
+  const clientDesktopHeader =
+    typeof req.headers["x-pcp-desktop-version"] === "string"
+      ? req.headers["x-pcp-desktop-version"]
+      : typeof req.query.clientDesktop === "string"
+      ? req.query.clientDesktop
+      : null;
+  const rawQueryT = typeof req.query._t === "string" ? req.query._t : null;
+  res.json(
+    getPublishedVersionInfo({
+      clientDesktopVersion: clientDesktopHeader,
+      rawQueryT,
+    })
+  );
 });
 
 // Endpoint para download do instalador Windows pelas estações
@@ -377,6 +458,9 @@ if (frontendDistPath) {
     if (req.path.startsWith("/api") || req.path.startsWith("/socket.io")) {
       return next();
     }
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
     res.sendFile(path.join(frontendDistPath, "index.html"));
   });
 }
@@ -401,6 +485,19 @@ const HOST = process.env.HOST || "0.0.0.0";
 export { app, server };
 
 export function startServer(port = PORT, host = HOST) {
+  if (process.env.NODE_ENV !== "test") {
+    normalizeAllLegacyOpBatches()
+      .then((stats) => {
+        if (stats.updatedOrders > 0) {
+          console.log(
+            `[BatchNumbering] Normalização retroativa aplicada em ${stats.updatedOrders} OP(s) (${stats.updatedBatches} lote(s) atualizados para posição/total).`
+          );
+        }
+      })
+      .catch((err) => {
+        console.error("[BatchNumbering] Aviso ao normalizar lotes legados no boot:", err);
+      });
+  }
   return server.listen(port, host, () => {
     console.log(`=======================================================`);
     console.log(` SISTEMA DE GESTÃO DE PRODUÇÃO E PCP INDUSTRIAL`);

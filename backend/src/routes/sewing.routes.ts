@@ -2,6 +2,7 @@ import { Router, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { authenticateToken, requireRole, AuthenticatedRequest } from "../middleware/auth.js";
+import { canUserAccessAnySector, isRestrictedGestor } from "../utils/sectorAccess.js";
 import { logAudit } from "../utils/audit.js";
 
 export const sewingRouter = Router();
@@ -44,6 +45,13 @@ sewingRouter.post(
   requireRole("ADMIN", "GESTOR"),
   async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
+      if (req.user!.role === "GESTOR" && isRestrictedGestor(req.user) && !canUserAccessAnySector(req.user, ["DESPACHE_OFICINA", "COSTURA"])) {
+        res.status(403).json({
+          error: "Acesso negado: Este gestor não possui vínculo com os setores de Despache ou Costura para cadastrar oficinas.",
+        });
+        return;
+      }
+
       const parseResult = createPartnerSchema.safeParse(req.body);
       if (!parseResult.success) {
         res.status(400).json({ error: parseResult.error.errors[0].message });

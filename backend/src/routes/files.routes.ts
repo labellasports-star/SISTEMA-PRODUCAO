@@ -6,10 +6,19 @@ import crypto from "crypto";
 import { prisma } from "../prisma.js";
 import { authenticateToken, AuthenticatedRequest, AuthenticatedUser } from "../middleware/auth.js";
 import { logAudit } from "../utils/audit.js";
+import {
+  canGestorAccessProductionOrder,
+  canGestorAccessQuotation,
+  canUserAccessAnySector,
+  canUserAccessSector,
+  isBatchInAuthorizedSector,
+  isRestrictedGestor,
+} from "../utils/sectorAccess.js";
 
 import {
   getReferencesDir,
   getArtworkDir,
+  getAvatarsDir,
   ensureUploadDirectoriesExist,
 } from "../utils/storageConfig.js";
 
@@ -56,6 +65,24 @@ function validateMagicBytes(filePath: string, ext: string): boolean {
     // JPG / JPEG: FF D8 FF
     if (extLower === "jpg" || extLower === "jpeg") {
       return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    }
+
+    // WEBP: RIFF....WEBP
+    if (extLower === "webp") {
+      const fdWebp = fs.openSync(filePath, "r");
+      const webpBuf = Buffer.alloc(12);
+      fs.readSync(fdWebp, webpBuf, 0, 12, 0);
+      fs.closeSync(fdWebp);
+      return (
+        webpBuf[0] === 0x52 &&
+        webpBuf[1] === 0x49 &&
+        webpBuf[2] === 0x46 &&
+        webpBuf[3] === 0x46 &&
+        webpBuf[8] === 0x57 &&
+        webpBuf[9] === 0x45 &&
+        webpBuf[10] === 0x42 &&
+        webpBuf[11] === 0x50
+      );
     }
 
     // PDF: 25 50 44 46 (%PDF)
@@ -172,8 +199,8 @@ async function verifyFileAccess(
   filename: string,
   category?: string
 ): Promise<boolean> {
-  // 1. ADMIN e GESTOR têm acesso administrativo total
-  if (user.role === "ADMIN" || user.role === "GESTOR") {
+  // 1. ADMIN e GESTOR Geral (sem setores restritos) têm acesso administrativo total
+  if (user.role === "ADMIN" || (user.role === "GESTOR" && !isRestrictedGestor(user))) {
     return true;
   }
 
@@ -189,7 +216,11 @@ async function verifyFileAccess(
       quotation: {
         include: {
           productionOrder: {
-            include: { batches: true },
+            include: {
+              batches: {
+                include: { currentSector: true },
+              },
+            },
           },
         },
       },
@@ -198,6 +229,12 @@ async function verifyFileAccess(
 
   if (attachment) {
     const q = attachment.quotation;
+
+    // GESTOR com setores vinculados: mesma regra estrita das filas e do Socket.IO
+    if (user.role === "GESTOR") {
+      if (attachment.uploadedById === user.id) return true;
+      return canGestorAccessQuotation(user, q);
+    }
 
     // VENDEDOR: isolamento estrito — somente o dono da cotação ou autor do upload tem acesso
     if (user.role === "VENDEDOR") {
@@ -220,9 +257,9 @@ async function verifyFileAccess(
       return false;
     }
 
-    // OPERADOR: só pode acessar se o orçamento virou OP e o lote chegou ao seu setor (ou SAC Interno)
+    // OPERADOR: só pode acessar se o orçamento virou OP e o lote chegou ao seu setor (ou SAC Interno / Pré-Venda / Vendas)
     if (user.role === "OPERADOR") {
-      if (user.sectorCode === "SAC_INTERNO") {
+      if (user.sectorCode === "SAC_INTERNO" || user.sectorCode === "PRE_VENDA" || user.sectorCode === "VENDAS") {
         return true;
       }
       if (!q.productionOrder) {
@@ -250,7 +287,11 @@ async function verifyFileAccess(
           quotation: {
             include: {
               productionOrder: {
-                include: { batches: true },
+                include: {
+                  batches: {
+                    include: { currentSector: true },
+                  },
+                },
               },
             },
           },
@@ -262,6 +303,10 @@ async function verifyFileAccess(
   if (artwork) {
     const q = artwork.designBrief.quotation;
 
+    if (user.role === "GESTOR") {
+      return canGestorAccessQuotation(user, q);
+    }
+
     if (user.role === "VENDEDOR") {
       return q.sellerId === user.id;
     }
@@ -271,7 +316,7 @@ async function verifyFileAccess(
     }
 
     if (user.role === "OPERADOR") {
-      if (user.sectorCode === "SAC_INTERNO") {
+      if (user.sectorCode === "SAC_INTERNO" || user.sectorCode === "PRE_VENDA" || user.sectorCode === "VENDAS") {
         return true;
       }
       if (!q.productionOrder) {
@@ -290,10 +335,18 @@ async function verifyFileAccess(
   // 4. Verificar se é a arte aprovada na Ordem de Produção (ProductionOrder.artworkUrl)
   const prodOrder = await prisma.productionOrder.findFirst({
     where: { artworkUrl: { contains: filename } },
-    include: { quotation: true, batches: true },
+    include: {
+      quotation: true,
+      batches: {
+        include: { currentSector: true },
+      },
+    },
   });
 
   if (prodOrder) {
+    if (user.role === "GESTOR") {
+      return canGestorAccessProductionOrder(user, prodOrder.batches);
+    }
     if (user.role === "VENDEDOR") {
       return prodOrder.quotation?.sellerId === user.id;
     }
@@ -301,7 +354,7 @@ async function verifyFileAccess(
       return true;
     }
     if (user.role === "OPERADOR") {
-      const artSectors = ["SAC_INTERNO", "PRE_DIAGRAMACAO", "DIAGRAMACAO", "IMPRESSAO"];
+      const artSectors = ["PRE_VENDA", "VENDAS", "SAC_INTERNO", "PRE_DIAGRAMACAO", "DIAGRAMACAO", "IMPRESSAO"];
       if (user.sectorCode && artSectors.includes(user.sectorCode)) {
         return true;
       }
@@ -310,7 +363,38 @@ async function verifyFileAccess(
     return false;
   }
 
-  // 5. Se foi um upload recente ainda não atrelado a registros relacionais, verificar histórico de auditoria
+  // 5. Verificar se o arquivo está referenciado em fotos de retrabalho/movimentação de produção
+  const movementWithFile = await prisma.opMovement.findFirst({
+    where: {
+      OR: [
+        { reworkPhotosJson: { contains: filename } },
+        { notes: { contains: filename } },
+      ],
+    },
+    include: {
+      fromSector: true,
+      toSector: true,
+      opBatch: {
+        include: { currentSector: true },
+      },
+    },
+  });
+
+  if (movementWithFile) {
+    if (user.role === "GESTOR") {
+      return (
+        isBatchInAuthorizedSector(user, movementWithFile.opBatch) ||
+        canUserAccessSector(user, movementWithFile.toSector.code) ||
+        canUserAccessSector(user, movementWithFile.fromSector.code)
+      );
+    }
+    if (user.role === "OPERADOR") {
+      return isBatchInAuthorizedSector(user, movementWithFile.opBatch);
+    }
+    return false;
+  }
+
+  // 6. Se foi um upload recente ainda não atrelado a registros relacionais, verificar histórico de auditoria
   const uploadLog = await prisma.auditLog.findFirst({
     where: {
       action: "UPLOAD_FILE",
@@ -425,6 +509,15 @@ filesRouter.post(
           error: "Acesso negado: Apenas Designers, Gestores e Administradores possuem autorização para upload de arte final.",
         });
       }
+      if (
+        user.role === "GESTOR" &&
+        isRestrictedGestor(user) &&
+        !canUserAccessAnySector(user, ["DESIGN", "PRE_DIAGRAMACAO", "DIAGRAMACAO"])
+      ) {
+        return res.status(403).json({
+          error: "Acesso negado: Este gestor não possui vínculo com setores autorizados para upload de arte final.",
+        });
+      }
     } else if (category === "references") {
       if (
         user.role !== "VENDEDOR" &&
@@ -434,6 +527,15 @@ filesRouter.post(
       ) {
         return res.status(403).json({
           error: "Acesso negado: Operadores fabris não possuem permissão para upload de referências comerciais.",
+        });
+      }
+      if (
+        user.role === "GESTOR" &&
+        isRestrictedGestor(user) &&
+        !canUserAccessAnySector(user, ["PRE_VENDA", "VENDAS", "DESIGN", "SAC_INTERNO"])
+      ) {
+        return res.status(403).json({
+          error: "Acesso negado: Este gestor não possui vínculo com setores autorizados para upload de referências.",
         });
       }
     } else {
@@ -502,6 +604,34 @@ filesRouter.post(
     });
   }
 );
+
+// Obter foto de perfil (avatar) de qualquer usuário autenticado (exibida em cards, fichas e Rastreio)
+filesRouter.get("/avatars/:filename", async (req: AuthenticatedRequest, res: Response) => {
+  const filename = Array.isArray(req.params.filename) ? req.params.filename[0] : req.params.filename;
+  const safeFilename = path.basename(filename || "");
+  const ext = path.extname(safeFilename).toLowerCase();
+
+  const allowedAvatarMimes: Record<string, string> = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+  };
+
+  if (!safeFilename || !allowedAvatarMimes[ext]) {
+    return res.status(400).json({ error: "Formato de foto de perfil inválido." });
+  }
+
+  const avatarPath = path.join(getAvatarsDir(), safeFilename);
+  if (!fs.existsSync(avatarPath)) {
+    return res.status(404).json({ error: "Foto de perfil não encontrada." });
+  }
+
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Type", allowedAvatarMimes[ext]);
+  res.setHeader("Cache-Control", "private, max-age=300");
+  return res.sendFile(avatarPath);
+});
 
 // Obter arquivo autenticado com segurança e autorização granular (download seguro ou inline)
 filesRouter.get("/:category/:filename", async (req: AuthenticatedRequest, res: Response) => {

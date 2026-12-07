@@ -1,9 +1,26 @@
 import { Router, Response } from "express";
+import crypto from "crypto";
 import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { authenticateToken, requireRole, AuthenticatedRequest } from "../middleware/auth.js";
 import { logAudit } from "../utils/audit.js";
 import { assertAndVerifyUserPin } from "../utils/security.js";
+import {
+  canGestorAccessProductionOrder,
+  canUserAccessSector,
+  isBatchInAuthorizedSector,
+  isRestrictedGestor,
+} from "../utils/sectorAccess.js";
+import {
+  applyCanonicalBatchNumberingInMemory,
+  emitOpBatchRenumberingRealtime,
+  getCanonicalDisplayForBatch,
+  getNextBatchCreatedAt,
+  renumberOpBatchesInTx,
+  resolveOpBatchByIdentifier,
+  runWithSqliteRetry,
+  withOpBatchLock,
+} from "../utils/batchNumbering.js";
 import { io } from "../server.js";
 
 export const batchesRouter = Router();
@@ -52,7 +69,7 @@ batchesRouter.get(
         batches: {
           include: {
             currentSector: true,
-            assignedOperator: { select: { id: true, name: true, role: true } },
+            assignedOperator: { select: { id: true, name: true, role: true, avatarUrl: true } },
           },
           orderBy: { batchNumber: "asc" },
         },
@@ -63,7 +80,16 @@ batchesRouter.get(
       return res.status(404).json({ error: "Ordem de Produção não encontrada." });
     }
 
-    const totalAllocated = op.batches.reduce((sum, b) => sum + b.quantity, 0);
+    if (req.user!.role === "GESTOR" && isRestrictedGestor(req.user)) {
+      if (!canGestorAccessProductionOrder(req.user, op.batches)) {
+        return res.status(403).json({
+          error: "Acesso negado: Esta Ordem de Produção não possui lotes nos setores vinculados ao seu perfil de Gestor.",
+        });
+      }
+    }
+
+    const canonicalBatches = applyCanonicalBatchNumberingInMemory(op.opNumber, op.batches);
+    const totalAllocated = canonicalBatches.reduce((sum, b) => sum + b.quantity, 0);
 
     return res.json({
       opId: op.id,
@@ -71,13 +97,57 @@ batchesRouter.get(
       totalQuantityOrdered: op.totalQuantityOrdered,
       totalAllocatedInBatches: totalAllocated,
       remainingUnallocated: op.totalQuantityOrdered - totalAllocated,
-      batches: op.batches,
+      batches: canonicalBatches,
     });
   } catch (err: any) {
     console.error("Erro ao consultar lotes da OP:", err);
     return res.status(500).json({ error: "Erro interno ao buscar lotes." });
   }
 });
+
+// Resolver lote por ID, batchNumber atual, QR code antigo, manifestNumber ou batchNumber anterior
+batchesRouter.get(
+  "/batches/resolve/:identifier",
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { identifier } = req.params;
+      const user = req.user!;
+      const resolved = await resolveOpBatchByIdentifier(identifier);
+
+      if (!resolved) {
+        return res.status(404).json({ error: "Lote não encontrado para o código informado." });
+      }
+
+      if (user.role === "GESTOR" && isRestrictedGestor(user)) {
+        if (!isBatchInAuthorizedSector(user, resolved)) {
+          return res.status(403).json({
+            error: "Acesso negado: Este lote não está posicionado em nenhum dos setores vinculados ao seu perfil de Gestor.",
+          });
+        }
+      }
+
+      const opNumber = resolved.productionOrder?.opNumber || "";
+      const canonical =
+        opNumber && resolved.productionOrder?.batches
+          ? getCanonicalDisplayForBatch(opNumber, resolved.id, resolved.productionOrder.batches)
+          : null;
+
+      return res.json({
+        batch: {
+          ...resolved,
+          batchNumber: canonical?.batchNumber || resolved.batchNumber,
+          subdivisionCode: canonical?.subdivisionCode || resolved.subdivisionCode,
+        },
+        opId: resolved.productionOrderId,
+        opNumber,
+        totalBatchesInOp: canonical?.total || resolved.productionOrder?.batches?.length || 1,
+      });
+    } catch (err: any) {
+      console.error("Erro ao resolver lote por código/QR:", err);
+      return res.status(500).json({ error: "Erro interno ao resolver identificador de lote." });
+    }
+  }
+);
 
 // Criar novo lote com validação estrita de soma <= totalQuantityOrdered
 batchesRouter.post(
@@ -97,54 +167,65 @@ batchesRouter.post(
 
       const { quantity, sectorCode, notes } = parseResult.data;
 
-      // Execução transacional para concorrência segura
-      const result = await prisma.$transaction(async (tx) => {
-        const op = await tx.productionOrder.findUnique({
-          where: { id: opId },
-          include: { batches: true },
-        });
-
-        if (!op) {
-          throw new Error("NOT_FOUND: Ordem de Produção não encontrada.");
+      if (req.user!.role === "GESTOR" && isRestrictedGestor(req.user)) {
+        if (!canUserAccessSector(req.user, sectorCode)) {
+          return res.status(403).json({
+            error: `Acesso negado: Você não possui permissão para criar lotes no setor '${sectorCode}'.`,
+          });
         }
+      }
 
-        const currentSum = op.batches.reduce((sum, b) => sum + b.quantity, 0);
-        const projectedSum = currentSum + quantity;
+      // Execução serializada por OP e transacional para concorrência segura
+      const result = await withOpBatchLock(opId, () =>
+        runWithSqliteRetry(() =>
+          prisma.$transaction(async (tx) => {
+            const op = await tx.productionOrder.findUnique({
+              where: { id: opId },
+              include: { batches: true },
+            });
 
-        if (projectedSum > op.totalQuantityOrdered) {
-          throw new Error(
-            `EXCEEDS_CAPACITY: A soma dos lotes (${projectedSum} pcs) excede o total autorizado na OP (${op.totalQuantityOrdered} pcs). Saldo disponível: ${
-              op.totalQuantityOrdered - currentSum
-            } pcs.`
-          );
-        }
+            if (!op) {
+              throw new Error("NOT_FOUND: Ordem de Produção não encontrada.");
+            }
 
-        let targetSector = await tx.sector.findUnique({ where: { code: sectorCode } });
-        if (!targetSector) {
-          targetSector = await tx.sector.findUnique({ where: { code: "SAC_INTERNO" } });
-        }
-        if (!targetSector) {
-          throw new Error("SECTOR_NOT_FOUND: Setor inicial do lote não encontrado.");
-        }
+            const currentSum = op.batches.reduce((sum, b) => sum + b.quantity, 0);
+            const projectedSum = currentSum + quantity;
 
-        const batchCount = op.batches.length + 1;
-        const batchNumber = `${op.opNumber}-L${String(batchCount).padStart(2, "0")}`;
+            if (projectedSum > op.totalQuantityOrdered) {
+              throw new Error(
+                `EXCEEDS_CAPACITY: A soma dos lotes (${projectedSum} pcs) excede o total autorizado na OP (${op.totalQuantityOrdered} pcs). Saldo disponível: ${
+                  op.totalQuantityOrdered - currentSum
+                } pcs.`
+              );
+            }
 
-        const newBatch = await tx.opBatch.create({
-          data: {
-            batchNumber,
-            productionOrderId: op.id,
-            quantity,
-            currentSectorId: targetSector.id,
-            batchStatus: "WAITING",
-          },
-          include: {
-            currentSector: true,
-          },
-        });
+            let targetSector = await tx.sector.findUnique({ where: { code: sectorCode } });
+            if (!targetSector) {
+              targetSector = await tx.sector.findUnique({ where: { code: "SAC_INTERNO" } });
+            }
+            if (!targetSector) {
+              throw new Error("SECTOR_NOT_FOUND: Setor inicial do lote não encontrado.");
+            }
 
-        return { op, newBatch, currentSum, projectedSum };
-      });
+            const createdBatch = await tx.opBatch.create({
+              data: {
+                batchNumber: `__pending__${crypto.randomUUID()}`,
+                productionOrderId: op.id,
+                quantity,
+                currentSectorId: targetSector.id,
+                batchStatus: "WAITING",
+                createdAt: getNextBatchCreatedAt(op.batches),
+              },
+            });
+
+            const renumberedBatches = await renumberOpBatchesInTx(tx, op.id);
+            const newBatch =
+              renumberedBatches.find((b) => b.id === createdBatch.id) || renumberedBatches[renumberedBatches.length - 1];
+
+            return { op, newBatch, allBatches: renumberedBatches, currentSum, projectedSum };
+          })
+        )
+      );
 
       // Registrar auditoria
       await logAudit({
@@ -154,13 +235,15 @@ batchesRouter.post(
         entityId: result.newBatch.id,
         newValues: {
           batchNumber: result.newBatch.batchNumber,
+          subdivisionCode: result.newBatch.subdivisionCode,
           quantity: result.newBatch.quantity,
           opNumber: result.op.opNumber,
+          totalBatchesInOp: result.allBatches.length,
           notes,
         },
       });
 
-      // Notificação restrita aos setores autorizados (Setor do lote, SAC Interno, Vendas, Admin, Gestão)
+      // Notificação em tempo real para TODOS os setores onde existem lotes da OP + Rastreio Geral
       const currentSectorCode = result.newBatch.currentSector?.code;
       let targetEmitter = io
         .to("sector_SAC_INTERNO")
@@ -176,11 +259,21 @@ batchesRouter.post(
         opId: result.op.id,
         opNumber: result.op.opNumber,
         batch: result.newBatch,
+        batches: result.allBatches,
+      });
+
+      emitOpBatchRenumberingRealtime(io, {
+        opId: result.op.id,
+        opNumber: result.op.opNumber,
+        batches: result.allBatches,
+        eventType: "BATCH_SPLIT",
+        newBatch: result.newBatch,
       });
 
       return res.status(201).json({
         message: "Lote criado com sucesso.",
         batch: result.newBatch,
+        batches: result.allBatches,
         totalAllocated: result.projectedSum,
         totalAuthorized: result.op.totalQuantityOrdered,
       });
@@ -225,98 +318,112 @@ batchesRouter.post(
         }
       }
 
-      const result = await prisma.$transaction(async (tx) => {
-        const sourceBatch = await tx.opBatch.findUnique({
-          where: { id: batchId },
-          include: {
-            currentSector: true,
-            productionOrder: {
-              include: { batches: true },
-            },
-          },
-        });
-
-        if (!sourceBatch) {
-          throw new Error("NOT_FOUND: Lote de origem não encontrado.");
-        }
-
-        // RBAC: Operador só pode fracionar lote posicionado no seu setor de lotação
-        if (
-          req.user!.role === "OPERADOR" &&
-          (req.user!.sectorId !== sourceBatch.currentSectorId ||
-            (req.user!.sectorCode && sourceBatch.currentSector?.code && req.user!.sectorCode !== sourceBatch.currentSector.code))
-        ) {
-          throw new Error(
-            `FORBIDDEN_SECTOR: Acesso negado: Operadores do setor '${req.user!.sectorCode || "Nenhum"}' não possuem permissão para fracionar lotes posicionados no setor '${sourceBatch.currentSector?.code || sourceBatch.currentSectorId}'.`
-          );
-        }
-
-        if (splitQuantity >= sourceBatch.quantity) {
-          throw new Error(
-            `INVALID_SPLIT: A quantidade a desmembrar (${splitQuantity}) deve ser estritamente menor que a quantidade do lote atual (${sourceBatch.quantity}).`
-          );
-        }
-
-        const remainingQty = sourceBatch.quantity - splitQuantity;
-
-        // Atualizar lote de origem
-        const updatedSource = await tx.opBatch.update({
-          where: { id: sourceBatch.id },
-          data: { quantity: remainingQty },
-        });
-
-        // Gerar número para novo sub-lote
-        const allBatches = sourceBatch.productionOrder.batches;
-        const nextNum = allBatches.length + 1;
-        const newBatchNumber = `${sourceBatch.productionOrder.opNumber}-L${String(nextNum).padStart(2, "0")}`;
-
-        const newBatch = await tx.opBatch.create({
-          data: {
-            batchNumber: newBatchNumber,
-            productionOrderId: sourceBatch.productionOrderId,
-            quantity: splitQuantity,
-            currentSectorId: sourceBatch.currentSectorId,
-            batchStatus: sourceBatch.batchStatus,
-            parentBatchId: sourceBatch.id,
-            subdivisionCode: `Sublote ${nextNum}`,
-          },
-          include: {
-            currentSector: true,
-          },
-        });
-
-        return { updatedSource, newBatch, op: sourceBatch.productionOrder };
+      const batchLookup = await prisma.opBatch.findUnique({
+        where: { id: batchId },
+        select: { id: true, productionOrderId: true },
       });
+
+      if (!batchLookup) {
+        return res.status(404).json({ error: "Lote de origem não encontrado." });
+      }
+
+      const result = await withOpBatchLock(batchLookup.productionOrderId, () =>
+        runWithSqliteRetry(() =>
+          prisma.$transaction(async (tx) => {
+            const sourceBatch = await tx.opBatch.findUnique({
+              where: { id: batchId },
+              include: {
+                currentSector: true,
+                productionOrder: {
+                  include: { batches: true },
+                },
+              },
+            });
+
+            if (!sourceBatch) {
+              throw new Error("NOT_FOUND: Lote de origem não encontrado.");
+            }
+
+            // RBAC: Operador ou Gestor com setores restritos só pode fracionar lote posicionado em setor autorizado
+            if (
+              sourceBatch.currentSector?.code &&
+              !canUserAccessSector(req.user!, sourceBatch.currentSector.code)
+            ) {
+              throw new Error(
+                `FORBIDDEN_SECTOR: Acesso negado: Você não possui permissão para fracionar lotes posicionados no setor '${sourceBatch.currentSector?.code || sourceBatch.currentSectorId}'.`
+              );
+            }
+
+            if (splitQuantity >= sourceBatch.quantity) {
+              throw new Error(
+                `INVALID_SPLIT: A quantidade a desmembrar (${splitQuantity}) deve ser estritamente menor que a quantidade do lote atual (${sourceBatch.quantity}).`
+              );
+            }
+
+            const remainingQty = sourceBatch.quantity - splitQuantity;
+            const previousSourceQty = sourceBatch.quantity;
+
+            // Atualizar quantidade do lote de origem (preservando ID, histórico e QR codes)
+            await tx.opBatch.update({
+              where: { id: sourceBatch.id },
+              data: { quantity: remainingQty },
+            });
+
+            // Criar novo sublote preservando ordem estrita de criação
+            const createdNewBatch = await tx.opBatch.create({
+              data: {
+                batchNumber: `__pending__${crypto.randomUUID()}`,
+                productionOrderId: sourceBatch.productionOrderId,
+                quantity: splitQuantity,
+                currentSectorId: sourceBatch.currentSectorId,
+                batchStatus: sourceBatch.batchStatus,
+                parentBatchId: sourceBatch.id,
+                createdAt: getNextBatchCreatedAt(sourceBatch.productionOrder.batches),
+              },
+            });
+
+            // Renumerar TODOS os lotes da OP no padrão posição/total (1/2 e 2/2, 1/3, 2/3 e 3/3, ...)
+            const allBatches = await renumberOpBatchesInTx(tx, sourceBatch.productionOrderId);
+            const updatedSource =
+              allBatches.find((b) => b.id === sourceBatch.id) || allBatches[0];
+            const newBatch =
+              allBatches.find((b) => b.id === createdNewBatch.id) || allBatches[allBatches.length - 1];
+
+            return {
+              updatedSource,
+              newBatch,
+              allBatches,
+              previousSourceQty,
+              op: sourceBatch.productionOrder,
+            };
+          })
+        )
+      );
 
       await logAudit({
         userId: req.user?.id,
         action: "SPLIT_BATCH",
         entityName: "OpBatch",
         entityId: result.newBatch.id,
-        oldValues: { sourceBatchId: batchId, previousQty: result.updatedSource.quantity + result.newBatch.quantity },
+        oldValues: { sourceBatchId: batchId, previousQty: result.previousSourceQty },
         newValues: {
           sourceBatchId: batchId,
+          sourceBatchNumber: result.updatedSource.batchNumber,
           sourceRemainingQty: result.updatedSource.quantity,
           newBatchId: result.newBatch.id,
           newBatchNumber: result.newBatch.batchNumber,
+          newSubdivisionCode: result.newBatch.subdivisionCode,
+          totalBatchesInOp: result.allBatches.length,
           splitQuantity,
           notes,
         },
       });
 
-      const currentSectorCode = result.newBatch.currentSector?.code;
-      let targetSplitEmitter = io
-        .to("sector_SAC_INTERNO")
-        .to("sector_VENDAS")
-        .to("sector_ADMIN")
-        .to("sector_GESTAO");
-
-      if (currentSectorCode) {
-        targetSplitEmitter = targetSplitEmitter.to(`sector_${currentSectorCode}`);
-      }
-
-      targetSplitEmitter.emit("batch_split", {
+      emitOpBatchRenumberingRealtime(io, {
         opId: result.op.id,
+        opNumber: result.op.opNumber,
+        batches: result.allBatches,
+        eventType: "BATCH_SPLIT",
         originalBatch: result.updatedSource,
         newBatch: result.newBatch,
       });
@@ -325,6 +432,7 @@ batchesRouter.post(
         message: "Lote desmembrado com sucesso.",
         originalBatch: result.updatedSource,
         newBatch: result.newBatch,
+        batches: result.allBatches,
       });
     } catch (err: any) {
       if (err.message?.startsWith("FORBIDDEN_SECTOR")) {
@@ -364,6 +472,7 @@ batchesRouter.put(
         const batch = await tx.opBatch.findUnique({
           where: { id: batchId },
           include: {
+            currentSector: true,
             productionOrder: {
               include: { batches: true },
             },
@@ -372,6 +481,14 @@ batchesRouter.put(
 
         if (!batch) {
           throw new Error("NOT_FOUND: Lote não encontrado.");
+        }
+
+        if (req.user!.role === "GESTOR" && isRestrictedGestor(req.user)) {
+          if (!isBatchInAuthorizedSector(req.user, batch)) {
+            throw new Error(
+              `FORBIDDEN_SECTOR: Acesso negado: Você não possui permissão para alterar lotes posicionados no setor '${batch.currentSector?.code || batch.currentSectorId}'.`
+            );
+          }
         }
 
         const op = batch.productionOrder;
@@ -409,6 +526,9 @@ batchesRouter.put(
         totalAllocated: result.projectedSum,
       });
     } catch (err: any) {
+      if (err.message?.startsWith("FORBIDDEN_SECTOR")) {
+        return res.status(403).json({ error: err.message.replace("FORBIDDEN_SECTOR: ", "") });
+      }
       if (err.message?.startsWith("NOT_FOUND")) {
         return res.status(404).json({ error: err.message.replace("NOT_FOUND: ", "") });
       }
@@ -460,6 +580,14 @@ batchesRouter.post(
         return res.status(404).json({ error: "Ordem de Produção não encontrada." });
       }
 
+      if (req.user!.role === "GESTOR" && isRestrictedGestor(req.user)) {
+        if (!canGestorAccessProductionOrder(req.user, op.batches)) {
+          return res.status(403).json({
+            error: "Acesso negado: Esta Ordem de Produção não possui lotes nos setores vinculados ao seu perfil de Gestor.",
+          });
+        }
+      }
+
       const totalSubdivided = subdivisions.reduce((sum, item) => sum + item.quantity, 0);
       if (totalSubdivided !== op.totalQuantityOrdered) {
         return res.status(400).json({
@@ -469,77 +597,88 @@ batchesRouter.post(
 
       const totalParts = subdivisions.length;
 
-      // 3. Execução transacional para conservação e rastreabilidade estrita
-      const result = await prisma.$transaction(async (tx) => {
-        const createdBatches = [];
-        const initialBatch = op.batches[0];
-
-        // Se houver lote inicial único, reaproveitamos como parte 1/N preservando seu ID e histórico
-        if (initialBatch && op.batches.length === 1) {
-          const part1 = subdivisions[0];
-          const part1Number = `${op.opNumber} - 1/${totalParts}`;
-          const updatedFirst = await tx.opBatch.update({
-            where: { id: initialBatch.id },
-            data: {
-              batchNumber: part1Number,
-              subdivisionCode: `1/${totalParts}`,
-              quantity: part1.quantity,
-              sizeGridJson: part1.sizeGrid ? JSON.stringify(part1.sizeGrid) : null,
-            },
-            include: { currentSector: true },
-          });
-          createdBatches.push(updatedFirst);
-
-          // Criar partes 2 a N
-          for (let i = 1; i < totalParts; i++) {
-            const part = subdivisions[i];
-            const partNumber = `${op.opNumber} - ${i + 1}/${totalParts}`;
-            const newSubBatch = await tx.opBatch.create({
-              data: {
-                batchNumber: partNumber,
-                subdivisionCode: `${i + 1}/${totalParts}`,
-                parentBatchId: initialBatch.id,
-                productionOrderId: op.id,
-                quantity: part.quantity,
-                sizeGridJson: part.sizeGrid ? JSON.stringify(part.sizeGrid) : null,
-                currentSectorId: initialBatch.currentSectorId,
-                batchStatus: initialBatch.batchStatus,
+      // 3. Execução serializada por OP e transacional para conservação e rastreabilidade estrita
+      const result = await withOpBatchLock(op.id, () =>
+        runWithSqliteRetry(() =>
+          prisma.$transaction(async (tx) => {
+            const freshOp = await tx.productionOrder.findUnique({
+              where: { id: op.id },
+              include: {
+                batches: {
+                  include: { currentSector: true },
+                  orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+                },
               },
-              include: { currentSector: true },
             });
-            createdBatches.push(newSubBatch);
-          }
-        } else {
-          // Se não há lotes ou se já há lotes, determinar setor padrão
-          const sacSector = await tx.sector.findUnique({ where: { code: "SAC_INTERNO" } });
-          const defaultSectorId = op.batches[0]?.currentSectorId || sacSector?.id;
 
-          if (!defaultSectorId) {
-            throw new Error("Não foi possível determinar o setor para os sublotes.");
-          }
+            if (!freshOp) {
+              throw new Error("Ordem de Produção não encontrada.");
+            }
 
-          // Se já haviam múltiplos lotes e estamos redividindo
-          for (let i = 0; i < totalParts; i++) {
-            const part = subdivisions[i];
-            const partNumber = `${op.opNumber} - ${i + 1}/${totalParts}`;
-            const newSubBatch = await tx.opBatch.create({
-              data: {
-                batchNumber: partNumber,
-                subdivisionCode: `${i + 1}/${totalParts}`,
-                productionOrderId: op.id,
-                quantity: part.quantity,
-                sizeGridJson: part.sizeGrid ? JSON.stringify(part.sizeGrid) : null,
-                currentSectorId: defaultSectorId,
-                batchStatus: "WAITING",
-              },
-              include: { currentSector: true },
-            });
-            createdBatches.push(newSubBatch);
-          }
-        }
+            const existingBatches = freshOp.batches;
+            const initialBatch = existingBatches[0];
 
-        return { op, createdBatches };
-      });
+            // Se houver lote inicial único, reaproveitamos como parte 1/N preservando seu ID, histórico e QR codes
+            if (initialBatch && existingBatches.length === 1) {
+              const part1 = subdivisions[0];
+              await tx.opBatch.update({
+                where: { id: initialBatch.id },
+                data: {
+                  quantity: part1.quantity,
+                  sizeGridJson: part1.sizeGrid ? JSON.stringify(part1.sizeGrid) : null,
+                },
+              });
+
+              let createdRef: Array<{ createdAt?: Date | string | null }> = [...existingBatches];
+              for (let i = 1; i < totalParts; i++) {
+                const part = subdivisions[i];
+                const nextCreatedAt = getNextBatchCreatedAt(createdRef);
+                await tx.opBatch.create({
+                  data: {
+                    batchNumber: `__pending__${crypto.randomUUID()}`,
+                    parentBatchId: initialBatch.id,
+                    productionOrderId: freshOp.id,
+                    quantity: part.quantity,
+                    sizeGridJson: part.sizeGrid ? JSON.stringify(part.sizeGrid) : null,
+                    currentSectorId: initialBatch.currentSectorId,
+                    batchStatus: initialBatch.batchStatus,
+                    createdAt: nextCreatedAt,
+                  },
+                });
+                createdRef.push({ createdAt: nextCreatedAt });
+              }
+            } else {
+              const sacSector = await tx.sector.findUnique({ where: { code: "SAC_INTERNO" } });
+              const defaultSectorId = existingBatches[0]?.currentSectorId || sacSector?.id;
+
+              if (!defaultSectorId) {
+                throw new Error("Não foi possível determinar o setor para os sublotes.");
+              }
+
+              let createdRef: Array<{ createdAt?: Date | string | null }> = [...existingBatches];
+              for (let i = 0; i < totalParts; i++) {
+                const part = subdivisions[i];
+                const nextCreatedAt = getNextBatchCreatedAt(createdRef);
+                await tx.opBatch.create({
+                  data: {
+                    batchNumber: `__pending__${crypto.randomUUID()}`,
+                    productionOrderId: freshOp.id,
+                    quantity: part.quantity,
+                    sizeGridJson: part.sizeGrid ? JSON.stringify(part.sizeGrid) : null,
+                    currentSectorId: defaultSectorId,
+                    batchStatus: "WAITING",
+                    createdAt: nextCreatedAt,
+                  },
+                });
+                createdRef.push({ createdAt: nextCreatedAt });
+              }
+            }
+
+            const renumbered = await renumberOpBatchesInTx(tx, freshOp.id);
+            return { op: freshOp, createdBatches: renumbered };
+          })
+        )
+      );
 
       // 4. Registrar em auditoria
       await logAudit({
@@ -549,34 +688,33 @@ batchesRouter.post(
         entityId: op.id,
         newValues: {
           opNumber: op.opNumber,
-          totalParts,
+          totalParts: result.createdBatches.length,
           totalQuantity: op.totalQuantityOrdered,
           sublots: result.createdBatches.map((b) => ({
             id: b.id,
             batchNumber: b.batchNumber,
+            subdivisionCode: b.subdivisionCode,
             quantity: b.quantity,
           })),
           notes,
         },
       });
 
-      // 5. Emitir evento Socket.io
-      io.to("sector_ADMIN")
-        .to("sector_GESTAO")
-        .to("sector_SAC_INTERNO")
-        .emit("op_subdivided", {
-          opId: op.id,
-          opNumber: op.opNumber,
-          totalParts,
-          batches: result.createdBatches,
-        });
+      // 5. Emitir eventos Socket.io para todos os setores onde existam lotes da OP + Rastreio Geral
+      emitOpBatchRenumberingRealtime(io, {
+        opId: op.id,
+        opNumber: op.opNumber,
+        batches: result.createdBatches,
+        eventType: "OP_SUBDIVIDED",
+        emitSubdividedEvent: true,
+      });
 
       return res.status(201).json({
         success: true,
-        message: `OP ${op.opNumber} desmembrada com sucesso em ${totalParts} sublotes.`,
+        message: `OP ${op.opNumber} desmembrada com sucesso em ${result.createdBatches.length} sublotes.`,
         opNumber: op.opNumber,
         totalQuantityOrdered: op.totalQuantityOrdered,
-        totalParts,
+        totalParts: result.createdBatches.length,
         batches: result.createdBatches,
       });
     } catch (err: any) {

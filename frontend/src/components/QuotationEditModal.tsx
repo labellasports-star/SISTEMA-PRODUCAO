@@ -1,41 +1,21 @@
 import React, { useState, useEffect, useRef } from "react";
 import {
   Edit,
-  Plus,
-  Trash2,
   AlertCircle,
-  Upload,
   FileText,
   CheckCircle,
   KeyRound,
-  ShieldCheck,
-  ChevronDown,
-  Layers,
 } from "lucide-react";
 import { api } from "../services/api.js";
-
-const GENDERS = ["MASCULINO", "FEMININO", "INFANTIL", "UNISSEX"] as const;
-
-const ADULT_SIZES = [
-  "PP", "P", "M", "G", "GG", "XG", "X1", "X2", "X3", "X4", "X5", "X6",
-] as const;
-
-const CHILD_SIZES = [
-  "2ANOS", "4ANOS", "6ANOS", "8ANOS", "10ANOS", "12ANOS", "14ANOS", "16ANOS",
-] as const;
-
-interface PieceCustomization {
-  customName: string;
-  customNumber: string;
-}
-
-interface GradeRow {
-  key: number;
-  gender: string;
-  size: string;
-  quantity: string;
-  pieces: PieceCustomization[];
-}
+import { QuotationModelagensEditor } from "./QuotationModelagensEditor.js";
+import {
+  ModelagemForm,
+  calculateAllModelsTotals,
+  createDefaultModelagem,
+  formatCurrencyBR,
+  groupSavedItemsIntoModels,
+  validateAndBuildItemsPayload,
+} from "../utils/quotationModels.js";
 
 interface QuotationEditModalProps {
   isOpen: boolean;
@@ -61,33 +41,13 @@ export function QuotationEditModal({
   const [phone, setPhone] = useState("");
   const [teamName, setTeamName] = useState("");
   const [productsSummary, setProductsSummary] = useState("");
-  const [budgetAmount, setBudgetAmount] = useState("");
+  const [budgetAmount, setBudgetAmount] = useState("0.00");
   const [desiredDeadline, setDesiredDeadline] = useState("");
   const [briefingText, setBriefingText] = useState("");
   const [observations, setObservations] = useState("");
 
   const [catalogProducts, setCatalogProducts] = useState<any[]>([]);
-  const [selectedProduct, setSelectedProduct] = useState<any | null>(null);
-  const [isCustomProduct, setIsCustomProduct] = useState(false);
-  const [customProductName, setCustomProductName] = useState("");
-  const [customUnitPrice, setCustomUnitPrice] = useState("38,90");
-
-  const [selectedFabric, setSelectedFabric] = useState("Dry Fit Standard");
-  const [isCustomFabric, setIsCustomFabric] = useState(false);
-  const [customFabricName, setCustomFabricName] = useState("");
-
-  const [selectedCollar, setSelectedCollar] = useState("Careca (Redonda)");
-  const [isCustomCollar, setIsCustomCollar] = useState(false);
-  const [customCollarName, setCustomCollarName] = useState("");
-
-  const [selectedCustomizations, setSelectedCustomizations] = useState<Record<string, boolean>>({
-    "Escudo TPU 3D": false,
-    "Nome Individual": false,
-    "Número Individual": false,
-  });
-
-  const [grade, setGrade] = useState<GradeRow[]>([]);
-  const [additionalItems, setAdditionalItems] = useState<any[]>([]);
+  const [models, setModels] = useState<ModelagemForm[]>([]);
 
   // PIN
   const [managerPin, setManagerPin] = useState("");
@@ -99,38 +59,12 @@ export function QuotationEditModal({
   const [existingAttachments, setExistingAttachments] = useState<any[]>([]);
   const [uploadQueue, setUploadQueue] = useState<File[]>([]);
 
+  const nextModelUid = useRef(0);
   const nextGradeKey = useRef(0);
+  const allocModelUid = () => ++nextModelUid.current;
+  const allocGradeKey = () => ++nextGradeKey.current;
 
-  const getSizesForGender = (gender: string) => {
-    return gender === "INFANTIL" ? CHILD_SIZES : ADULT_SIZES;
-  };
-
-  const newGradeRow = (quantity = "1", gender = "UNISSEX", size = "G"): GradeRow => {
-    const qtyNum = Math.max(1, parseInt(quantity, 10) || 1);
-    const initialPieces: PieceCustomization[] = [];
-    for (let i = 0; i < qtyNum; i++) {
-      initialPieces.push({ customName: "", customNumber: "" });
-    }
-    return {
-      key: ++nextGradeKey.current,
-      gender,
-      size,
-      quantity,
-      pieces: initialPieces,
-    };
-  };
-
-  const isSameGradeProduct = (item: any, reference: any) => {
-    return (
-      item.productModel === reference.productModel &&
-      item.fabricType === reference.fabricType &&
-      item.collarType === reference.collarType &&
-      item.catalogProductId === reference.catalogProductId &&
-      item.isCustomModel === reference.isCustomModel &&
-      item.isCustomFabric === reference.isCustomFabric &&
-      item.isCustomCollar === reference.isCustomCollar
-    );
-  };
+  const isOperator = currentUser?.role === "OPERADOR";
 
   // Carregar dados da cotação e catálogos ao abrir
   useEffect(() => {
@@ -145,10 +79,13 @@ export function QuotationEditModal({
       api.getCatalogProducts().catch(() => []),
       api.getEligibleManagers().catch(() => []),
     ])
-      .then(([quotation, products, managers]) => {
+      .then(([quotation, productsRaw, managers]) => {
         if (!isMounted) return;
-        setCatalogProducts(products || []);
-        setEligibleManagers(managers || []);
+        const products = Array.isArray(productsRaw)
+          ? productsRaw
+          : (productsRaw as any)?.products || [];
+        setCatalogProducts(products);
+        setEligibleManagers(Array.isArray(managers) ? managers : []);
 
         setCustomerName(quotation.customer?.companyName || "");
         setContactName(quotation.customer?.contactName || "");
@@ -159,7 +96,7 @@ export function QuotationEditModal({
         setDesiredDeadline(
           quotation.desiredDeadline ? quotation.desiredDeadline.substring(0, 10) : ""
         );
-        setBriefingText(quotation.designBrief?.briefingText || quotation.observations || "");
+        setBriefingText(quotation.designBrief?.briefingText || "");
         setObservations(quotation.observations || "");
 
         setManagerPin("");
@@ -175,114 +112,13 @@ export function QuotationEditModal({
           setCurrentApproval(null);
         }
 
-        const savedItems = quotation.items || [];
-        const firstItem = savedItems[0];
-        if (firstItem) {
-          const editableItems = savedItems.filter((item: any) => isSameGradeProduct(item, firstItem));
-          const groupedMap = new Map<
-            string,
-            { gender: string; size: string; quantity: number; pieces: PieceCustomization[] }
-          >();
-
-          for (const item of editableItems) {
-            const key = `${(item.gender || "").trim().toUpperCase()}_${(item.size || "").trim().toUpperCase()}`;
-            const existing = groupedMap.get(key);
-            const itemQty = item.quantity || 1;
-            const itemPieces: PieceCustomization[] = [];
-            for (let i = 0; i < itemQty; i++) {
-              itemPieces.push({
-                customName: i === 0 ? (item.customName || "") : "",
-                customNumber: i === 0 ? (item.customNumber ? String(item.customNumber) : "") : "",
-              });
-            }
-
-            if (existing) {
-              existing.quantity += itemQty;
-              existing.pieces.push(...itemPieces);
-            } else {
-              groupedMap.set(key, {
-                gender: item.gender || "",
-                size: item.size || "",
-                quantity: itemQty,
-                pieces: itemPieces,
-              });
-            }
-          }
-
-          if (groupedMap.size > 0) {
-            const reconstructedGrade: GradeRow[] = [];
-            for (const g of groupedMap.values()) {
-              reconstructedGrade.push({
-                key: ++nextGradeKey.current,
-                gender: g.gender,
-                size: g.size,
-                quantity: String(g.quantity),
-                pieces: g.pieces,
-              });
-            }
-            setGrade(reconstructedGrade);
-          } else {
-            setGrade([newGradeRow("10", "UNISSEX", "G")]);
-          }
-
-          setAdditionalItems(savedItems.filter((item: any) => !isSameGradeProduct(item, firstItem)));
-          const notes = firstItem.customizationNotes || "";
-          const hasTpu = notes.includes("TPU 3D") || notes.includes("Escudo");
-
-          if (firstItem.isCustomModel || !firstItem.catalogProductId) {
-            setIsCustomProduct(true);
-            setCustomProductName(firstItem.customModelName || firstItem.productModel || "");
-            setSelectedProduct(null);
-
-            const savedUnit =
-              typeof firstItem.unitPrice === "number" && firstItem.unitPrice > 0
-                ? firstItem.unitPrice
-                : firstItem.subtotal && firstItem.quantity
-                ? firstItem.subtotal / firstItem.quantity
-                : 38.9;
-            const baseUnit = hasTpu ? Math.max(0.01, savedUnit - 15) : savedUnit;
-            setCustomUnitPrice(baseUnit.toFixed(2).replace(".", ","));
-          } else {
-            setIsCustomProduct(false);
-            setCustomProductName("");
-            setCustomUnitPrice("38,90");
-            const prod = (products || []).find((p: any) => p.id === firstItem.catalogProductId);
-            setSelectedProduct(
-              prod || {
-                id: firstItem.catalogProductId,
-                name: firstItem.productModel,
-                basePrice: hasTpu ? firstItem.unitPrice - 15 : firstItem.unitPrice,
-              }
-            );
-          }
-
-          if (firstItem.isCustomFabric) {
-            setIsCustomFabric(true);
-            setCustomFabricName(firstItem.customFabricName || firstItem.fabricType || "");
-          } else {
-            setIsCustomFabric(false);
-            setCustomFabricName("");
-            setSelectedFabric(firstItem.fabricType || "Dry Fit Standard");
-          }
-
-          if (firstItem.isCustomCollar) {
-            setIsCustomCollar(true);
-            setCustomCollarName(firstItem.customCollarName || firstItem.collarType || "");
-          } else {
-            setIsCustomCollar(false);
-            setCustomCollarName("");
-            setSelectedCollar(firstItem.collarType || "Careca (Redonda)");
-          }
-
-          setSelectedCustomizations({
-            "Escudo TPU 3D": hasTpu,
-            "Nome Individual": notes.includes("Nome") || !!firstItem.customName,
-            "Número Individual":
-              notes.includes("Número") || notes.includes("Numero") || !!firstItem.customNumber,
-          });
-        } else {
-          setGrade([newGradeRow("10", "UNISSEX", "G")]);
-        }
+        const restored = groupSavedItemsIntoModels(
+          quotation.items || [],
+          products,
+          allocModelUid,
+          allocGradeKey
+        );
+        setModels(restored);
 
         setExistingAttachments(quotation.attachments || []);
         setUploadQueue([]);
@@ -300,121 +136,22 @@ export function QuotationEditModal({
     };
   }, [isOpen, quotationId]);
 
-  // Recálculo automático de quantidade e orçamento
-  const totalPiecesCount = grade.reduce(
-    (sum, row) => sum + (parseInt(row.quantity, 10) || 0),
-    0
-  );
+  // Recálculo automático consolidado de todas as modelagens
+  const consolidated = calculateAllModelsTotals(models);
+  const totalPiecesCount = consolidated.totalQuantity;
 
   useEffect(() => {
-    if (grade.length === 0) return;
+    if (models.length === 0) return;
+    const calc = calculateAllModelsTotals(models);
+    setBudgetAmount(calc.totalAmount.toFixed(2));
+    setProductsSummary(calc.productsSummary);
+  }, [models]);
 
-    let unit = 0;
-    if (isCustomProduct) {
-      unit = parseFloat(customUnitPrice.replace(",", ".")) || 0;
-    } else if (selectedProduct) {
-      unit = Number(selectedProduct.basePrice || 0);
-    }
-
-    if (selectedCustomizations["Escudo TPU 3D"]) {
-      unit += 15.0;
-    }
-
-    const additionalTotal = additionalItems.reduce(
-      (sum, item) => sum + (Number(item.subtotal) || 0),
-      0
-    );
-
-    const calculatedTotal = totalPiecesCount * unit + additionalTotal;
-    setBudgetAmount(calculatedTotal.toFixed(2));
-  }, [
-    grade,
-    isCustomProduct,
-    customUnitPrice,
-    selectedProduct,
-    selectedCustomizations,
-    additionalItems,
-    totalPiecesCount,
-  ]);
-
-  const handleGradeGenderChange = (index: number, newGender: string) => {
-    setGrade((prev) => {
-      const copy = [...prev];
-      const row = copy[index];
-      const validSizes = getSizesForGender(newGender);
-      const isCurrentSizeValid = (validSizes as readonly string[]).includes(row.size);
-
-      copy[index] = {
-        ...row,
-        gender: newGender,
-        size: isCurrentSizeValid ? row.size : validSizes[0] || "",
-      };
-      return copy;
-    });
-  };
-
-  const handleGradeSizeChange = (index: number, newSize: string) => {
-    setGrade((prev) => {
-      const copy = [...prev];
-      copy[index] = { ...copy[index], size: newSize };
-      return copy;
-    });
-  };
-
-  const handleGradeQuantityChange = (index: number, newQuantity: string) => {
-    const qtyNum = Math.max(0, parseInt(newQuantity, 10) || 0);
-    setGrade((prev) => {
-      const copy = [...prev];
-      const row = copy[index];
-      const currentPieces = row.pieces || [];
-      const updatedPieces: PieceCustomization[] = [];
-
-      for (let i = 0; i < qtyNum; i++) {
-        if (i < currentPieces.length) {
-          updatedPieces.push(currentPieces[i]);
-        } else {
-          updatedPieces.push({ customName: "", customNumber: "" });
-        }
-      }
-
-      copy[index] = {
-        ...row,
-        quantity: newQuantity,
-        pieces: updatedPieces,
-      };
-      return copy;
-    });
-  };
-
-  const handlePieceCustomizationChange = (
-    rowIndex: number,
-    pieceIndex: number,
-    field: "customName" | "customNumber",
-    value: string
-  ) => {
-    setGrade((prev) => {
-      const copy = [...prev];
-      const row = copy[rowIndex];
-      const piecesCopy = [...row.pieces];
-      piecesCopy[pieceIndex] = {
-        ...piecesCopy[pieceIndex],
-        [field]: value,
-      };
-      copy[rowIndex] = { ...row, pieces: piecesCopy };
-      return copy;
-    });
-  };
-
-  const handleAddGradeRow = () => {
-    setGrade((prev) => [...prev, newGradeRow("1", "UNISSEX", "G")]);
-  };
-
-  const handleRemoveGradeRow = (index: number) => {
-    if (grade.length <= 1) {
-      alert("A grade precisa ter pelo menos uma linha.");
-      return;
-    }
-    setGrade((prev) => prev.filter((_, i) => i !== index));
+  const handleAddModelagem = () => {
+    setModels((prev) => [
+      ...prev,
+      createDefaultModelagem(allocModelUid(), allocGradeKey(), catalogProducts),
+    ]);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -423,18 +160,24 @@ export function QuotationEditModal({
 
     setFormError("");
 
-    if (totalPiecesCount < 1) {
+    const built = validateAndBuildItemsPayload(models);
+    if (built.error) {
+      setFormError(built.error);
+      return;
+    }
+
+    if (built.totalQuantity < 1) {
       setFormError("Informe pelo menos 1 peça na grade.");
       return;
     }
 
-    // Validação de PIN abaixo de 10 peças
-    if (totalPiecesCount < 10) {
+    // Validação de PIN abaixo de 10 peças sobre o total consolidado da ficha
+    if (built.totalQuantity < 10) {
       const hasValidApproval =
-        currentApproval && currentApproval.qty === totalPiecesCount;
-      if (!hasValidApproval && !managerPin) {
+        currentApproval && currentApproval.qty === built.totalQuantity;
+      if (!hasValidApproval && !managerPin.trim()) {
         setFormError(
-          `Quantidade total de ${totalPiecesCount} peças exige autorização por PIN de um gestor/administrador.`
+          `Quantidade total de ${built.totalQuantity} peças exige autorização por PIN de um gestor/administrador.`
         );
         return;
       }
@@ -442,91 +185,6 @@ export function QuotationEditModal({
 
     setIsSaving(true);
     try {
-      const activeCustomizations = Object.entries(selectedCustomizations)
-        .filter(([_, active]) => active)
-        .map(([name]) => name);
-
-      const resolvedProductName = isCustomProduct
-        ? customProductName.trim() || "Modelo Personalizado"
-        : selectedProduct?.name || "Camisa Esportiva";
-
-      const resolvedFabricName = isCustomFabric
-        ? customFabricName.trim() || "Tecido Personalizado"
-        : selectedFabric;
-
-      const resolvedCollarName = isCustomCollar
-        ? customCollarName.trim() || "Gola Personalizada"
-        : selectedCollar;
-
-      const finalUnitPrice = isCustomProduct
-        ? parseFloat(customUnitPrice.replace(",", ".")) || 38.9
-        : selectedProduct?.basePrice || 38.9;
-
-      const itemsPayload: any[] = [];
-      const showNameField = !!selectedCustomizations["Nome Individual"];
-      const showNumberField = !!selectedCustomizations["Número Individual"];
-
-      for (const row of grade) {
-        const rowQty = parseInt(row.quantity, 10) || 0;
-        if (rowQty <= 0) continue;
-
-        const effectivePieces = row.pieces.slice(0, rowQty);
-        const hasPerPieceData =
-          (showNameField || showNumberField) &&
-          effectivePieces.some(
-            (p) =>
-              (showNameField && p.customName.trim() !== "") ||
-              (showNumberField && p.customNumber.trim() !== "")
-          );
-
-        if (hasPerPieceData) {
-          for (let pIdx = 0; pIdx < effectivePieces.length; pIdx++) {
-            const piece = effectivePieces[pIdx];
-            itemsPayload.push({
-              productModel: resolvedProductName,
-              catalogProductId: isCustomProduct ? undefined : selectedProduct?.id,
-              isCustomModel: isCustomProduct,
-              customModelName: isCustomProduct ? customProductName.trim() : undefined,
-              fabricType: resolvedFabricName,
-              isCustomFabric,
-              customFabricName: isCustomFabric ? customFabricName.trim() : undefined,
-              collarType: resolvedCollarName,
-              isCustomCollar,
-              customCollarName: isCustomCollar ? customCollarName.trim() : undefined,
-              gender: row.gender,
-              size: row.size,
-              quantity: 1,
-              customName: showNameField && piece.customName.trim() ? piece.customName.trim() : null,
-              customNumber: showNumberField && piece.customNumber.trim() ? piece.customNumber.trim() : null,
-              unitPrice: finalUnitPrice,
-              subtotal: finalUnitPrice,
-              customizationNotes: activeCustomizations.join(", "),
-            });
-          }
-        } else {
-          itemsPayload.push({
-            productModel: resolvedProductName,
-            catalogProductId: isCustomProduct ? undefined : selectedProduct?.id,
-            isCustomModel: isCustomProduct,
-            customModelName: isCustomProduct ? customProductName.trim() : undefined,
-            fabricType: resolvedFabricName,
-            isCustomFabric,
-            customFabricName: isCustomFabric ? customFabricName.trim() : undefined,
-            collarType: resolvedCollarName,
-            isCustomCollar,
-            customCollarName: isCustomCollar ? customCollarName.trim() : undefined,
-            gender: row.gender,
-            size: row.size,
-            quantity: rowQty,
-            customName: showNameField && row.pieces[0]?.customName.trim() ? row.pieces[0].customName.trim() : null,
-            customNumber: showNumberField && row.pieces[0]?.customNumber.trim() ? row.pieces[0].customNumber.trim() : null,
-            unitPrice: finalUnitPrice,
-            subtotal: finalUnitPrice * rowQty,
-            customizationNotes: activeCustomizations.join(", "),
-          });
-        }
-      }
-
       // Upload de novos anexos se houver
       const newAttachmentsData: any[] = [];
       for (const file of uploadQueue) {
@@ -551,15 +209,15 @@ export function QuotationEditModal({
           phone,
         },
         teamName,
-        productsSummary: productsSummary || `${resolvedProductName} (${resolvedFabricName}, ${resolvedCollarName})`,
-        totalQuantity: totalPiecesCount,
-        budgetAmount: parseFloat(budgetAmount) || 0,
-        desiredDeadline: desiredDeadline || undefined,
+        productsSummary: productsSummary.trim() || built.productsSummary,
+        totalQuantity: built.totalQuantity,
+        budgetAmount: built.totalAmount,
+        desiredDeadline: desiredDeadline ? new Date(desiredDeadline).toISOString() : undefined,
         observations,
         briefingText,
-        items: itemsPayload,
+        items: built.itemsPayload,
         attachments: newAttachmentsData.length > 0 ? newAttachmentsData : undefined,
-        managerPin: managerPin || undefined,
+        managerPin: managerPin.trim() || undefined,
         managerId: selectedManagerId || undefined,
         notes: `Ficha conferida e editada no SAC Interno por ${currentUser?.name || "Operador SAC"}.`,
       };
@@ -671,336 +329,40 @@ export function QuotationEditModal({
               </div>
             </div>
 
-            {/* MODELO DO PRODUTO */}
-            <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-sky-400">
-                  Modelo do Produto
-                </h4>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsCustomProduct(false);
-                      setCustomProductName("");
-                    }}
-                    className={`px-2.5 py-1 rounded text-xs font-semibold ${
-                      !isCustomProduct ? "bg-sky-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"
-                    }`}
-                  >
-                    Catálogo
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsCustomProduct(true);
-                      setSelectedProduct(null);
-                    }}
-                    className={`px-2.5 py-1 rounded text-xs font-semibold ${
-                      isCustomProduct ? "bg-sky-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"
-                    }`}
-                  >
-                    Modelo Outros
-                  </button>
-                </div>
-              </div>
+            {/* EDITOR DE MÚLTIPLAS MODELAGENS */}
+            <QuotationModelagensEditor
+              models={models}
+              setModels={setModels}
+              catalogProducts={catalogProducts}
+              onAddModelagem={handleAddModelagem}
+              nextGradeKey={allocGradeKey}
+              accentColor="sky"
+              hideFinancials={isOperator}
+            />
 
-              {!isCustomProduct ? (
-                <div>
-                  <label className="text-xs text-slate-400">Selecione o produto do catálogo</label>
-                  <select
-                    value={selectedProduct?.id || ""}
-                    onChange={(e) => {
-                      const prod = catalogProducts.find((p) => p.id === e.target.value);
-                      setSelectedProduct(prod || null);
-                    }}
-                    className="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
-                  >
-                    <option value="">Selecione um produto...</option>
-                    {catalogProducts.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} — R$ {Number(p.basePrice).toFixed(2)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs text-slate-400">Nome do Modelo Especial *</label>
-                    <input
-                      type="text"
-                      required
-                      value={customProductName}
-                      onChange={(e) => setCustomProductName(e.target.value)}
-                      placeholder="Ex: Colete Dupla Face ou Jaqueta Corta Vento"
-                      className="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-slate-400">Valor Unitário Base (R$) *</label>
-                    <input
-                      type="text"
-                      required
-                      value={customUnitPrice}
-                      onChange={(e) => setCustomUnitPrice(e.target.value)}
-                      className="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* TECIDO E GOLA */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                <div>
-                  <label className="text-xs text-slate-400">Tecido</label>
-                  <input
-                    type="text"
-                    value={isCustomFabric ? customFabricName : selectedFabric}
-                    onChange={(e) => {
-                      setIsCustomFabric(true);
-                      setCustomFabricName(e.target.value);
-                    }}
-                    className="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-slate-400">Gola</label>
-                  <input
-                    type="text"
-                    value={isCustomCollar ? customCollarName : selectedCollar}
-                    onChange={(e) => {
-                      setIsCustomCollar(true);
-                      setCustomCollarName(e.target.value);
-                    }}
-                    className="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* OPCIONAIS / PERSONALIZAÇÃO */}
-            <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-sky-400">
-                Opcionais & Personalizações
-              </h4>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <label className="flex items-center gap-2 p-2.5 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={!!selectedCustomizations["Nome Individual"]}
-                    onChange={(e) =>
-                      setSelectedCustomizations((prev) => ({
-                        ...prev,
-                        "Nome Individual": e.target.checked,
-                      }))
-                    }
-                    className="rounded border-slate-700 text-sky-600 focus:ring-0"
-                  />
-                  <span className="text-xs text-slate-300 font-medium">Nome Individual (+R$ 0)</span>
-                </label>
-
-                <label className="flex items-center gap-2 p-2.5 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={!!selectedCustomizations["Número Individual"]}
-                    onChange={(e) =>
-                      setSelectedCustomizations((prev) => ({
-                        ...prev,
-                        "Número Individual": e.target.checked,
-                      }))
-                    }
-                    className="rounded border-slate-700 text-sky-600 focus:ring-0"
-                  />
-                  <span className="text-xs text-slate-300 font-medium">Número Individual (+R$ 0)</span>
-                </label>
-
-                <label className="flex items-center gap-2 p-2.5 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={!!selectedCustomizations["Escudo TPU 3D"]}
-                    onChange={(e) =>
-                      setSelectedCustomizations((prev) => ({
-                        ...prev,
-                        "Escudo TPU 3D": e.target.checked,
-                      }))
-                    }
-                    className="rounded border-slate-700 text-sky-600 focus:ring-0"
-                  />
-                  <span className="text-xs text-slate-300 font-medium">Escudo TPU 3D (+R$ 15/pç)</span>
-                </label>
-              </div>
-            </div>
-
-            {/* GRADE DE TAMANHOS & PERSONALIZAÇÃO POR PEÇA */}
-            <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-sky-400">
-                    Grade de Tamanhos & Quantidades
-                  </h4>
-                  <p className="text-[11px] text-slate-400">
-                    Combine tamanhos, gêneros e personalizações por peça
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleAddGradeRow}
-                  className="flex items-center gap-1 rounded bg-sky-600/20 text-sky-300 border border-sky-500/30 px-2.5 py-1 text-xs font-semibold hover:bg-sky-600 hover:text-white transition"
-                >
-                  <Plus className="h-3 w-3" />
-                  Adicionar Linha
-                </button>
-              </div>
-
-              <div className="space-y-3">
-                {grade.map((row, idx) => {
-                  const sizes = getSizesForGender(row.gender);
-                  const showName = !!selectedCustomizations["Nome Individual"];
-                  const showNumber = !!selectedCustomizations["Número Individual"];
-                  const rowQtyNum = parseInt(row.quantity, 10) || 0;
-
-                  return (
-                    <div
-                      key={row.key}
-                      className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 space-y-2"
-                    >
-                      <div className="flex flex-wrap items-center gap-3">
-                        {/* GÊNERO */}
-                        <div className="w-32">
-                          <label className="text-[10px] text-slate-400 block mb-0.5">Gênero</label>
-                          <select
-                            value={row.gender}
-                            onChange={(e) => handleGradeGenderChange(idx, e.target.value)}
-                            className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white focus:border-sky-500 focus:outline-none"
-                          >
-                            {GENDERS.map((g) => (
-                              <option key={g} value={g}>
-                                {g}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        {/* TAMANHO */}
-                        <div className="w-32">
-                          <label className="text-[10px] text-slate-400 block mb-0.5">Tamanho</label>
-                          <select
-                            value={row.size}
-                            onChange={(e) => handleGradeSizeChange(idx, e.target.value)}
-                            className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white focus:border-sky-500 focus:outline-none"
-                          >
-                            {sizes.map((s) => (
-                              <option key={s} value={s}>
-                                {s}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        {/* QUANTIDADE */}
-                        <div className="w-24">
-                          <label className="text-[10px] text-slate-400 block mb-0.5">Qtd (Peças)</label>
-                          <input
-                            type="number"
-                            min="1"
-                            value={row.quantity}
-                            onChange={(e) => handleGradeQuantityChange(idx, e.target.value)}
-                            className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white text-center focus:border-sky-500 focus:outline-none"
-                          />
-                        </div>
-
-                        {/* REMOVER */}
-                        <div className="pt-4 ml-auto">
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveGradeRow(idx)}
-                            className="text-rose-400 hover:text-rose-300 p-1"
-                            title="Remover linha"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* CAMPOS DE PERSONALIZAÇÃO POR PEÇA (NOME / NÚMERO) */}
-                      {(showName || showNumber) && rowQtyNum > 0 && (
-                        <div className="mt-2 pt-2 border-t border-slate-800/80 space-y-1.5 bg-slate-950/60 p-2.5 rounded-lg">
-                          <span className="text-[11px] font-semibold text-sky-300 block">
-                            Personalização das Peças desta Linha ({row.gender} - {row.size}):
-                          </span>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            {row.pieces.slice(0, rowQtyNum).map((piece, pIdx) => (
-                              <div
-                                key={pIdx}
-                                className="flex items-center gap-2 bg-slate-900 p-2 rounded border border-slate-800 text-xs"
-                              >
-                                <span className="font-semibold text-slate-400 text-[11px] shrink-0">
-                                  Peça {pIdx + 1}:
-                                </span>
-                                {showName && (
-                                  <input
-                                    type="text"
-                                    value={piece.customName}
-                                    onChange={(e) =>
-                                      handlePieceCustomizationChange(
-                                        idx,
-                                        pIdx,
-                                        "customName",
-                                        e.target.value
-                                      )
-                                    }
-                                    placeholder="Nome a estampar"
-                                    className="w-full rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white focus:border-sky-500 focus:outline-none"
-                                  />
-                                )}
-                                {showNumber && (
-                                  <input
-                                    type="text"
-                                    value={piece.customNumber}
-                                    onChange={(e) =>
-                                      handlePieceCustomizationChange(
-                                        idx,
-                                        pIdx,
-                                        "customNumber",
-                                        e.target.value
-                                      )
-                                    }
-                                    placeholder="Nº"
-                                    className="w-16 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white text-center focus:border-sky-500 focus:outline-none"
-                                  />
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* TOTAIS DA GRADE */}
-              <div className="flex items-center justify-between p-3 rounded-lg bg-slate-900 border border-slate-800 text-xs">
-                <span>
-                  Total de Peças na Grade:{" "}
-                  <strong className="text-white text-sm">{totalPiecesCount} pcs</strong>
-                </span>
+            {/* TOTAIS DA FICHA */}
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs">
+              <span>
+                Total Geral de Peças ({models.length}{" "}
+                {models.length === 1 ? "modelagem" : "modelagens"}):{" "}
+                <strong className="text-white text-sm">{totalPiecesCount} pcs</strong>
+              </span>
+              {!isOperator && (
                 <span>
                   Valor Calculado do Orçamento:{" "}
-                  <strong className="text-emerald-400 text-sm">
-                    R$ {Number(budgetAmount || 0).toFixed(2)}
+                  <strong className="text-emerald-400 text-sm font-mono">
+                    {formatCurrencyBR(Number(budgetAmount || 0))}
                   </strong>
                 </span>
-              </div>
+              )}
             </div>
 
             {/* AUTORIZAÇÃO POR PIN SE < 10 PEÇAS */}
-            {totalPiecesCount < 10 && (
+            {totalPiecesCount >= 1 && totalPiecesCount < 10 && (
               <div className="bg-amber-500/10 border border-amber-500/30 p-4 rounded-xl space-y-2">
                 <div className="flex items-center gap-2 text-amber-300 font-semibold text-xs">
                   <KeyRound className="h-4 w-4" />
-                  Autorização de Gestor / Admin (Pedido abaixo de 10 peças)
+                  Autorização de Gestor / Admin (Pedido abaixo de 10 peças no total da ficha)
                 </div>
                 {currentApproval && currentApproval.qty === totalPiecesCount ? (
                   <p className="text-xs text-emerald-400 flex items-center gap-1">
@@ -1016,7 +378,7 @@ export function QuotationEditModal({
                         onChange={(e) => setSelectedManagerId(e.target.value)}
                         className="mt-1 w-full rounded bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
                       >
-                        <option value="">Selecione o gestor autorizador...</option>
+                        <option value="">Qualquer Gestor ou Administrador</option>
                         {eligibleManagers.map((m) => (
                           <option key={m.id} value={m.id}>
                             {m.name} ({m.role})

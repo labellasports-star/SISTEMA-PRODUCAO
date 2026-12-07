@@ -20,7 +20,8 @@ public static class Win32Window {
 
 $repoRoot = "C:\Users\label\.gemini\antigravity\scratch\SISTEMA-PRODUCAO"
 $backendDir = Join-Path $repoRoot "backend"
-$distInstaller = Join-Path $repoRoot "dist-installer\Instalador-PCP-Labella-Sports.exe"
+$distInstaller = if ($env:PCP_TEST_INSTALLER_EXE -and (Test-Path $env:PCP_TEST_INSTALLER_EXE)) { $env:PCP_TEST_INSTALLER_EXE } else { Join-Path $repoRoot "dist-installer\Instalador-PCP-Labella-Sports.exe" }
+$nodeExe = if (Test-Path "C:\Users\label\AppData\Local\Programs\nodejs\node.exe") { "C:\Users\label\AppData\Local\Programs\nodejs\node.exe" } else { "C:\Program Files\nodejs\node.exe" }
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $workDir = Join-Path $env:TEMP ("pcp_login_abertura_e2e_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
@@ -101,12 +102,12 @@ $edgePath = @(
 
 try {
     Write-Host "=== [1/6] Iniciando servidor de teste isolado (porta $testPort, test.db) ===" -ForegroundColor Cyan
-    $serverEntryMjs = Join-Path $workDir "boot-test-server.ts"
-    $tsEntry = @"
-import { startServer } from "C:/Users/label/.gemini/antigravity/scratch/SISTEMA-PRODUCAO/backend/src/server.ts";
+    $serverEntryJs = Join-Path $workDir "boot-test-server.mjs"
+    $jsEntry = @"
+import { startServer } from "file:///C:/Users/label/.gemini/antigravity/scratch/SISTEMA-PRODUCAO/backend/dist/server.js";
 startServer($testPort, "127.0.0.1");
 "@
-    [System.IO.File]::WriteAllText($serverEntryMjs, $tsEntry, $utf8NoBom)
+    [System.IO.File]::WriteAllText($serverEntryJs, $jsEntry, $utf8NoBom)
 
     $startRunner = Join-Path $workDir "run-test-server.cmd"
     $cmdContent = @"
@@ -120,7 +121,7 @@ set TEST_DATABASE_URL=file:C:/Users/label/.gemini/antigravity/scratch/SISTEMA-PR
 set TEST_UPLOADS_DIR=C:/Users/label/.gemini/antigravity/scratch/SISTEMA-PRODUCAO/backend/test_uploads
 set JWT_SECRET=pcp_industrial_secret_super_seguro_2026_uniformes
 set HMAC_SIGNATURE_SECRET=pcp_master_hmac_sha256_secret_key_server_env_2026_producao_confidencial
-"C:\Program Files\nodejs\node.exe" "node_modules\tsx\dist\cli.mjs" "$serverEntryMjs" > "$serverLog" 2> "$serverErrLog"
+"$nodeExe" "$serverEntryJs" > "$serverLog" 2> "$serverErrLog"
 "@
     [System.IO.File]::WriteAllText($startRunner, $cmdContent, $utf8NoBom)
     $backendProc = Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$startRunner`"" -PassThru -WindowStyle Hidden
@@ -222,7 +223,7 @@ set HMAC_SIGNATURE_SECRET=pcp_master_hmac_sha256_secret_key_server_env_2026_prod
     New-Item -ItemType Directory -Path $cdpProfile -Force | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $cdpProfile "First Run"), "", $utf8NoBom)
     $f5LaunchId = [Guid]::NewGuid().ToString("N")
-    $f5Url = "$testBaseUrl/?v=2.1.0&launch=$f5LaunchId&srv=" + [Uri]::EscapeDataString($testBaseUrl)
+    $f5Url = "$testBaseUrl/?v=2.2.0&launch=$f5LaunchId&srv=" + [Uri]::EscapeDataString($testBaseUrl)
     Start-Process -FilePath $edgePath -ArgumentList "--app=`"$f5Url`" --user-data-dir=`"$cdpProfile`" --remote-debugging-port=$cdpPort --no-first-run --no-default-browser-check --disable-restore-session-state" | Out-Null
 
     $wsUrl = $null

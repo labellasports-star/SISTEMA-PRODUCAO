@@ -20,8 +20,10 @@ import {
   Eye,
 } from "lucide-react";
 import { api } from "../services/api.js";
+import { getSocket, joinSectorRoom } from "../services/socket.js";
 import { User, SewingReceipt, SewingYieldPartnerReport } from "../types.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
+import { UserAvatar } from "./UserAvatar.js";
 
 interface Sector12CosturaPanelProps {
   currentUser: User | null;
@@ -129,6 +131,45 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
       loadYieldReport();
     }
   }, [activeSubTab]);
+
+  useEffect(() => {
+    joinSectorRoom("COSTURA");
+    const socket = getSocket();
+
+    const handleRealtimeUpdate = () => {
+      loadQueue();
+    };
+    const handleReconnect = () => {
+      joinSectorRoom("COSTURA");
+      loadQueue();
+    };
+
+    socket.on("connect", handleReconnect);
+    socket.on("batch_dispatched", handleRealtimeUpdate);
+    socket.on("batch_moved", handleRealtimeUpdate);
+    socket.on("batch_updated", handleRealtimeUpdate);
+    socket.on("batch_returned", handleRealtimeUpdate);
+    socket.on("quality_inspection_done", handleRealtimeUpdate);
+    socket.on("batch_split", handleRealtimeUpdate);
+    socket.on("op_subdivided", handleRealtimeUpdate);
+    socket.on("op_batches_renumbered", handleRealtimeUpdate);
+    socket.on("batch_started", handleRealtimeUpdate);
+    socket.on("user_profile_updated", handleRealtimeUpdate);
+
+    return () => {
+      socket.off("connect", handleReconnect);
+      socket.off("batch_dispatched", handleRealtimeUpdate);
+      socket.off("batch_moved", handleRealtimeUpdate);
+      socket.off("batch_updated", handleRealtimeUpdate);
+      socket.off("batch_returned", handleRealtimeUpdate);
+      socket.off("quality_inspection_done", handleRealtimeUpdate);
+      socket.off("batch_split", handleRealtimeUpdate);
+      socket.off("op_subdivided", handleRealtimeUpdate);
+      socket.off("op_batches_renumbered", handleRealtimeUpdate);
+      socket.off("batch_started", handleRealtimeUpdate);
+      socket.off("user_profile_updated", handleRealtimeUpdate);
+    };
+  }, []);
 
   // Abrir modal de recebimento
   const handleOpenReceiptModal = async (batch: any) => {
@@ -455,6 +496,18 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
                             <span className="text-[10px] text-slate-400 font-mono">
                               {batch.productionOrder?.opNumber || "OP"} - {batch.productionOrder?.productType || "Produto"}
                             </span>
+                            {batch.assignedOperator && (
+                              <div className="mt-1 flex items-center gap-1.5">
+                                <UserAvatar
+                                  name={batch.assignedOperator.name}
+                                  avatarUrl={batch.assignedOperator.avatarUrl}
+                                  size="xs"
+                                />
+                                <span className="text-[11px] font-semibold text-sky-300 truncate max-w-[140px]">
+                                  {batch.assignedOperator.name}
+                                </span>
+                              </div>
+                            )}
                           </td>
                           <td className="py-3.5 px-4">
                             <div className="flex items-center gap-1.5">

@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { verifyToken } from "../utils/security.js";
 import { validateAndTouchSession } from "../utils/sessionManager.js";
+import { extractUserSectors, SectorSummary } from "../utils/sectorAccess.js";
 import { prisma } from "../prisma.js";
 
 export interface AuthenticatedUser {
@@ -11,13 +12,14 @@ export interface AuthenticatedUser {
   sectorId: string | null;
   sectorCode?: string | null;
   sectorName?: string | null;
-  sector?: {
-    id: string;
-    name: string;
-    code: string;
-    sequenceOrder: number;
-  };
+  sector?: SectorSummary;
+  sectors: SectorSummary[];
+  sectorIds: string[];
+  sectorCodes: string[];
+  hasRestrictedSectors: boolean;
   hasPin: boolean;
+  themePreference: "DARK" | "LIGHT";
+  avatarUrl: string | null;
 }
 
 export interface AuthenticatedRequest<P = any, ResBody = any, ReqBody = any, ReqQuery = any>
@@ -76,13 +78,24 @@ export async function authenticateToken(
 
     const user = await prisma.user.findUnique({
       where: { id: payload.userId },
-      include: { sector: true },
+      include: {
+        sector: true,
+        userSectors: {
+          include: {
+            sector: {
+              select: { id: true, name: true, code: true, sequenceOrder: true },
+            },
+          },
+        },
+      },
     });
 
-    if (!user || !user.isActive) {
-      res.status(401).json({ error: "Usuário inativo ou não encontrado." });
+    if (!user || !user.isActive || user.deletedAt) {
+      res.status(401).json({ error: "Usuário inativo, excluído ou não encontrado." });
       return;
     }
+
+    const { sectors, sectorIds, sectorCodes, hasRestrictedSectors } = extractUserSectors(user);
 
     req.sessionId = payload.sid;
     req.launchId = payload.lid || headerLaunchId || null;
@@ -102,7 +115,13 @@ export async function authenticateToken(
             sequenceOrder: user.sector.sequenceOrder,
           }
         : undefined,
+      sectors,
+      sectorIds,
+      sectorCodes,
+      hasRestrictedSectors,
       hasPin: !!user.signaturePinHash,
+      themePreference: user.themePreference === "LIGHT" ? "LIGHT" : "DARK",
+      avatarUrl: user.avatarUrl || null,
     };
 
     next();

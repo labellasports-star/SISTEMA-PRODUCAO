@@ -6,6 +6,13 @@ import { logAudit } from "../utils/audit.js";
 import { io } from "../server.js";
 import { parseMonetaryValue } from "../utils/pricing.js";
 import { verifyPin } from "../utils/security.js";
+import {
+  canGestorAccessQuotation,
+  canUserAccessSector,
+  canUserAccessAnySector,
+  DESIGN_ACCESS_STATUSES,
+  isRestrictedGestor,
+} from "../utils/sectorAccess.js";
 
 export const quotationsRouter = Router();
 
@@ -59,9 +66,9 @@ export async function verifyManagerOrAdminPin(
   if (preferredManagerId) {
     const mgr = await prisma.user.findUnique({
       where: { id: preferredManagerId },
-      select: { id: true, name: true, role: true, signaturePinHash: true, isActive: true },
+      select: { id: true, name: true, role: true, signaturePinHash: true, isActive: true, deletedAt: true },
     });
-    if (!mgr || !mgr.isActive || (mgr.role !== "ADMIN" && mgr.role !== "GESTOR")) {
+    if (!mgr || !mgr.isActive || mgr.deletedAt || (mgr.role !== "ADMIN" && mgr.role !== "GESTOR")) {
       return {
         success: false,
         error: "O usuário selecionado não é um gestor ou administrador ativo.",
@@ -85,6 +92,7 @@ export async function verifyManagerOrAdminPin(
     where: {
       role: { in: ["ADMIN", "GESTOR"] },
       isActive: true,
+      deletedAt: null,
       signaturePinHash: { not: null },
     },
     select: { id: true, name: true, role: true, signaturePinHash: true },
@@ -116,6 +124,7 @@ async function processAndRecalculateItems(
   let totalQuantity = 0;
   let totalItemsAmount = 0;
   const processedItems = [];
+  const itemBaseTimestamp = Date.now();
 
   for (const it of items) {
     // 1. Validação obrigatória de gênero, tamanho e quantidade inteira positiva
@@ -318,6 +327,7 @@ async function processAndRecalculateItems(
           subtotal: effectiveUnitPrice,
           customName: piece.customName && String(piece.customName).trim() ? String(piece.customName).trim() : null,
           customNumber: piece.customNumber !== undefined && piece.customNumber !== null && String(piece.customNumber).trim() !== "" ? String(piece.customNumber).trim() : null,
+          createdAt: new Date(itemBaseTimestamp + processedItems.length),
         });
       }
     } else {
@@ -337,6 +347,7 @@ async function processAndRecalculateItems(
         subtotal,
         customName: it.customName && String(it.customName).trim() ? String(it.customName).trim() : null,
         customNumber: it.customNumber !== undefined && it.customNumber !== null && String(it.customNumber).trim() !== "" ? String(it.customNumber).trim() : null,
+        createdAt: new Date(itemBaseTimestamp + processedItems.length),
       });
     }
   }
@@ -346,6 +357,44 @@ async function processAndRecalculateItems(
     totalQuantity,
     totalItemsAmount: Number(totalItemsAmount.toFixed(2)),
   };
+}
+
+export function buildProductsSummaryFromItems(items: any[]): string {
+  if (!Array.isArray(items) || items.length === 0) return "";
+  const groups = new Map<string, { modelName: string; fabricName: string; totalQty: number }>();
+
+  for (const it of items) {
+    const isCustomModel = Boolean(it.isCustomModel);
+    const modelName =
+      isCustomModel && it.customModelName?.trim()
+        ? it.customModelName.trim()
+        : (it.productModel || "Modelo").trim();
+    const isCustomFabric = Boolean(it.isCustomFabric);
+    const fabricName =
+      isCustomFabric && it.customFabricName?.trim()
+        ? it.customFabricName.trim()
+        : (it.fabricType || "").trim();
+    const isCustomCollar = Boolean(it.isCustomCollar);
+    const collarName =
+      isCustomCollar && it.customCollarName?.trim()
+        ? it.customCollarName.trim()
+        : (it.collarType || "").trim();
+    const optionals = (it.customizationNotes || "").trim();
+    const priceKey = isCustomModel ? Number(it.unitPrice || 0).toFixed(2) : "";
+    const key = `${it.catalogProductId || ""}|${isCustomModel ? "1" : "0"}|${modelName}|${isCustomFabric ? "1" : "0"}|${fabricName}|${isCustomCollar ? "1" : "0"}|${collarName}|${optionals}|${priceKey}`;
+
+    const qty = Number(it.quantity || 0);
+    const existing = groups.get(key);
+    if (existing) {
+      existing.totalQty += qty;
+    } else {
+      groups.set(key, { modelName, fabricName, totalQty: qty });
+    }
+  }
+
+  return Array.from(groups.values())
+    .map((g) => `${g.totalQty}x ${g.modelName}${g.fabricName ? ` (${g.fabricName})` : ""}`)
+    .join(" + ");
 }
 
 const attachmentInputSchema = z.object({
@@ -389,6 +438,7 @@ quotationsRouter.get("/eligible-managers", async (req: AuthenticatedRequest, res
       where: {
         role: { in: ["ADMIN", "GESTOR"] },
         isActive: true,
+        deletedAt: null,
         signaturePinHash: { not: null },
       },
       select: {
@@ -477,9 +527,32 @@ quotationsRouter.get("/", async (req: AuthenticatedRequest, res: Response): Prom
         { status: { in: designStatuses } },
         { designerId: user.id },
       ];
+    } else if (user.role === "GESTOR" && isRestrictedGestor(user)) {
+      if (canUserAccessAnySector(user, ["PRE_VENDA", "VENDAS"])) {
+        if (requestedSellerId) where.sellerId = requestedSellerId;
+      } else {
+        const gestorScopes: any[] = [];
+        if (canUserAccessSector(user, "DESIGN")) {
+          gestorScopes.push({ status: { in: DESIGN_ACCESS_STATUSES } });
+        }
+        if (user.sectorIds && user.sectorIds.length > 0) {
+          gestorScopes.push({
+            productionOrder: {
+              batches: {
+                some: {
+                  currentSectorId: { in: user.sectorIds },
+                },
+              },
+            },
+          });
+        }
+        where.OR = gestorScopes.length > 0 ? gestorScopes : [{ id: "__NONE__" }];
+      }
     } else if (user.role === "OPERADOR") {
-      // Operador fabril só visualiza fichas que viraram OP e chegaram ao seu setor (ou SAC Interno)
-      if (user.sectorCode === "SAC_INTERNO") {
+      // Operador da Pré-Venda/Vendas tem visão das fichas comerciais; operacionais fabris veem OPs no seu setor ou SAC Interno
+      if (user.sectorCode === "PRE_VENDA" || user.sectorCode === "VENDAS") {
+        if (requestedSellerId) where.sellerId = requestedSellerId;
+      } else if (user.sectorCode === "SAC_INTERNO") {
         where.productionOrder = { isNot: null };
       } else {
         where.productionOrder = {
@@ -517,11 +590,11 @@ quotationsRouter.get("/", async (req: AuthenticatedRequest, res: Response): Prom
       where,
       include: {
         customer: true,
-        seller: { select: { id: true, name: true, email: true } },
-        designer: { select: { id: true, name: true, email: true } },
+        seller: { select: { id: true, name: true, email: true, avatarUrl: true } },
+        designer: { select: { id: true, name: true, email: true, avatarUrl: true } },
         minQtyAuthorizedBy: { select: { id: true, name: true, role: true, email: true } },
         minQtyRequestedBy: { select: { id: true, name: true, role: true, email: true } },
-        items: true,
+        items: { orderBy: { createdAt: "asc" } },
         attachments: {
           include: {
             uploadedBy: { select: { id: true, name: true, role: true } },
@@ -531,6 +604,14 @@ quotationsRouter.get("/", async (req: AuthenticatedRequest, res: Response): Prom
         designBrief: {
           include: {
             versions: { orderBy: { versionNumber: "desc" }, take: 1 },
+          },
+        },
+        productionOrder: {
+          select: {
+            id: true,
+            opNumber: true,
+            status: true,
+            sacApprovalStatus: true,
           },
         },
         _count: {
@@ -557,11 +638,11 @@ quotationsRouter.get("/:id", async (req: AuthenticatedRequest, res: Response): P
       where: { id },
       include: {
         customer: true,
-        seller: { select: { id: true, name: true, email: true, phone: true } },
-        designer: { select: { id: true, name: true, email: true } },
+        seller: { select: { id: true, name: true, email: true, phone: true, avatarUrl: true } },
+        designer: { select: { id: true, name: true, email: true, avatarUrl: true } },
         minQtyAuthorizedBy: { select: { id: true, name: true, role: true, email: true } },
         minQtyRequestedBy: { select: { id: true, name: true, role: true, email: true } },
-        items: true,
+        items: { orderBy: { createdAt: "asc" } },
         attachments: {
           include: {
             uploadedBy: { select: { id: true, name: true, role: true } },
@@ -572,7 +653,7 @@ quotationsRouter.get("/:id", async (req: AuthenticatedRequest, res: Response): P
           include: {
             versions: {
               include: {
-                designer: { select: { id: true, name: true } },
+                designer: { select: { id: true, name: true, avatarUrl: true } },
               },
               orderBy: { versionNumber: "desc" },
             },
@@ -580,7 +661,7 @@ quotationsRouter.get("/:id", async (req: AuthenticatedRequest, res: Response): P
         },
         timeline: {
           include: {
-            user: { select: { id: true, name: true, role: true } },
+            user: { select: { id: true, name: true, role: true, avatarUrl: true } },
           },
           orderBy: { createdAt: "desc" },
         },
@@ -591,7 +672,11 @@ quotationsRouter.get("/:id", async (req: AuthenticatedRequest, res: Response): P
             status: true,
             sacApprovalStatus: true,
             createdAt: true,
-            batches: true,
+            batches: {
+              include: {
+                currentSector: { select: { id: true, code: true, name: true } },
+              },
+            },
           },
         },
       },
@@ -625,8 +710,19 @@ quotationsRouter.get("/:id", async (req: AuthenticatedRequest, res: Response): P
         });
         return;
       }
+    } else if (user.role === "GESTOR" && isRestrictedGestor(user)) {
+      if (!canGestorAccessQuotation(user, quotation)) {
+        res.status(403).json({
+          error: "Acesso negado: Este orçamento não pertence a nenhum dos setores vinculados ao seu perfil de Gestor.",
+        });
+        return;
+      }
     } else if (user.role === "OPERADOR") {
-      if (user.sectorCode !== "SAC_INTERNO") {
+      if (
+        user.sectorCode !== "SAC_INTERNO" &&
+        user.sectorCode !== "PRE_VENDA" &&
+        user.sectorCode !== "VENDAS"
+      ) {
         const hasBatch = quotation.productionOrder?.batches.some(
           (b) => b.currentSectorId === user.sectorId || b.assignedOperatorId === user.id
         );
@@ -722,12 +818,19 @@ quotationsRouter.post("/", async (req: AuthenticatedRequest, res: Response): Pro
       authorizedManagerObj = pinResult.manager;
     }
 
+    const resolvedProductsSummary =
+      data.productsSummary && data.productsSummary.trim()
+        ? data.productsSummary.trim()
+        : finalItems && finalItems.length > 0
+        ? buildProductsSummaryFromItems(finalItems)
+        : null;
+
     const created = await prisma.quotation.create({
       data: {
         quotationNumber,
         customerId: finalCustomerId,
         teamName: data.teamName,
-        productsSummary: data.productsSummary || null,
+        productsSummary: resolvedProductsSummary,
         totalQuantity: finalTotalQuantity,
         budgetAmount: finalBudgetAmount,
         discountAmount: data.discountAmount ?? 0,
@@ -742,7 +845,7 @@ quotationsRouter.post("/", async (req: AuthenticatedRequest, res: Response): Pro
         minQtyRequestedById,
         items: finalItems && finalItems.length > 0
           ? {
-              create: finalItems.map((it) => ({
+              create: finalItems.map((it: any, idx: number) => ({
                 productModel: it.productModel,
                 catalogProductId: it.catalogProductId || null,
                 isCustomModel: it.isCustomModel ?? false,
@@ -761,6 +864,7 @@ quotationsRouter.post("/", async (req: AuthenticatedRequest, res: Response): Pro
                 unitPrice: typeof it.unitPrice === "number" ? it.unitPrice : (parseMonetaryValue(it.unitPrice) || 0),
                 subtotal: typeof it.subtotal === "number" ? it.subtotal : (parseMonetaryValue(it.subtotal) || 0),
                 customizationNotes: it.customizationNotes || null,
+                createdAt: it.createdAt instanceof Date ? it.createdAt : new Date(Date.now() + idx),
               })),
             }
           : undefined,
@@ -800,7 +904,7 @@ quotationsRouter.post("/", async (req: AuthenticatedRequest, res: Response): Pro
       },
       include: {
         customer: true,
-        items: true,
+        items: { orderBy: { createdAt: "asc" } },
         attachments: {
           include: { uploadedBy: { select: { id: true, name: true } } },
         },
@@ -1016,6 +1120,7 @@ const updateQuotationSchema = z.object({
   productsSummary: z.string().optional(),
   totalQuantity: z.number().int().min(1).optional(),
   budgetAmount: z.number().min(0).optional(),
+  discountAmount: z.number().min(0).optional(),
   desiredDeadline: z.string().optional(),
   observations: z.string().optional(),
   briefingText: z.string().optional(),
@@ -1065,7 +1170,7 @@ quotationsRouter.put(
 
       if (!isConvertedToOp) {
         // Pré-venda ainda não convertida em OP:
-        // Apenas VENDEDOR responsável, GESTOR ou ADMIN podem editar.
+        // Apenas VENDEDOR responsável, GESTOR autorizado (Pré-Venda/Vendas) ou ADMIN podem editar.
         if (req.user!.role === "VENDEDOR" && quotation.sellerId !== req.user!.id) {
           res.status(403).json({
             error: "Acesso negado: Vendedores só possuem permissão para alterar suas próprias cotações.",
@@ -1075,6 +1180,12 @@ quotationsRouter.put(
         if (req.user!.role === "OPERADOR") {
           res.status(403).json({
             error: "Acesso negado: Operadores não possuem permissão para editar orçamentos na fase de pré-venda.",
+          });
+          return;
+        }
+        if (req.user!.role === "GESTOR" && !canUserAccessAnySector(req.user!, ["PRE_VENDA", "VENDAS"])) {
+          res.status(403).json({
+            error: "Acesso negado: Este gestor não possui vínculo com os setores de Pré-Venda ou Vendas.",
           });
           return;
         }
@@ -1094,14 +1205,18 @@ quotationsRouter.put(
           return;
         }
 
-        // 2. OPERADOR precisa pertencer ao setor SAC_INTERNO
+        // 2. OPERADOR ou GESTOR com setores restritos precisa ter acesso ao SAC_INTERNO
         if (req.user!.role === "OPERADOR") {
-          const isSacOperator =
-            req.user!.sectorCode === "SAC_INTERNO" ||
-            (req.user!.sectorId && req.user!.sectorId === sacSector.id);
-          if (!isSacOperator) {
+          if (!canUserAccessSector(req.user!, "SAC_INTERNO")) {
             res.status(403).json({
-              error: `Acesso negado: Operadores do setor '${req.user!.sectorCode || "Nenhum"}' não possuem permissão para editar fichas no SAC Interno.`,
+              error: `Acesso negado: Operadores do setor '${req.user!.sector?.code || "N/A"}' não possuem permissão para editar fichas no SAC Interno.`,
+            });
+            return;
+          }
+        } else if (req.user!.role === "GESTOR") {
+          if (!canUserAccessSector(req.user!, "SAC_INTERNO")) {
+            res.status(403).json({
+              error: "Acesso negado: Este gestor não possui vínculo com o setor SAC Interno para editar fichas.",
             });
             return;
           }
@@ -1134,7 +1249,17 @@ quotationsRouter.put(
         return;
       }
       const updatedTotalQuantity = calculation?.totalQuantity ?? data.totalQuantity;
-      const updatedBudgetAmount = calculation?.totalItemsAmount ?? data.budgetAmount;
+      const effectiveDiscount =
+        data.discountAmount !== undefined ? data.discountAmount : (quotation.discountAmount || 0);
+      const updatedBudgetAmount = calculation
+        ? Number(Math.max(0, calculation.totalItemsAmount - effectiveDiscount).toFixed(2))
+        : data.budgetAmount;
+      const resolvedProductsSummary =
+        data.productsSummary !== undefined && data.productsSummary.trim() !== ""
+          ? data.productsSummary.trim()
+          : calculation && calculation.processedItems.length > 0
+          ? buildProductsSummaryFromItems(calculation.processedItems)
+          : data.productsSummary;
 
       // Rastrear campos modificados para auditoria e histórico detalhado
       const modifiedFields: string[] = [];
@@ -1280,16 +1405,17 @@ quotationsRouter.put(
         where: { id },
         data: {
           teamName: data.teamName,
-          productsSummary: data.productsSummary,
+          productsSummary: resolvedProductsSummary,
           totalQuantity: updatedTotalQuantity ?? data.totalQuantity,
           budgetAmount: updatedBudgetAmount ?? data.budgetAmount,
+          discountAmount: data.discountAmount,
           frozenPriceSnapshot: data.frozenPriceSnapshot,
           observations: data.observations,
           desiredDeadline: data.desiredDeadline ? new Date(data.desiredDeadline) : undefined,
           ...minQtyUpdate,
           items: data.items ? {
             deleteMany: {},
-            create: calculation?.processedItems.map(it => ({
+            create: calculation?.processedItems.map((it: any, idx: number) => ({
                 productModel: it.productModel,
                 catalogProductId: it.catalogProductId || null,
                 isCustomModel: it.isCustomModel ?? false,
@@ -1308,6 +1434,7 @@ quotationsRouter.put(
                 unitPrice: typeof it.unitPrice === "number" ? it.unitPrice : (parseMonetaryValue(it.unitPrice) || 0),
                 subtotal: typeof it.subtotal === "number" ? it.subtotal : (parseMonetaryValue(it.subtotal) || 0),
                 customizationNotes: it.customizationNotes || null,
+                createdAt: it.createdAt instanceof Date ? it.createdAt : new Date(Date.now() + idx),
             })) ?? [],
           } : undefined,
           timeline: {
@@ -1324,7 +1451,7 @@ quotationsRouter.put(
         },
         include: {
           customer: true,
-          items: true,
+          items: { orderBy: { createdAt: "asc" } },
           attachments: {
             include: { uploadedBy: { select: { id: true, name: true } } },
           },
@@ -1341,17 +1468,34 @@ quotationsRouter.put(
 
       // Se houver Ordem de Produção vinculada, manter dados da OP sincronizados com a ficha editada pelo SAC
       if (quotation.productionOrder) {
+        const syncedTotalQty = updatedTotalQuantity ?? quotation.productionOrder.totalQuantityOrdered;
+        const syncedTeamName = data.teamName || quotation.teamName;
         await prisma.productionOrder.update({
           where: { id: quotation.productionOrder.id },
           data: {
-            totalQuantityOrdered: updatedTotalQuantity ?? quotation.productionOrder.totalQuantityOrdered,
-            title: data.teamName
-              ? `${data.teamName} - ${updatedTotalQuantity ?? quotation.totalQuantity} pcs`
-              : undefined,
-            productType: data.productsSummary || undefined,
+            totalQuantityOrdered: syncedTotalQty,
+            title:
+              data.teamName || updatedTotalQuantity !== undefined
+                ? `${syncedTeamName} - ${syncedTotalQty} pcs`
+                : undefined,
+            productType: resolvedProductsSummary || undefined,
             technicalNotes: data.observations || undefined,
           },
         });
+
+        if (
+          updatedTotalQuantity !== undefined &&
+          Array.isArray(quotation.productionOrder.batches) &&
+          quotation.productionOrder.batches.length === 1
+        ) {
+          const singleBatch = quotation.productionOrder.batches[0];
+          if (singleBatch.quantity !== syncedTotalQty) {
+            await prisma.opBatch.update({
+              where: { id: singleBatch.id },
+              data: { quantity: syncedTotalQty },
+            });
+          }
+        }
 
         io.emit("op_status_changed", {
           opId: quotation.productionOrder.id,

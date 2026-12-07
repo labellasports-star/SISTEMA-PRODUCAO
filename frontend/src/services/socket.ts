@@ -33,6 +33,7 @@ onSessionTokenChanged((newToken) => {
   }
 
   if (socketInstance) {
+    const tokenChanged = boundToken !== newToken;
     socketInstance.auth = {
       token: newToken,
       launchId: getCurrentLaunchId(),
@@ -40,6 +41,11 @@ onSessionTokenChanged((newToken) => {
     boundToken = newToken;
     if (!socketInstance.connected) {
       socketInstance.connect();
+    } else if (tokenChanged) {
+      // Garante reinscrição nas salas ativas caso o token tenha sido renovado
+      for (const code of activeSectorRooms) {
+        socketInstance.emit("join_sector", code);
+      }
     }
   }
 });
@@ -56,6 +62,18 @@ export function getSocket(): Socket {
       // Ignorar
     }
     socketInstance = null;
+  }
+
+  // Se o socket foi criado antes do login (sem token), atualiza credenciais e conecta agora
+  if (socketInstance && currentToken && !boundToken) {
+    socketInstance.auth = {
+      token: currentToken,
+      launchId: getCurrentLaunchId(),
+    };
+    boundToken = currentToken;
+    if (!socketInstance.connected) {
+      socketInstance.connect();
+    }
   }
 
   if (!socketInstance) {
@@ -111,11 +129,19 @@ export function getSocket(): Socket {
 }
 
 export function joinSectorRoom(sectorCode: string): void {
-  activeSectorRooms.add(sectorCode);
+  const cleanCode = (sectorCode || "").trim().toUpperCase();
+  if (!cleanCode) return;
+  activeSectorRooms.add(cleanCode);
   const socket = getSocket();
   if (socket.connected) {
-    socket.emit("join_sector", sectorCode);
-  } else if (getToken() && !socket.active) {
-    socket.connect();
+    socket.emit("join_sector", cleanCode);
+  } else if (getToken()) {
+    socket.auth = {
+      token: getToken(),
+      launchId: getCurrentLaunchId(),
+    };
+    if (!socket.active) {
+      socket.connect();
+    }
   }
 }

@@ -19,9 +19,18 @@ import {
   Info,
   RefreshCw,
   Image as ImageIcon,
+  Printer,
 } from "lucide-react";
 import { api } from "../services/api.js";
+import { getSocket } from "../services/socket.js";
 import { User as CurrentUserType } from "../types.js";
+import { OpPrintSheetModal } from "./OpPrintSheetModal.js";
+import { UserAvatar } from "./UserAvatar.js";
+import {
+  GENDER_LABELS,
+  formatCurrencyBR,
+  groupItemsForDisplay,
+} from "../utils/quotationModels.js";
 
 interface UniversalOrderSheetModalProps {
   isOpen: boolean;
@@ -45,6 +54,7 @@ export function UniversalOrderSheetModal({
   const [error, setError] = useState("");
   const [sheet, setSheet] = useState<any | null>(null);
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
+  const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
 
   // Desmembramento de OP
   const [isSubdivideModalOpen, setIsSubdivideModalOpen] = useState(false);
@@ -97,7 +107,7 @@ export function UniversalOrderSheetModal({
       setSubdivideError("PIN de assinatura é obrigatório (mínimo 4 dígitos).");
       return;
     }
-    const currentOpId = opId || sheet?.opId || sheet?.id;
+    const currentOpId = opId || sheet?.orderId || sheet?.productionOrder?.id || sheet?.opId || sheet?.id;
     if (!currentOpId) {
       setSubdivideError("ID da OP não localizado.");
       return;
@@ -127,8 +137,8 @@ export function UniversalOrderSheetModal({
   useEffect(() => {
     if (!isOpen) return;
 
-    const loadSheet = async () => {
-      setLoading(true);
+    const loadSheet = async (silent = false) => {
+      if (!silent) setLoading(true);
       setError("");
       try {
         let data: any = null;
@@ -141,13 +151,35 @@ export function UniversalOrderSheetModal({
         }
         setSheet(data);
       } catch (err: any) {
-        setError(err.message || "Não foi possível carregar a Ficha Universal do Pedido.");
+        if (!silent) {
+          setError(err.message || "Não foi possível carregar a Ficha Universal do Pedido.");
+        }
       } finally {
-        setLoading(false);
+        if (!silent) setLoading(false);
       }
     };
 
-    loadSheet();
+    loadSheet(false);
+
+    const socket = getSocket();
+    const handleBatchChange = () => {
+      loadSheet(true);
+    };
+    socket.on("batch_split", handleBatchChange);
+    socket.on("op_subdivided", handleBatchChange);
+    socket.on("op_batches_renumbered", handleBatchChange);
+    socket.on("batch_started", handleBatchChange);
+    socket.on("batch_moved", handleBatchChange);
+    socket.on("user_profile_updated", handleBatchChange);
+
+    return () => {
+      socket.off("batch_split", handleBatchChange);
+      socket.off("op_subdivided", handleBatchChange);
+      socket.off("op_batches_renumbered", handleBatchChange);
+      socket.off("batch_started", handleBatchChange);
+      socket.off("batch_moved", handleBatchChange);
+      socket.off("user_profile_updated", handleBatchChange);
+    };
   }, [isOpen, opId, batchId, quotationId]);
 
   if (!isOpen) return null;
@@ -159,6 +191,8 @@ export function UniversalOrderSheetModal({
   const approvedArtwork = artwork.approvedVersion;
   const versions = artwork.allVersions || [];
   const batches = sheet?.batches || [];
+  const resolvedOpId = sheet?.orderId || sheet?.productionOrder?.id || opId || undefined;
+  const canPrintOp = Boolean(sheet?.canPrint && resolvedOpId);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-4 backdrop-blur-sm animate-fadeIn">
@@ -197,12 +231,28 @@ export function UniversalOrderSheetModal({
             </div>
           </div>
 
-          <button
-            onClick={onClose}
-            className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-800/80 text-slate-400 hover:bg-slate-800 hover:text-white transition"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {canPrintOp && (
+              <button
+                type="button"
+                onClick={() => setIsPrintModalOpen(true)}
+                data-testid="btn-print-op-universal-sheet"
+                className="flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-2 text-xs font-bold text-white shadow-lg shadow-emerald-600/25 transition"
+                title="Abrir Ficha Completa da OP para Impressão / PDF"
+              >
+                <Printer className="h-4 w-4" />
+                <span className="hidden sm:inline">Imprimir Ficha da OP</span>
+                <span className="sm:hidden">Imprimir OP</span>
+              </button>
+            )}
+
+            <button
+              onClick={onClose}
+              className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-800/80 text-slate-400 hover:bg-slate-800 hover:text-white transition"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         {/* NAVEGAÇÃO DE ABAS RESPONSIVA */}
@@ -320,70 +370,144 @@ export function UniversalOrderSheetModal({
                       <span className="text-[11px] text-slate-400">Contratado</span>
                     </div>
 
-                    <div className="rounded-xl bg-slate-950/60 p-3.5 border border-slate-800">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                    <div className="rounded-xl bg-slate-950/60 p-3.5 border border-slate-800 space-y-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
                         Equipe Comercial / Design
                       </span>
-                      <p className="text-xs text-slate-200">
-                        <strong>Vendedor:</strong> {sheet.seller?.name || "N/A"}
-                      </p>
-                      <p className="text-xs text-slate-300">
-                        <strong>Designer:</strong> {sheet.designer?.name || "Aguardando"}
-                      </p>
+                      <div className="flex items-center gap-1.5 text-xs text-slate-200">
+                        {sheet.seller?.name && (
+                          <UserAvatar
+                            name={sheet.seller.name}
+                            avatarUrl={sheet.seller.avatarUrl}
+                            size="xs"
+                          />
+                        )}
+                        <span className="truncate">
+                          <strong>Vendedor:</strong> {sheet.seller?.name || "N/A"}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-xs text-slate-300">
+                        {sheet.designer?.name && (
+                          <UserAvatar
+                            name={sheet.designer.name}
+                            avatarUrl={sheet.designer.avatarUrl}
+                            size="xs"
+                          />
+                        )}
+                        <span className="truncate">
+                          <strong>Designer:</strong> {sheet.designer?.name || "Aguardando"}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
-                  {/* Especificações do Modelo e Opcionais */}
+                  {/* Responsáveis atuais dos lotes na fábrica */}
+                  {batches.some((b: any) => b.assignedOperator) && (
+                    <div
+                      data-testid="sheet-current-owners"
+                      className="rounded-xl bg-sky-500/10 border border-sky-500/25 p-3.5"
+                    >
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-sky-400 block mb-2">
+                        Responsável Atual na Produção
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {batches
+                          .filter((b: any) => b.assignedOperator)
+                          .map((b: any) => (
+                            <div
+                              key={b.id}
+                              data-testid={`sheet-batch-owner-${b.id}`}
+                              className="inline-flex items-center gap-2 rounded-lg bg-slate-950/70 border border-slate-800 px-2.5 py-1.5"
+                            >
+                              <UserAvatar
+                                name={b.assignedOperator.name}
+                                avatarUrl={b.assignedOperator.avatarUrl}
+                                size="sm"
+                              />
+                              <div className="leading-tight">
+                                <span className="block text-xs font-bold text-white">
+                                  {b.assignedOperator.name}
+                                </span>
+                                <span className="block text-[10px] text-slate-400 font-mono">
+                                  {b.batchNumber} · {b.currentSector?.name || "Setor"}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Especificações Técnicas de Todas as Modelagens e Opcionais */}
                   {items.length > 0 && (() => {
-                    const item = items[0];
+                    const sheetGroups = groupItemsForDisplay(items);
                     return (
                       <div className="rounded-xl bg-slate-950/70 p-4 border border-slate-800 space-y-3">
-                        <h4 className="text-xs font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
-                          <Tag className="h-3.5 w-3.5" />
-                          Especificações Técnicas do Modelo
-                        </h4>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                          <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                            <span className="text-slate-400 block mb-0.5">Modelo</span>
-                            <strong className="text-white">
-                              {item.isCustomModel
-                                ? `Outros: ${item.customModelName || item.productModel}`
-                                : item.productModel}
-                            </strong>
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                            <span className="text-slate-400 block mb-0.5">Tecido Recomendado</span>
-                            <strong className="text-white">
-                              {item.isCustomFabric
-                                ? `Outros: ${item.customFabricName || item.fabricType}`
-                                : item.fabricType || "Dry Fit Padrão"}
-                            </strong>
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
-                            <span className="text-slate-400 block mb-0.5">Tipo de Gola</span>
-                            <strong className="text-white">
-                              {item.isCustomCollar
-                                ? `Outros: ${item.customCollarName || item.collarType}`
-                                : item.collarType || "Gola Careca"}
-                            </strong>
-                          </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
+                            <Tag className="h-3.5 w-3.5" />
+                            Especificações Técnicas das Modelagens ({sheetGroups.length})
+                          </h4>
+                          <span className="text-xs font-mono font-bold text-slate-200">
+                            Total: {sheet.totalQuantityOrdered ?? sheet.totalQuantity ?? 0} pcs
+                          </span>
                         </div>
 
-                        {item.customizationNotes && (
-                          <div className="text-xs">
-                            <span className="text-slate-400 block mb-1">Opcionais e Personalizações:</span>
-                            <div className="flex flex-wrap gap-1.5">
-                              {item.customizationNotes.split(",").map((c: string, idx: number) => (
-                                <span
-                                  key={idx}
-                                  className="px-2 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-800 font-medium text-[11px]"
-                                >
-                                  {c.trim()}
+                        <div className="space-y-3">
+                          {sheetGroups.map((group) => (
+                            <div
+                              key={group.key}
+                              data-testid={`universal-model-card-${group.index - 1}`}
+                              className="rounded-lg bg-slate-900/90 border border-slate-800 p-3 space-y-2.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="rounded bg-sky-500/20 border border-sky-500/40 px-2 py-0.5 text-[10px] font-bold text-sky-300">
+                                    Modelagem {group.index}
+                                  </span>
+                                  <strong className="text-white text-sm">
+                                    {group.isCustomModel ? `Outros: ${group.modelName}` : group.modelName}
+                                  </strong>
+                                </div>
+                                <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 font-mono text-xs font-bold text-emerald-300">
+                                  {group.totalQuantity} pcs
+                                  {!isOperator && group.subtotalAmount !== undefined
+                                    ? ` · ${formatCurrencyBR(group.subtotalAmount)}`
+                                    : ""}
                                 </span>
-                              ))}
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div className="p-2 rounded bg-slate-950/70 border border-slate-800">
+                                  <span className="text-slate-400 block text-[11px] mb-0.5">Tecido Recomendado</span>
+                                  <strong className="text-white">
+                                    {group.isCustomFabric ? `Outros: ${group.fabricName}` : group.fabricName}
+                                  </strong>
+                                </div>
+                                <div className="p-2 rounded bg-slate-950/70 border border-slate-800">
+                                  <span className="text-slate-400 block text-[11px] mb-0.5">Tipo de Gola</span>
+                                  <strong className="text-white">
+                                    {group.isCustomCollar ? `Outros: ${group.collarName}` : group.collarName}
+                                  </strong>
+                                </div>
+                              </div>
+
+                              {group.optionalsList.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-slate-400 text-[11px]">Opcionais:</span>
+                                  {group.optionalsList.map((c, idx) => (
+                                    <span
+                                      key={idx}
+                                      className="px-2 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-800 font-medium text-[11px]"
+                                    >
+                                      {c}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
-                          </div>
-                        )}
+                          ))}
+                        </div>
 
                         {(sheet.productsSummary || sheet.quotation?.productsSummary) && (
                           <div className="text-xs text-slate-300 pt-1">
@@ -457,14 +581,14 @@ export function UniversalOrderSheetModal({
                   </div>
 
                   {/* Informações Financeiras (Apenas VENDEDOR / GESTOR / ADMIN) */}
-                  {!isOperator && sheet.quotation?.budgetAmount !== undefined && (
+                  {!isOperator && (sheet.quotation?.budgetAmount ?? sheet.budgetAmount) !== undefined && (
                     <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-4">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 block mb-1">
                         Informação Comercial (Restrita)
                       </span>
                       <div className="flex items-baseline gap-2">
                         <span className="text-2xl font-black text-emerald-300">
-                          R$ {Number(sheet.quotation.budgetAmount).toFixed(2)}
+                          {formatCurrencyBR(Number(sheet.quotation?.budgetAmount ?? sheet.budgetAmount))}
                         </span>
                         <span className="text-xs text-slate-400">Valor Total do Pedido</span>
                       </div>
@@ -473,49 +597,97 @@ export function UniversalOrderSheetModal({
                 </div>
               )}
 
-              {/* ABA 2: ITENS E GRADE DETALHADA */}
-              {activeTab === "ITEMS" && (
-                <div className="space-y-4">
-                  <div className="overflow-x-auto rounded-xl border border-slate-800">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-950 text-slate-400 uppercase tracking-wider border-b border-slate-800">
-                        <tr>
-                          <th className="py-3 px-3">Modelo</th>
-                          <th className="py-3 px-3">Gênero</th>
-                          <th className="py-3 px-3 text-center">Tamanho</th>
-                          <th className="py-3 px-3 text-center">Qtd</th>
-                          <th className="py-3 px-3">Nome Personalizado</th>
-                          <th className="py-3 px-3">Número</th>
-                          <th className="py-3 px-3">Tecido</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800/80 bg-slate-900/60">
-                        {items.map((item: any, idx: number) => (
-                          <tr key={item.id || idx} className="hover:bg-slate-800/40">
-                            <td className="py-2.5 px-3 font-semibold text-white">{item.productModel}</td>
-                            <td className="py-2.5 px-3 text-slate-400">{item.gender}</td>
-                            <td className="py-2.5 px-3 text-center font-bold font-mono text-sky-400 bg-slate-950/40">
-                              {item.size}
-                            </td>
-                            <td className="py-2.5 px-3 text-center font-extrabold text-white">{item.quantity}</td>
-                            <td className="py-2.5 px-3 text-slate-300 font-mono">{item.customName || "—"}</td>
-                            <td className="py-2.5 px-3 text-slate-300 font-mono">{item.customNumber || "—"}</td>
-                            <td className="py-2.5 px-3 text-slate-400 truncate max-w-[140px]">
-                              {item.fabricType || "Dry Fit Padrão"}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+              {/* ABA 2: ITENS E GRADE DETALHADA AGRUPADA POR MODELAGEM */}
+              {activeTab === "ITEMS" && (() => {
+                const itemGroups = groupItemsForDisplay(items);
+                return (
+                  <div className="space-y-4">
+                    {itemGroups.map((group) => (
+                      <div
+                        key={group.key}
+                        className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950 px-3.5 py-2.5 border-b border-slate-800 text-xs">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span className="rounded bg-sky-500/20 border border-sky-500/40 px-2 py-0.5 text-[10px] font-bold text-sky-300">
+                              Modelagem {group.index}
+                            </span>
+                            <strong className="text-white">
+                              {group.isCustomModel ? `Outros: ${group.modelName}` : group.modelName}
+                            </strong>
+                            <span className="text-slate-400">
+                              Tecido: <strong className="text-slate-200">{group.fabricName}</strong>
+                            </span>
+                            <span className="text-slate-400">
+                              Gola: <strong className="text-slate-200">{group.collarName}</strong>
+                            </span>
+                            {group.optionals && (
+                              <span className="text-amber-300 font-medium">{group.optionals}</span>
+                            )}
+                          </div>
+                          <span className="font-mono font-bold text-emerald-400 shrink-0">
+                            Subtotal: {group.totalQuantity} pcs
+                            {!isOperator && group.subtotalAmount !== undefined
+                              ? ` · ${formatCurrencyBR(group.subtotalAmount)}`
+                              : ""}
+                          </span>
+                        </div>
 
-                  {items.length === 0 && (
-                    <div className="py-8 text-center text-xs text-slate-500">
-                      Nenhum item cadastrado nesta Ordem de Produção.
-                    </div>
-                  )}
-                </div>
-              )}
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-slate-950/70 text-slate-400 uppercase tracking-wider border-b border-slate-800">
+                              <tr>
+                                <th className="py-2.5 px-3">Gênero</th>
+                                <th className="py-2.5 px-3 text-center">Tamanho</th>
+                                <th className="py-2.5 px-3 text-center">Qtd</th>
+                                <th className="py-2.5 px-3">Nome Personalizado</th>
+                                <th className="py-2.5 px-3">Número</th>
+                                {!isOperator && <th className="py-2.5 px-3 text-right">Subtotal</th>}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/80 bg-slate-900/60">
+                              {group.items.map((item: any, idx: number) => (
+                                <tr key={item.id || idx} className="hover:bg-slate-800/40">
+                                  <td className="py-2 px-3 text-slate-300">
+                                    {GENDER_LABELS[(item.gender || "").toUpperCase()] || item.gender}
+                                  </td>
+                                  <td className="py-2 px-3 text-center font-bold font-mono text-sky-400 bg-slate-950/40">
+                                    {item.size}
+                                  </td>
+                                  <td className="py-2 px-3 text-center font-extrabold text-white">
+                                    {item.quantity}
+                                  </td>
+                                  <td className="py-2 px-3 text-slate-300 font-mono">
+                                    {item.customName || "—"}
+                                  </td>
+                                  <td className="py-2 px-3 text-slate-300 font-mono">
+                                    {item.customNumber !== null && item.customNumber !== undefined && String(item.customNumber).trim() !== ""
+                                      ? String(item.customNumber)
+                                      : "—"}
+                                  </td>
+                                  {!isOperator && (
+                                    <td className="py-2 px-3 text-right font-mono text-emerald-300">
+                                      {item.subtotal !== undefined
+                                        ? formatCurrencyBR(Number(item.subtotal))
+                                        : "—"}
+                                    </td>
+                                  )}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ))}
+
+                    {items.length === 0 && (
+                      <div className="py-8 text-center text-xs text-slate-500">
+                        Nenhum item cadastrado nesta Ordem de Produção.
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* ABA 3: REFERÊNCIAS & ARTES */}
               {activeTab === "ARTWORK" && (
@@ -742,7 +914,7 @@ export function UniversalOrderSheetModal({
               {/* ABA 4: LOTES E RASTREABILIDADE */}
               {activeTab === "BATCHES" && (
                 <div className="space-y-4">
-                  {(currentUser.role === "ADMIN" || currentUser.role === "GESTOR") && (sheet?.opId || opId) && (
+                  {(currentUser?.role === "ADMIN" || currentUser?.role === "GESTOR") && resolvedOpId && (
                     <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-950 border border-slate-800">
                       <div>
                         <h4 className="text-xs font-bold text-white">Desmembramento de Ordem de Produção</h4>
@@ -783,24 +955,61 @@ export function UniversalOrderSheetModal({
                         </span>
                       </div>
 
+                      {batch.assignedOperator && (
+                        <div className="flex items-center gap-2 rounded-lg bg-sky-500/10 border border-sky-500/20 px-2.5 py-1.5">
+                          <UserAvatar
+                            name={batch.assignedOperator.name}
+                            avatarUrl={batch.assignedOperator.avatarUrl}
+                            size="sm"
+                          />
+                          <div className="leading-tight">
+                            <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                              Responsável atual
+                            </span>
+                            <span className="block text-xs font-bold text-sky-300">
+                              {batch.assignedOperator.name}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
                       {/* Histórico de Movimentações */}
                       {batch.movements && batch.movements.length > 0 && (
-                        <div className="mt-2 border-t border-slate-800/80 pt-2 space-y-1.5">
+                        <div className="mt-2 border-t border-slate-800/80 pt-2 space-y-2">
                           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                             Linha do Tempo de Movimentações
                           </span>
                           {batch.movements.map((mov: any, mIdx: number) => (
                             <div
                               key={mov.id || mIdx}
-                              className="text-[11px] text-slate-400 flex items-center justify-between gap-2"
+                              className="text-[11px] text-slate-400 flex items-center justify-between gap-2 rounded-lg bg-slate-900/60 px-2.5 py-1.5 border border-slate-800/70"
                             >
-                              <span>
-                                {mov.fromSector?.name} ➔ <strong className="text-white">{mov.toSector?.name}</strong>{" "}
-                                por {mov.operator?.name}
-                              </span>
-                              <span className="font-mono text-[10px] text-slate-500 flex items-center gap-1">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <UserAvatar
+                                  name={mov.operator?.name || "Sistema"}
+                                  avatarUrl={mov.operator?.avatarUrl}
+                                  size="xs"
+                                />
+                                <span className="truncate">
+                                  <strong className="text-white">{mov.operator?.name || "Sistema"}</strong>
+                                  {mov.operator?.deletedAt && (
+                                    <span className="ml-1 rounded bg-slate-800 px-1 py-0.2 text-[9px] text-slate-400 border border-slate-700">
+                                      Conta excluída
+                                    </span>
+                                  )}
+                                  {" · "}
+                                  {mov.movementType === "START"
+                                    ? `Iniciou etapa em ${mov.toSector?.name || "setor"}`
+                                    : mov.movementType === "TAKEOVER"
+                                    ? `Assumiu etapa em ${mov.toSector?.name || "setor"}`
+                                    : `${mov.fromSector?.name || "Origem"} ➔ ${mov.toSector?.name || "Destino"}`}
+                                </span>
+                              </div>
+                              <span className="font-mono text-[10px] text-slate-500 flex items-center gap-1 shrink-0">
                                 <ShieldCheck className="h-3 w-3 text-emerald-400" />
-                                {new Date(mov.createdAt).toLocaleTimeString("pt-BR", {
+                                {new Date(mov.createdAt).toLocaleString("pt-BR", {
+                                  day: "2-digit",
+                                  month: "2-digit",
                                   hour: "2-digit",
                                   minute: "2-digit",
                                 })}
@@ -968,14 +1177,33 @@ export function UniversalOrderSheetModal({
         {/* RODAPÉ DO MODAL */}
         <div className="border-t border-slate-800 bg-slate-950/70 px-4 py-3 sm:px-6 flex items-center justify-between text-xs text-slate-400">
           <span>Consulta somente leitura · Ficha Universal do Pedido</span>
-          <button
-            onClick={onClose}
-            className="rounded-lg bg-slate-800 hover:bg-slate-700 px-4 py-2 font-semibold text-white transition"
-          >
-            Fechar
-          </button>
+          <div className="flex items-center gap-2">
+            {canPrintOp && (
+              <button
+                type="button"
+                onClick={() => setIsPrintModalOpen(true)}
+                className="flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3.5 py-2 font-semibold text-white transition"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Imprimir Ficha da OP
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="rounded-lg bg-slate-800 hover:bg-slate-700 px-4 py-2 font-semibold text-white transition"
+            >
+              Fechar
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* MODAL DE IMPRESSÃO A4 DA FICHA DA OP */}
+      <OpPrintSheetModal
+        isOpen={isPrintModalOpen}
+        onClose={() => setIsPrintModalOpen(false)}
+        opId={resolvedOpId}
+      />
     </div>
   );
 }

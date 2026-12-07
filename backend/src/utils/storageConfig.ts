@@ -84,6 +84,10 @@ export function getArtworkDir(): string {
   return path.join(getUploadRoot(), "artwork").replace(/\\/g, "/");
 }
 
+export function getAvatarsDir(): string {
+  return path.join(getUploadRoot(), "avatars").replace(/\\/g, "/");
+}
+
 /**
  * Garante a criação estruturada das pastas de upload necessárias
  */
@@ -91,10 +95,12 @@ export function ensureUploadDirectoriesExist(): {
   root: string;
   references: string;
   artwork: string;
+  avatars: string;
 } {
   const root = getUploadRoot();
   const references = getReferencesDir();
   const artwork = getArtworkDir();
+  const avatars = getAvatarsDir();
 
   if (!fs.existsSync(references)) {
     fs.mkdirSync(references, { recursive: true });
@@ -102,8 +108,11 @@ export function ensureUploadDirectoriesExist(): {
   if (!fs.existsSync(artwork)) {
     fs.mkdirSync(artwork, { recursive: true });
   }
+  if (!fs.existsSync(avatars)) {
+    fs.mkdirSync(avatars, { recursive: true });
+  }
 
-  return { root, references, artwork };
+  return { root, references, artwork, avatars };
 }
 
 /**

@@ -8,3 +8,488 @@ body {
   padding: 0;
   min-height: 100vh;
 }
+
+/* =============================================================================
+   TEMA CLARO POR USUÁRIO (ATIVADO VIA html[data-theme="light"])
+   Uso deliberado de :where(...) nas exclusões para manter baixa especificidade
+   nas regras genéricas e garantir que botões coloridos sólidos e .pcp-keep-dark
+   prevaleçam sempre com texto branco legível.
+   Preserva integralmente:
+   - O Tema Escuro padrão (quando data-theme="dark" ou ausente)
+   - O layout A4 claro da Ficha Impressa (.pcp-op-print-document e @media print)
+   ============================================================================= */
+@media screen {
+  html[data-theme="light"] {
+    color-scheme: light;
+    background-color: #f1f5f9;
+    color: #0f172a;
+  }
+
+  html[data-theme="light"] body {
+    background-color: #f1f5f9 !important;
+    color: #0f172a;
+  }
+
+  html.pcp-theme-switching *,
+  html.pcp-theme-switching *::before,
+  html.pcp-theme-switching *::after {
+    transition: none !important;
+  }
+
+  /* ---- Fundos base e superfícies (painéis, Kanban, filas, tabelas e modais) ---- */
+  :where(html[data-theme="light"]) .bg-slate-950:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *):not(.pcp-keep-dark):not(.pcp-keep-dark *)) {
+    background-color: #f1f5f9 !important;
+  }
+
+  :where(html[data-theme="light"]) .bg-slate-950\/95:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-950\/90:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: rgba(15, 23, 42, 0.52) !important;
+  }
+
+  :where(html[data-theme="light"]) .bg-slate-950\/80:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-950\/70:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-950\/60:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-950\/50:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-950\/40:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #f8fafc !important;
+  }
+
+  :where(html[data-theme="light"]) .bg-slate-900:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *):not(.pcp-keep-dark):not(.pcp-keep-dark *)),
+  :where(html[data-theme="light"]) .bg-slate-900\/95:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-900\/90:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-900\/85:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-900\/80:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-900\/75:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-900\/70:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-900\/60:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-900\/50:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-900\/40:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #ffffff !important;
+  }
+
+  :where(html[data-theme="light"]) .bg-slate-800:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *):not(.pcp-keep-dark):not(.pcp-keep-dark *)),
+  :where(html[data-theme="light"]) .bg-slate-800\/95:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-800\/90:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-800\/80:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-800\/75:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-800\/70:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-800\/60:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-800\/50:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-800\/40:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-800\/30:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #f1f5f9 !important;
+  }
+
+  :where(html[data-theme="light"]) .bg-slate-700:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-700\/80:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-700\/70:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-700\/60:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-700\/50:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-700\/40:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #e2e8f0 !important;
+  }
+
+  /* Backdrops de modais */
+  :where(html[data-theme="light"]) .bg-black\/80:where(:not(.pcp-keep-dark)),
+  :where(html[data-theme="light"]) .bg-black\/75:where(:not(.pcp-keep-dark)),
+  :where(html[data-theme="light"]) .bg-black\/70:where(:not(.pcp-keep-dark)),
+  :where(html[data-theme="light"]) .bg-black\/60:where(:not(.pcp-keep-dark)) {
+    background-color: rgba(15, 23, 42, 0.5) !important;
+  }
+
+  /* Gradientes de cards escuros -> claros sutis */
+  :where(html[data-theme="light"]) .from-slate-900:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .from-slate-950:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    --tw-gradient-from: #ffffff var(--tw-gradient-from-position) !important;
+    --tw-gradient-to: rgb(255 255 255 / 0) var(--tw-gradient-to-position) !important;
+    --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to) !important;
+  }
+  :where(html[data-theme="light"]) .to-slate-900:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .to-slate-900\/60:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .to-slate-950:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    --tw-gradient-to: #f8fafc var(--tw-gradient-to-position) !important;
+  }
+  :where(html[data-theme="light"]) .from-rose-950\/20:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .from-rose-950\/30:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    --tw-gradient-from: #fff1f2 var(--tw-gradient-from-position) !important;
+    --tw-gradient-to: rgb(255 241 242 / 0) var(--tw-gradient-to-position) !important;
+    --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to) !important;
+  }
+  :where(html[data-theme="light"]) .from-sky-950\/20:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .from-sky-950\/30:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    --tw-gradient-from: #f0f9ff var(--tw-gradient-from-position) !important;
+    --tw-gradient-to: rgb(240 249 255 / 0) var(--tw-gradient-to-position) !important;
+    --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to) !important;
+  }
+
+  /* Fundos semânticos escuros (-950 / -900) -> tons pastel nítidos */
+  :where(html[data-theme="light"]) [class*="bg-sky-950"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) [class*="bg-sky-900"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #e0f2fe !important;
+  }
+  :where(html[data-theme="light"]) [class*="bg-cyan-950"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) [class*="bg-cyan-900"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #ecfeff !important;
+  }
+  :where(html[data-theme="light"]) [class*="bg-emerald-950"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) [class*="bg-emerald-900"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #ecfdf5 !important;
+  }
+  :where(html[data-theme="light"]) [class*="bg-amber-950"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) [class*="bg-amber-900"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #fffbeb !important;
+  }
+  :where(html[data-theme="light"]) [class*="bg-rose-950"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) [class*="bg-rose-900"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) [class*="bg-red-950"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #fff1f2 !important;
+  }
+  :where(html[data-theme="light"]) [class*="bg-indigo-950"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) [class*="bg-indigo-900"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #eef2ff !important;
+  }
+  :where(html[data-theme="light"]) [class*="bg-purple-950"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) [class*="bg-purple-900"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #f5f3ff !important;
+  }
+  :where(html[data-theme="light"]) [class*="bg-blue-950"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) [class*="bg-blue-900"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #eff6ff !important;
+  }
+  :where(html[data-theme="light"]) [class*="bg-teal-950"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) [class*="bg-teal-900"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #f0fdfa !important;
+  }
+  :where(html[data-theme="light"]) [class*="bg-orange-950"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) [class*="bg-pink-950"]:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    background-color: #fff7ed !important;
+  }
+
+  /* Estados hover sobre superfícies neutras */
+  :where(html[data-theme="light"]) .hover\:bg-slate-800:hover:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .hover\:bg-slate-800\/90:hover:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .hover\:bg-slate-800\/80:hover:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .hover\:bg-slate-800\/60:hover:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .hover\:bg-slate-800\/50:hover:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .hover\:bg-slate-800\/40:hover:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .hover\:bg-slate-800\/30:hover:where(:not(.pcp-op-print-document *)) {
+    background-color: #e2e8f0 !important;
+  }
+  :where(html[data-theme="light"]) .hover\:bg-slate-700:hover:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .hover\:bg-slate-700\/80:hover:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .hover\:bg-slate-700\/60:hover:where(:not(.pcp-op-print-document *)) {
+    background-color: #cbd5e1 !important;
+  }
+  :where(html[data-theme="light"]) .hover\:bg-sky-900:hover:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .hover\:bg-sky-900\/80:hover:where(:not(.pcp-op-print-document *)) {
+    background-color: #bae6fd !important;
+  }
+
+  /* ---- Bordas e divisores ---- */
+  :where(html[data-theme="light"]) .border-slate-800:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .border-slate-800\/80:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .border-slate-800\/70:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .border-slate-800\/60:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .border-slate-800\/50:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    border-color: #e2e8f0 !important;
+  }
+
+  :where(html[data-theme="light"]) .border-slate-700:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *):not(.pcp-keep-dark)),
+  :where(html[data-theme="light"]) .border-slate-700\/80:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .border-slate-700\/70:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .border-slate-700\/60:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *):not(.pcp-keep-dark)),
+  :where(html[data-theme="light"]) .border-slate-700\/50:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .border-slate-600:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    border-color: #cbd5e1 !important;
+  }
+
+  :where(html[data-theme="light"]) .border-sky-800:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .border-sky-800\/80:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
+    border-color: #7dd3fc !important;
+  }
+
+  :where(html[data-theme="light"]) .divide-slate-800 > :not([hidden]) ~ :not([hidden]),
+  :where(html[data-theme="light"]) .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]),
+  :where(html[data-theme="light"]) .divide-slate-800\/70 > :not([hidden]) ~ :not([hidden]),
+  :where(html[data-theme="light"]) .divide-slate-800\/60 > :not([hidden]) ~ :not([hidden]),
+  :where(html[data-theme="light"]) .divide-slate-700 > :not([hidden]) ~ :not([hidden]) {
+    border-color: #e2e8f0 !important;
+  }
+
+  /* ---- Tipografia neutra (especificidade 0,1,0 para permitir override por botões sólidos 0,2,1) ---- */
+  :where(html[data-theme="light"]) .text-white:where(:not(.pcp-op-print-document *):not(.pcp-keep-dark):not(.pcp-keep-dark *)),
+  :where(html[data-theme="light"]) .text-slate-100:where(:not(.pcp-op-print-document *):not(.pcp-keep-dark *)) {
+    color: #0f172a !important;
+  }
+
+  :where(html[data-theme="light"]) .text-slate-200:where(:not(.pcp-op-print-document *):not(.pcp-keep-dark *)) {
+    color: #1e293b !important;
+  }
+
+  :where(html[data-theme="light"]) .text-slate-300:where(:not(.pcp-op-print-document *):not(.pcp-keep-dark *)) {
+    color: #334155 !important;
+  }
+
+  :where(html[data-theme="light"]) .text-slate-400:where(:not(.pcp-op-print-document *):not(.pcp-keep-dark *)) {
+    color: #475569 !important;
+  }
+
+  :where(html[data-theme="light"]) .text-slate-500:where(:not(.pcp-op-print-document *):not(.pcp-keep-dark *)) {
+    color: #64748b !important;
+  }
+
+  :where(html[data-theme="light"]) .hover\:text-white:hover:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .hover\:text-slate-200:hover:where(:not(.pcp-op-print-document *)) {
+    color: #0f172a !important;
+  }
+
+  /* ---- Cores de status, links e badges (tons -700/-800 legíveis no claro) ---- */
+  :where(html[data-theme="light"]) .text-sky-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-sky-300:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-sky-200:where(:not(.pcp-op-print-document *)) {
+    color: #0369a1 !important;
+  }
+
+  :where(html[data-theme="light"]) .text-cyan-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-cyan-300:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-cyan-300\/90:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-cyan-200:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-cyan-100:where(:not(.pcp-op-print-document *)) {
+    color: #0e7490 !important;
+  }
+
+  :where(html[data-theme="light"]) .text-emerald-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-emerald-300:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-emerald-200:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-green-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-green-300:where(:not(.pcp-op-print-document *)) {
+    color: #047857 !important;
+  }
+
+  :where(html[data-theme="light"]) .text-amber-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-amber-300:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-amber-200:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-yellow-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-yellow-300:where(:not(.pcp-op-print-document *)) {
+    color: #b45309 !important;
+  }
+
+  :where(html[data-theme="light"]) .text-rose-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-rose-300:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-rose-200:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-red-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-red-300:where(:not(.pcp-op-print-document *)) {
+    color: #be123c !important;
+  }
+
+  :where(html[data-theme="light"]) .text-purple-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-purple-300:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-purple-200:where(:not(.pcp-op-print-document *)) {
+    color: #6d28d9 !important;
+  }
+
+  :where(html[data-theme="light"]) .text-indigo-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-indigo-300:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-indigo-200:where(:not(.pcp-op-print-document *)) {
+    color: #4338ca !important;
+  }
+
+  :where(html[data-theme="light"]) .text-pink-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-pink-300:where(:not(.pcp-op-print-document *)) {
+    color: #be185d !important;
+  }
+
+  :where(html[data-theme="light"]) .text-orange-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-orange-300:where(:not(.pcp-op-print-document *)) {
+    color: #c2410c !important;
+  }
+
+  :where(html[data-theme="light"]) .text-teal-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-teal-300:where(:not(.pcp-op-print-document *)) {
+    color: #0f766e !important;
+  }
+
+  :where(html[data-theme="light"]) .text-blue-400:where(:not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .text-blue-300:where(:not(.pcp-op-print-document *)) {
+    color: #1d4ed8 !important;
+  }
+
+  /* ---- Preserva fundo escuro na caixa do logo da marca (especificidade 0,2,1) ---- */
+  html[data-theme="light"] .pcp-keep-dark {
+    background-color: #0f172a !important;
+    border-color: #334155 !important;
+  }
+
+  /* ---- Preserva texto branco em botões e badges com fundo colorido sólido (especificidade 0,2,1 > 0,1,0) ---- */
+  html[data-theme="light"] .bg-sky-600,
+  html[data-theme="light"] .bg-sky-500,
+  html[data-theme="light"] .bg-emerald-600,
+  html[data-theme="light"] .bg-emerald-500,
+  html[data-theme="light"] .bg-rose-600,
+  html[data-theme="light"] .bg-rose-500,
+  html[data-theme="light"] .bg-red-600,
+  html[data-theme="light"] .bg-amber-600,
+  html[data-theme="light"] .bg-amber-500,
+  html[data-theme="light"] .bg-indigo-600,
+  html[data-theme="light"] .bg-indigo-500,
+  html[data-theme="light"] .bg-purple-600,
+  html[data-theme="light"] .bg-purple-500,
+  html[data-theme="light"] .bg-pink-600,
+  html[data-theme="light"] .bg-pink-500,
+  html[data-theme="light"] .bg-blue-600,
+  html[data-theme="light"] .bg-cyan-600,
+  html[data-theme="light"] .bg-teal-600,
+  html[data-theme="light"] .bg-orange-600,
+  html[data-theme="light"] .bg-sky-600 *,
+  html[data-theme="light"] .bg-sky-500 *,
+  html[data-theme="light"] .bg-emerald-600 *,
+  html[data-theme="light"] .bg-emerald-500 *,
+  html[data-theme="light"] .bg-rose-600 *,
+  html[data-theme="light"] .bg-rose-500 *,
+  html[data-theme="light"] .bg-red-600 *,
+  html[data-theme="light"] .bg-amber-600 *,
+  html[data-theme="light"] .bg-amber-500 *,
+  html[data-theme="light"] .bg-indigo-600 *,
+  html[data-theme="light"] .bg-indigo-500 *,
+  html[data-theme="light"] .bg-purple-600 *,
+  html[data-theme="light"] .bg-purple-500 *,
+  html[data-theme="light"] .bg-pink-600 *,
+  html[data-theme="light"] .bg-pink-500 *,
+  html[data-theme="light"] .bg-blue-600 *,
+  html[data-theme="light"] .bg-cyan-600 *,
+  html[data-theme="light"] .bg-teal-600 *,
+  html[data-theme="light"] .bg-orange-600 *,
+  html[data-theme="light"] .hover\:bg-rose-600:hover,
+  html[data-theme="light"] .hover\:bg-rose-600:hover *,
+  html[data-theme="light"] .hover\:bg-emerald-600:hover,
+  html[data-theme="light"] .hover\:bg-emerald-600:hover *,
+  html[data-theme="light"] .hover\:bg-sky-600:hover,
+  html[data-theme="light"] .hover\:bg-sky-600:hover *,
+  html[data-theme="light"] .hover\:bg-indigo-600:hover,
+  html[data-theme="light"] .hover\:bg-indigo-600:hover *,
+  html[data-theme="light"] .hover\:bg-amber-600:hover,
+  html[data-theme="light"] .hover\:bg-amber-600:hover *,
+  html[data-theme="light"] .hover\:bg-purple-600:hover,
+  html[data-theme="light"] .hover\:bg-purple-600:hover * {
+    color: #ffffff !important;
+  }
+
+  /* ---- Campos de formulário (inputs, selects, textareas e options) ---- */
+  html[data-theme="light"] input:not([type="checkbox"]):not([type="radio"]):not(.pcp-op-print-document *),
+  html[data-theme="light"] select:not(.pcp-op-print-document *),
+  html[data-theme="light"] textarea:not(.pcp-op-print-document *) {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+  }
+
+  html[data-theme="light"] input:not([type="checkbox"]):not([type="radio"]):disabled:not(.pcp-op-print-document *),
+  html[data-theme="light"] select:disabled:not(.pcp-op-print-document *),
+  html[data-theme="light"] textarea:disabled:not(.pcp-op-print-document *) {
+    background-color: #f1f5f9 !important;
+    color: #64748b !important;
+  }
+
+  html[data-theme="light"] input::placeholder,
+  html[data-theme="light"] textarea::placeholder {
+    color: #64748b !important;
+  }
+
+  html[data-theme="light"] option {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  /* Sombras mais suaves e definidas no tema claro */
+  :where(html[data-theme="light"]) .shadow-xl:where(:not(.pcp-op-print-document)),
+  :where(html[data-theme="light"]) .shadow-2xl:where(:not(.pcp-op-print-document)) {
+    box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.08), 0 4px 10px -4px rgba(15, 23, 42, 0.05) !important;
+  }
+}
+
+/* =============================================================================
+   IMPRESSÃO A4 — FICHA COMPACTA DE ORDEM DE PRODUÇÃO (PCP LABELLA SPORTS)
+   ============================================================================= */
+@page {
+  size: A4 portrait;
+  margin: 7mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.pcp-printing-op-sheet #root {
+    display: none !important;
+  }
+
+  body.pcp-printing-op-sheet #pcp-print-portal {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+  }
+
+  body.pcp-printing-op-sheet #pcp-print-portal .pcp-op-print-document {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  /* Paginação limpa para grades e tabelas extensas sem empurrar seções inteiras */
+  .pcp-op-print-document table {
+    width: 100%;
+    border-collapse: collapse;
+    page-break-inside: auto;
+    break-inside: auto;
+  }
+
+  .pcp-op-print-document thead {
+    display: table-header-group;
+  }
+
+  .pcp-op-print-document tfoot {
+    display: table-footer-group;
+  }
+
+  .pcp-op-print-document tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .pcp-print-avoid-break {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .pcp-print-keep-with-next {
+    page-break-after: avoid;
+    break-after: avoid;
+  }
+}

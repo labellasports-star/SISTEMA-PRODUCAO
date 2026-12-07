@@ -2,6 +2,7 @@ import { Router, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { authenticateToken, requireRole, AuthenticatedRequest } from "../middleware/auth.js";
+import { canUserAccessAnySector, isRestrictedGestor } from "../utils/sectorAccess.js";
 import { logAudit } from "../utils/audit.js";
 
 export const approvalRouter = Router();
@@ -49,10 +50,16 @@ approvalRouter.post(
         return;
       }
 
-      // Validação de isolamento horizontal: apenas o vendedor responsável ou gestão/admin podem decidir
+      // Validação de isolamento horizontal: apenas o vendedor responsável ou gestão autorizada/admin podem decidir
       if (req.user!.role === "VENDEDOR" && quotation.sellerId !== req.user!.id) {
         res.status(403).json({
           error: "Acesso negado: Você não é o vendedor responsável por esta ficha.",
+        });
+        return;
+      }
+      if (req.user!.role === "GESTOR" && isRestrictedGestor(req.user) && !canUserAccessAnySector(req.user, ["PRE_VENDA", "VENDAS"])) {
+        res.status(403).json({
+          error: "Acesso negado: Este gestor não possui vínculo com os setores de Pré-Venda ou Vendas.",
         });
         return;
       }

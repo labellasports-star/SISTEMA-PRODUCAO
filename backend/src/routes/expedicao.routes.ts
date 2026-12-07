@@ -4,7 +4,9 @@ import crypto from "crypto";
 import { prisma } from "../prisma.js";
 import { authenticateToken, AuthenticatedRequest } from "../middleware/auth.js";
 import { verifyPin, generateDigitalSignature, assertAndVerifyUserPin } from "../utils/security.js";
+import { canUserAccessSector } from "../utils/sectorAccess.js";
 import { logAudit } from "../utils/audit.js";
+import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
 import { io } from "../server.js";
 
 export const expedicaoRouter = Router();
@@ -14,11 +16,8 @@ expedicaoRouter.use(authenticateToken);
 // Helper RBAC para Setor 14 (Expedição, Embalagem e Entrega)
 function hasExpedicaoAccess(user: AuthenticatedRequest["user"]): boolean {
   if (!user) return false;
-  if (user.role === "ADMIN" || user.role === "GESTOR") return true;
-  if (user.role === "OPERADOR" && user.sectorCode === "EXPEDICAO") {
-    return true;
-  }
-  return false;
+  if (user.role !== "ADMIN" && user.role !== "GESTOR" && user.role !== "OPERADOR") return false;
+  return canUserAccessSector(user, "EXPEDICAO");
 }
 
 // -----------------------------------------------------------------------------
@@ -276,6 +275,7 @@ expedicaoRouter.post("/batches/:batchId/delivery-manifest", async (req: Authenti
 
     const qrPayload = JSON.stringify({
       manifestNumber,
+      batchId: batch.id,
       opNumber: batch.productionOrder.opNumber,
       batchNumber: batch.batchNumber,
       customer: batch.productionOrder.customer.companyName,
@@ -333,6 +333,16 @@ expedicaoRouter.post("/batches/:batchId/delivery-manifest", async (req: Authenti
       manifestNumber: manifest.manifestNumber,
       batchNumber: batch.batchNumber,
       totalQuantity: totalPieces,
+    });
+
+    emitOpTrackingUpdate(io, {
+      opId: batch.productionOrderId,
+      batchId: batch.id,
+      batchNumber: batch.batchNumber,
+      eventType: "DELIVERY_MANIFEST",
+      fromSectorCode: "EXPEDICAO",
+      toSectorCode: "EXPEDICAO",
+      batchStatus: batch.batchStatus,
     });
 
     return res.status(201).json({
@@ -622,6 +632,17 @@ expedicaoRouter.post("/delivery-manifests/:manifestId/deliver", async (req: Auth
       orderClosed: transactionResult.orderClosed,
     });
 
+    emitOpTrackingUpdate(io, {
+      opId: manifest.productionOrderId,
+      opNumber: manifest.productionOrder.opNumber,
+      batchId: manifest.opBatchId || undefined,
+      eventType: "DELIVERY_COMPLETED",
+      fromSectorCode: "EXPEDICAO",
+      toSectorCode: "EXPEDICAO",
+      batchStatus: "DELIVERED",
+      opStatus: transactionResult.orderClosed ? "COMPLETED" : "ACTIVE",
+    });
+
     return res.json({
       message: transactionResult.orderClosed
         ? `Entrega confirmada com sucesso! Todos os lotes foram entregues e a OP ${manifest.productionOrder.opNumber} foi CONCLUÍDA!`
@@ -700,6 +721,13 @@ expedicaoRouter.post("/orders/:orderId/reopen", async (req: AuthenticatedRequest
       opNumber: order.opNumber,
       reopenedBy: user.name,
       justification,
+    });
+
+    emitOpTrackingUpdate(io, {
+      opId: order.id,
+      opNumber: order.opNumber,
+      eventType: "ORDER_REOPENED",
+      opStatus: "ACTIVE",
     });
 
     return res.json({

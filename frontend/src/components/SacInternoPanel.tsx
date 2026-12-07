@@ -17,6 +17,7 @@ import { api } from "../services/api.js";
 import { getSocket, joinSectorRoom } from "../services/socket.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
 import { QuotationEditModal } from "./QuotationEditModal.js";
+import { GENDER_LABELS, groupItemsForDisplay } from "../utils/quotationModels.js";
 
 export function SacInternoPanel({ currentUser }: { currentUser?: any }) {
   const [ops, setOps] = useState<any[]>([]);
@@ -33,7 +34,9 @@ export function SacInternoPanel({ currentUser }: { currentUser?: any }) {
   const isAuthorizedToEdit =
     !currentUser ||
     currentUser.role === "ADMIN" ||
-    currentUser.role === "GESTOR" ||
+    (currentUser.role === "GESTOR" &&
+      (!currentUser.sectors?.length ||
+        currentUser.sectors.some((s: any) => s.code === "SAC_INTERNO"))) ||
     (currentUser.role === "OPERADOR" &&
       (currentUser.sectorCode === "SAC_INTERNO" || currentUser.sector?.code === "SAC_INTERNO"));
 
@@ -65,15 +68,29 @@ export function SacInternoPanel({ currentUser }: { currentUser?: any }) {
     const handleUpdate = () => {
       loadQueue();
     };
+    const handleReconnect = () => {
+      joinSectorRoom("SAC_INTERNO");
+      loadQueue();
+    };
 
+    socket.on("connect", handleReconnect);
     socket.on("new_op_received", handleUpdate);
     socket.on("op_status_changed", handleUpdate);
     socket.on("op_returned_from_sac", handleUpdate);
+    socket.on("batch_moved", handleUpdate);
+    socket.on("batch_split", handleUpdate);
+    socket.on("op_subdivided", handleUpdate);
+    socket.on("op_batches_renumbered", handleUpdate);
 
     return () => {
+      socket.off("connect", handleReconnect);
       socket.off("new_op_received", handleUpdate);
       socket.off("op_status_changed", handleUpdate);
       socket.off("op_returned_from_sac", handleUpdate);
+      socket.off("batch_moved", handleUpdate);
+      socket.off("batch_split", handleUpdate);
+      socket.off("op_subdivided", handleUpdate);
+      socket.off("op_batches_renumbered", handleUpdate);
     };
   }, []);
 
@@ -152,34 +169,91 @@ export function SacInternoPanel({ currentUser }: { currentUser?: any }) {
               </span>
             </div>
 
-            {/* ITENS E GRADE DA OP */}
-            <div className="mt-4 p-4 rounded-xl bg-slate-950 border border-slate-800/80 space-y-2">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                Grade de Produtos & Tamanhos
-              </h4>
-              <div className="flex flex-wrap gap-2 text-xs">
-                {op.quotation?.items && op.quotation.items.length > 0 ? (
-                  op.quotation.items.map((it: any) => (
-                    <span
-                      key={it.id}
-                      className="rounded bg-slate-800 px-2.5 py-1 text-slate-300 border border-slate-700"
-                    >
-                      {it.productModel} ({it.size}): <strong>{it.quantity} pcs</strong>
-                    </span>
-                  ))
-                ) : (
-                  <span className="text-slate-500 text-xs italic">Grade conforme resumo comercial.</span>
-                )}
-              </div>
+            {/* ITENS E GRADE DA OP AGRUPADOS POR MODELAGEM */}
+            <div className="mt-4 p-4 rounded-xl bg-slate-950 border border-slate-800/80 space-y-2.5">
+              {(() => {
+                const sacGroups = groupItemsForDisplay(op.quotation?.items || []);
+                return (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                        Modelagens & Grade de Tamanhos ({sacGroups.length || 1})
+                      </h4>
+                      <span className="text-[11px] font-mono text-sky-400">
+                        {op.totalQuantityOrdered} peças
+                      </span>
+                    </div>
 
-              <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
-                <span>Qtd. Total: <strong className="text-white">{op.totalQuantityOrdered} peças</strong></span>
-                {op.promisedDeliveryDate && (
-                  <span className="text-amber-400 font-medium">
-                    Prazo: {new Date(op.promisedDeliveryDate).toLocaleDateString("pt-BR")}
-                  </span>
-                )}
-              </div>
+                    {sacGroups.length > 0 ? (
+                      <div className="space-y-2">
+                        {sacGroups.map((group) => (
+                          <div
+                            key={group.key}
+                            className="rounded-lg bg-slate-900/90 border border-slate-800 p-2.5 space-y-1.5 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-white">
+                                <span className="text-sky-400 font-mono mr-1">M{group.index}:</span>
+                                {group.isCustomModel ? `Outros: ${group.modelName}` : group.modelName}
+                              </span>
+                              <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-300">
+                                {group.totalQuantity} pcs
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-400 flex flex-wrap gap-x-3 gap-y-0.5">
+                              <span>
+                                Tecido:{" "}
+                                <strong className="text-slate-200">
+                                  {group.isCustomFabric ? `Outros: ${group.fabricName}` : group.fabricName}
+                                </strong>
+                              </span>
+                              <span>
+                                Gola:{" "}
+                                <strong className="text-slate-200">
+                                  {group.isCustomCollar ? `Outros: ${group.collarName}` : group.collarName}
+                                </strong>
+                              </span>
+                              {group.optionals && (
+                                <span>
+                                  Opcionais: <strong className="text-amber-300">{group.optionals}</strong>
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              {group.sizeSummary.map((sz, idx) => (
+                                <span
+                                  key={`${sz.gender}-${sz.size}-${idx}`}
+                                  className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300 border border-slate-700"
+                                >
+                                  {GENDER_LABELS[sz.gender] || sz.gender} /{" "}
+                                  <strong className="text-sky-300">{sz.size}</strong>:{" "}
+                                  <strong className="text-white">{sz.quantity} pcs</strong>
+                                </span>
+                              ))}
+                              {group.personalizations.length > 0 && (
+                                <span className="rounded bg-sky-950/70 border border-sky-800/70 px-2 py-0.5 text-[11px] text-sky-300 font-medium">
+                                  {group.personalizations.length} personalização(ões)
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-slate-500 text-xs italic">Grade conforme resumo comercial.</span>
+                    )}
+
+                    <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
+                      <span>Qtd. Total: <strong className="text-white">{op.totalQuantityOrdered} peças</strong></span>
+                      {op.promisedDeliveryDate && (
+                        <span className="text-amber-400 font-medium">
+                          Prazo: {new Date(op.promisedDeliveryDate).toLocaleDateString("pt-BR")}
+                        </span>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
 
             {/* BRIEFING E ARTE */}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Users,
   Scissors,
@@ -24,6 +24,13 @@ import {
   FileCheck,
   Truck,
   TrendingUp,
+  Trash2,
+  MapPin,
+  Sun,
+  Moon,
+  ChevronDown,
+  Check,
+  User as UserIcon,
 } from "lucide-react";
 import {
   api,
@@ -33,12 +40,17 @@ import {
   getServerUrl,
   setServerUrl,
   onSessionUnauthorized,
+  onUpdateRequired,
+  checkMandatoryUpdate,
+  MandatoryUpdateState,
   getSavedActiveTab,
   setSavedActiveTab,
 } from "./services/api.js";
+import { MandatoryUpdateOverlay } from "./components/MandatoryUpdateOverlay.tsx";
 import { getSocket, disconnectSocket } from "./services/socket.js";
 import { Sector, User, SewingPartner, AuditLog } from "./types.js";
 import { AdminDashboard } from "./components/AdminDashboard.tsx";
+import { WorkflowTrackingPanel } from "./components/WorkflowTrackingPanel.tsx";
 import { PreVendaKanban } from "./components/PreVendaKanban.tsx";
 import { DesignerPanel } from "./components/DesignerPanel.tsx";
 import { VendasPanel } from "./components/VendasPanel.tsx";
@@ -48,9 +60,12 @@ import { Sector11DispatchPanel } from "./components/Sector11DispatchPanel.tsx";
 import { Sector12CosturaPanel } from "./components/Sector12CosturaPanel.tsx";
 import { Sector13QualidadePanel } from "./components/Sector13QualidadePanel.tsx";
 import { Sector14ExpedicaoPanel } from "./components/Sector14ExpedicaoPanel.tsx";
+import { MyProfilePanel } from "./components/MyProfilePanel.tsx";
+import { UserAvatar } from "./components/UserAvatar.tsx";
 
 export type TabType =
   | "dashboard"
+  | "tracking"
   | "prevenda"
   | "design"
   | "vendas"
@@ -69,13 +84,14 @@ export type TabType =
   | "users"
   | "sewing"
   | "audit"
+  | "profile"
   | "pin";
 
-export function getDefaultTabForUser(user: User): TabType {
-  if (user.role === "DESIGNER") return "design";
-  if (user.role === "VENDEDOR") return "prevenda";
-
-  const code = (user.sectorCode || user.sector?.code || "").toUpperCase();
+function mapSectorCodeToTab(rawCode?: string | null): TabType | null {
+  const code = (rawCode || "").trim().toUpperCase();
+  if (code === "PRE_VENDA") return "prevenda";
+  if (code === "DESIGN" || code === "DESIGNER") return "design";
+  if (code === "VENDAS") return "vendas";
   if (code === "SAC_INTERNO") return "sac";
   if (code === "PRE_DIAGRAMACAO") return "pre_diagramacao";
   if (code === "DIAGRAMACAO") return "diagramacao";
@@ -87,8 +103,41 @@ export function getDefaultTabForUser(user: User): TabType {
   if (code === "COSTURA") return "costura";
   if (code === "QUALIDADE" || code === "EMBALAGEM") return "qualidade";
   if (code === "EXPEDICAO" || code === "ENTREGA") return "expedicao";
-  if (code === "DESIGN") return "design";
-  if (code === "VENDAS" || code === "PRE_VENDA") return "prevenda";
+  return null;
+}
+
+function getGestorBoundSectorCodes(user: User): string[] {
+  if (user.role !== "GESTOR") return [];
+  if (Array.isArray(user.sectors) && user.sectors.length > 0) {
+    return user.sectors.map((s) => s.code.toUpperCase());
+  }
+  if (Array.isArray(user.sectorCodes) && user.sectorCodes.length > 0) {
+    return user.sectorCodes.map((c) => c.toUpperCase());
+  }
+  return [];
+}
+
+export function getDefaultTabForUser(user: User): TabType {
+  if (user.role === "DESIGNER") return "design";
+  if (user.role === "VENDEDOR") return "prevenda";
+
+  if (user.role === "GESTOR") {
+    const boundCodes = getGestorBoundSectorCodes(user);
+    if (boundCodes.length > 0) {
+      for (const code of boundCodes) {
+        const mapped = mapSectorCodeToTab(code);
+        if (mapped) return mapped;
+      }
+    }
+    return "dashboard";
+  }
+
+  if (user.role === "ADMIN") {
+    return "dashboard";
+  }
+
+  const mappedPrimary = mapSectorCodeToTab(user.sectorCode || user.sector?.code);
+  if (mappedPrimary) return mappedPrimary;
 
   const name = (user.sectorName || user.sector?.name || "").toLowerCase();
   if (name.includes("sac")) return "sac";
@@ -105,26 +154,38 @@ export function getDefaultTabForUser(user: User): TabType {
   if (name.includes("design") || name.includes("arte")) return "design";
   if (name.includes("venda")) return "prevenda";
 
-  if (user.role === "ADMIN" || user.role === "GESTOR") {
-    return "dashboard";
-  }
-
   return "pin";
 }
 
 export function canAccessTab(tab: TabType, user: User | null): boolean {
   if (!user) return false;
-  if (tab === "pin") return true;
+  if (tab === "profile" || tab === "pin") return true;
 
   if (user.role === "ADMIN") return true;
 
   if (user.role === "GESTOR") {
     // Gestor NÃO tem acesso ao gerenciamento de usuários (apenas Administrador)
     if (tab === "users") return false;
-    return true;
+    // Fluxo de Trabalho e Rastreio Geral (somente consulta) disponível para TODOS os Gestores
+    if (tab === "tracking") return true;
+    const boundCodes = getGestorBoundSectorCodes(user);
+    // Gestor legado/geral (sem setores específicos vinculados) preserva acesso amplo a todos os setores
+    if (boundCodes.length === 0) {
+      return true;
+    }
+    // Gestor com setores vinculados acompanha apenas os setores escolhidos (+ oficinas se vinculado a Despache/Costura)
+    const allowedTabs = new Set<TabType>();
+    for (const code of boundCodes) {
+      const mapped = mapSectorCodeToTab(code);
+      if (mapped) allowedTabs.add(mapped);
+      if (code === "DESPACHE_OFICINA" || code === "DESPACHE" || code === "COSTURA") {
+        allowedTabs.add("sewing");
+      }
+    }
+    return allowedTabs.has(tab);
   }
 
-  if (tab === "dashboard") return false;
+  if (tab === "dashboard" || tab === "tracking") return false;
 
   if (user.role === "DESIGNER") {
     return tab === "design";
@@ -136,6 +197,8 @@ export function canAccessTab(tab: TabType, user: User | null): boolean {
 
   if (user.role === "OPERADOR") {
     const code = (user.sectorCode || user.sector?.code || "").toUpperCase();
+    if (code === "PRE_VENDA") return tab === "prevenda";
+    if (code === "VENDAS") return tab === "vendas" || tab === "prevenda";
     if (code === "SAC_INTERNO") return tab === "sac";
     if (code === "PRE_DIAGRAMACAO") return tab === "pre_diagramacao";
     if (code === "DIAGRAMACAO") return tab === "diagramacao";
@@ -170,6 +233,12 @@ export function App() {
   const [isLoadingAuth, setIsLoadingAuth] = useState(true);
   const [activeTab, setActiveTab] = useState<TabType>("prevenda");
 
+  // Preferência de Tema por usuário ("DARK" padrão quando não escolhido ou deslogado)
+  const [themePreference, setThemePreference] = useState<"DARK" | "LIGHT">("DARK");
+  const [isSavingTheme, setIsSavingTheme] = useState(false);
+  const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
+
   // Estado dos formulários e dados
   const [sectors, setSectors] = useState<Sector[]>([]);
   const [usersList, setUsersList] = useState<User[]>([]);
@@ -182,6 +251,18 @@ export function App() {
   const [passwordInput, setPasswordInput] = useState("");
   const [loginError, setLoginError] = useState("");
   const [isSubmittingLogin, setIsSubmittingLogin] = useState(false);
+
+  // Bloqueio obrigatório de atualização sempre que houver alteração publicada no servidor
+  const [mandatoryUpdate, setMandatoryUpdate] = useState<MandatoryUpdateState | null>(null);
+
+  const verifyAppVersion = async () => {
+    const result = await checkMandatoryUpdate();
+    if (result.updateRequired) {
+      setMandatoryUpdate(result);
+    } else if (!result.unreachable) {
+      setMandatoryUpdate(null);
+    }
+  };
 
   // Configuração do Servidor Central
   const [showServerModal, setShowServerModal] = useState(false);
@@ -359,6 +440,7 @@ export function App() {
   const [newUserPassword, setNewUserPassword] = useState("");
   const [newUserRole, setNewUserRole] = useState("OPERADOR");
   const [newUserSectorId, setNewUserSectorId] = useState("");
+  const [newUserSectorIds, setNewUserSectorIds] = useState<string[]>([]);
   const [newUserPin, setNewUserPin] = useState("");
   const [userModalError, setUserModalError] = useState("");
 
@@ -380,22 +462,129 @@ export function App() {
   const [editName, setEditName] = useState("");
   const [editRole, setEditRole] = useState("OPERADOR");
   const [editSectorId, setEditSectorId] = useState("");
+  const [editSectorIds, setEditSectorIds] = useState<string[]>([]);
   const [editPassword, setEditPassword] = useState("");
   const [editPin, setEditPin] = useState("");
   const [editIsActive, setEditIsActive] = useState(true);
   const [editModalError, setEditModalError] = useState("");
   const [userSearchTerm, setUserSearchTerm] = useState("");
 
+  // Exclusão de usuário (confirmação com nome e e-mail)
+  const [deletingUser, setDeletingUser] = useState<User | null>(null);
+  const [deleteUserError, setDeleteUserError] = useState("");
+  const [isDeletingUser, setIsDeletingUser] = useState(false);
+
+  const toggleSectorSelection = (
+    sectorId: string,
+    setter: React.Dispatch<React.SetStateAction<string[]>>
+  ) => {
+    setter((prev) =>
+      prev.includes(sectorId) ? prev.filter((id) => id !== sectorId) : [...prev, sectorId]
+    );
+  };
+
+  const applyHtmlTheme = (nextTheme: "DARK" | "LIGHT") => {
+    const root = document.documentElement;
+    root.classList.add("pcp-theme-switching");
+    root.setAttribute("data-theme", nextTheme === "LIGHT" ? "light" : "dark");
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        root.classList.remove("pcp-theme-switching");
+      });
+    });
+  };
+
+  // Aplicar atributo data-theme no documento raiz imediatamente
+  useEffect(() => {
+    applyHtmlTheme(themePreference);
+  }, [themePreference]);
+
+  // Fechar menu do usuário ao clicar fora ou pressionar Escape
+  useEffect(() => {
+    if (!isUserMenuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(event.target as Node)) {
+        setIsUserMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsUserMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isUserMenuOpen]);
+
+  const handleSelectTheme = async (nextTheme: "DARK" | "LIGHT") => {
+    if (isSavingTheme) return;
+    const previousTheme = themePreference;
+    // Aplica imediatamente na interface (sem flicker de transições parciais)
+    setThemePreference(nextTheme);
+    applyHtmlTheme(nextTheme);
+
+    if (!currentUser) return;
+    setIsSavingTheme(true);
+    try {
+      const res = await api.updateThemePreference(nextTheme);
+      const savedTheme = res.themePreference === "LIGHT" ? "LIGHT" : "DARK";
+      setThemePreference(savedTheme);
+      setCurrentUser((prev) => (prev ? { ...prev, themePreference: savedTheme } : prev));
+    } catch (err: any) {
+      setThemePreference(previousTheme);
+      applyHtmlTheme(previousTheme);
+      alert(err?.message || "Não foi possível salvar a preferência de tema.");
+    } finally {
+      setIsSavingTheme(false);
+    }
+  };
+
   // Escutar revogação de acesso ou encerramento remoto da sessão (API 401 ou Socket.IO session_revoked)
   useEffect(() => {
     const unsubscribe = onSessionUnauthorized((reason) => {
       disconnectSocket();
+      setIsUserMenuOpen(false);
+      setThemePreference("DARK");
       setCurrentUser(null);
       if (reason) {
         setLoginError(reason);
       }
     });
     return unsubscribe;
+  }, []);
+
+  // Verificação contínua de versão publicada: bloqueia entrada / solicita atualização após qualquer alteração no servidor
+  useEffect(() => {
+    verifyAppVersion();
+
+    const unsubscribeUpdate = onUpdateRequired((info) => {
+      setMandatoryUpdate(info);
+    });
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        verifyAppVersion();
+      }
+    };
+
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        verifyAppVersion();
+      }
+    }, 45 * 1000);
+
+    return () => {
+      unsubscribeUpdate();
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.clearInterval(intervalId);
+    };
   }, []);
 
   // Checar autenticação vinculada à abertura atual (suporta F5 sem restaurar sessões fechadas)
@@ -409,6 +598,7 @@ export function App() {
       try {
         const res = await api.getMe();
         setCurrentUser(res.user);
+        setThemePreference(res.user?.themePreference === "LIGHT" ? "LIGHT" : "DARK");
         const savedTab = getSavedActiveTab() as TabType | null;
         if (savedTab && canAccessTab(savedTab, res.user)) {
           setActiveTab(savedTab);
@@ -418,6 +608,7 @@ export function App() {
       } catch {
         removeToken();
         disconnectSocket();
+        setThemePreference("DARK");
         setCurrentUser(null);
       } finally {
         setIsLoadingAuth(false);
@@ -442,7 +633,28 @@ export function App() {
     }
 
     // Garante que o Socket.IO usa imediatamente a mesma sessão autenticada
-    getSocket();
+    const socket = getSocket();
+
+    const handleUserProfileUpdated = (payload?: { userId?: string }) => {
+      if (!payload?.userId || payload.userId === currentUser.id) {
+        api
+          .getMe()
+          .then((res) => {
+            if (res?.user) {
+              setCurrentUser(res.user);
+            }
+          })
+          .catch(() => {});
+      }
+      if (currentUser.role === "ADMIN") {
+        api
+          .getUsers()
+          .then((usersData) => setUsersList(usersData))
+          .catch(() => {});
+      }
+    };
+
+    socket.on("user_profile_updated", handleUserProfileUpdated);
 
     const triggerSilentRefresh = () => {
       if (document.visibilityState === "visible") {
@@ -466,11 +678,12 @@ export function App() {
     window.addEventListener("focus", triggerSilentRefresh);
 
     return () => {
+      socket.off("user_profile_updated", handleUserProfileUpdated);
       window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", triggerSilentRefresh);
       window.removeEventListener("focus", triggerSilentRefresh);
     };
-  }, [currentUser?.id]);
+  }, [currentUser?.id, currentUser?.role]);
 
   // Carregar dados quando autenticado
   const loadData = async () => {
@@ -519,14 +732,25 @@ export function App() {
     setLoginError("");
     setIsSubmittingLogin(true);
     try {
+      // Verifica no servidor antes de autenticar se houve alguma alteração publicada
+      const versionCheck = await checkMandatoryUpdate();
+      if (versionCheck.updateRequired) {
+        setMandatoryUpdate(versionCheck);
+        return;
+      }
+
       const res = await api.login({ email: emailInput, password: passwordInput });
       setToken(res.token);
       setCurrentUser(res.user);
+      setThemePreference(res.user?.themePreference === "LIGHT" ? "LIGHT" : "DARK");
       const defaultTab = getDefaultTabForUser(res.user);
       setActiveTab(defaultTab);
       setSavedActiveTab(defaultTab);
       setPasswordInput("");
     } catch (err: any) {
+      if (err?.code === "UPDATE_REQUIRED") {
+        return;
+      }
       setLoginError(err.message || "Falha ao realizar login.");
     } finally {
       setIsSubmittingLogin(false);
@@ -534,8 +758,10 @@ export function App() {
   };
 
   const handleLogout = async () => {
+    setIsUserMenuOpen(false);
     await api.logout();
     disconnectSocket();
+    setThemePreference("DARK");
     setCurrentUser(null);
   };
 
@@ -548,13 +774,16 @@ export function App() {
         email: newUserEmail,
         password: newUserPassword,
         role: newUserRole,
-        sectorId: newUserSectorId || null,
+        sectorId: newUserRole === "GESTOR" ? newUserSectorIds[0] || null : newUserSectorId || null,
+        sectorIds: newUserRole === "GESTOR" ? newUserSectorIds : undefined,
         signaturePin: newUserPin.trim() ? newUserPin.trim() : undefined,
       });
       setIsUserModalOpen(false);
       setNewUserName("");
       setNewUserEmail("");
       setNewUserPassword("");
+      setNewUserSectorId("");
+      setNewUserSectorIds([]);
       setNewUserPin("");
       await loadData();
     } catch (err: any) {
@@ -567,6 +796,15 @@ export function App() {
     setEditName(user.name);
     setEditRole(user.role);
     setEditSectorId(user.sectorId || "");
+    const restoredSectorIds =
+      user.role === "GESTOR"
+        ? (user.sectors && user.sectors.length > 0
+            ? user.sectors.map((s) => s.id)
+            : user.sectorIds && user.sectorIds.length > 0
+            ? user.sectorIds
+            : [])
+        : [];
+    setEditSectorIds(restoredSectorIds);
     setEditPassword("");
     setEditPin("");
     setEditIsActive(user.isActive);
@@ -581,7 +819,8 @@ export function App() {
       await api.updateUser(editingUser.id, {
         name: editName,
         role: editRole,
-        sectorId: editSectorId || null,
+        sectorId: editRole === "GESTOR" ? editSectorIds[0] || null : editSectorId || null,
+        sectorIds: editRole === "GESTOR" ? editSectorIds : [],
         isActive: editIsActive,
         password: editPassword || undefined,
         signaturePin: editPin || undefined,
@@ -590,6 +829,26 @@ export function App() {
       await loadData();
     } catch (err: any) {
       setEditModalError(err.message || "Erro ao atualizar usuário.");
+    }
+  };
+
+  const handleOpenDeleteUser = (user: User) => {
+    setDeletingUser(user);
+    setDeleteUserError("");
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!deletingUser) return;
+    setDeleteUserError("");
+    setIsDeletingUser(true);
+    try {
+      await api.deleteUser(deletingUser.id);
+      setDeletingUser(null);
+      await loadData();
+    } catch (err: any) {
+      setDeleteUserError(err.message || "Erro ao excluir usuário.");
+    } finally {
+      setIsDeletingUser(false);
     }
   };
 
@@ -713,7 +972,7 @@ export function App() {
 
             <button
               type="submit"
-              disabled={isSubmittingLogin}
+              disabled={isSubmittingLogin || Boolean(mandatoryUpdate)}
               className="w-full rounded-lg bg-sky-600 py-3 text-sm font-semibold text-white shadow-lg shadow-sky-600/30 hover:bg-sky-500 active:scale-[0.99] transition disabled:opacity-50"
             >
               {isSubmittingLogin ? "Autenticando..." : "Entrar no Sistema"}
@@ -872,6 +1131,13 @@ export function App() {
           </div>
         </div>
         {renderServerModal()}
+        {mandatoryUpdate && (
+          <MandatoryUpdateOverlay
+            updateInfo={mandatoryUpdate}
+            isAuthenticated={false}
+            onRecheck={verifyAppVersion}
+          />
+        )}
       </div>
     );
   }
@@ -882,7 +1148,7 @@ export function App() {
       {/* NAVBAR SUPERIOR */}
       <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/90 backdrop-blur-md px-4 sm:px-8 py-3 flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-black/60 border border-slate-700/60 p-1 shadow-inner">
+          <div className="pcp-keep-dark flex h-11 w-11 items-center justify-center rounded-xl bg-black/60 border border-slate-700/60 p-1 shadow-inner">
             <img
               src="/logo-pcp.svg"
               alt="Logo PCP Labella Sports"
@@ -918,17 +1184,184 @@ export function App() {
             </span>
           </button>
 
-          {/* Usuário Logado */}
-          <div className="flex items-center gap-2 rounded-lg bg-slate-800/80 px-3 py-1.5 text-xs text-slate-200 border border-slate-700">
-            <div className="h-2 w-2 rounded-full bg-emerald-400"></div>
-            <span className="font-semibold">{currentUser.name}</span>
-            <span className="rounded bg-slate-700 px-1.5 py-0.5 text-[10px] uppercase font-bold text-slate-300">
-              {currentUser.role}
-            </span>
-            {(currentUser.sectorName || currentUser.sector?.name) && (
-              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] uppercase font-bold text-sky-400 border border-sky-500/30">
-                Setor: {currentUser.sectorName || currentUser.sector?.name}
+          {/* Menu do Usuário Logado (com escolha de Tema Claro / Escuro) */}
+          <div className="relative" ref={userMenuRef}>
+            <button
+              type="button"
+              data-testid="user-menu-trigger"
+              onClick={() => setIsUserMenuOpen((prev) => !prev)}
+              aria-haspopup="menu"
+              aria-expanded={isUserMenuOpen}
+              title="Abrir menu da conta, Meu Perfil e escolha de Tema"
+              className="flex items-center gap-2 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 px-2.5 py-1.5 text-xs text-slate-200 border border-slate-700 transition cursor-pointer"
+            >
+              <div className="relative shrink-0">
+                <UserAvatar
+                  name={currentUser.name}
+                  avatarUrl={currentUser.avatarUrl}
+                  size="sm"
+                  testId="header-user-avatar"
+                />
+                <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 border-2 border-slate-900" />
+              </div>
+              <span className="font-semibold">{currentUser.name}</span>
+              <span className="rounded bg-slate-700 px-1.5 py-0.5 text-[10px] uppercase font-bold text-slate-300">
+                {currentUser.role}
               </span>
+              {currentUser.role === "GESTOR" && currentUser.sectors && currentUser.sectors.length > 0 ? (
+                <span className="hidden lg:inline-flex rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] uppercase font-bold text-amber-300 border border-amber-500/30">
+                  Setores: {currentUser.sectors.map((s) => s.name).join(", ")}
+                </span>
+              ) : (
+                (currentUser.sectorName || currentUser.sector?.name) && (
+                  <span className="hidden lg:inline-flex rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] uppercase font-bold text-sky-400 border border-sky-500/30">
+                    Setor: {currentUser.sectorName || currentUser.sector?.name}
+                  </span>
+                )
+              )}
+              <span
+                className="inline-flex items-center gap-1 rounded bg-slate-900/70 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 border border-slate-700/80"
+                title={`Tema atual: ${themePreference === "LIGHT" ? "Claro" : "Escuro"}`}
+              >
+                {themePreference === "LIGHT" ? (
+                  <Sun className="h-3 w-3 text-amber-400" />
+                ) : (
+                  <Moon className="h-3 w-3 text-sky-400" />
+                )}
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                  isUserMenuOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+
+            {isUserMenuOpen && (
+              <div
+                role="menu"
+                data-testid="user-menu-dropdown"
+                className="absolute right-0 mt-2 w-72 rounded-xl border border-slate-700 bg-slate-900 shadow-2xl z-50 overflow-hidden"
+              >
+                <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/60">
+                  <div className="flex items-center gap-3">
+                    <UserAvatar
+                      name={currentUser.name}
+                      avatarUrl={currentUser.avatarUrl}
+                      size="md"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-white truncate">{currentUser.name}</p>
+                      <p className="text-[11px] text-slate-400 truncate">{currentUser.email}</p>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-300 border border-slate-700">
+                      {currentUser.role}
+                    </span>
+                    {currentUser.role === "GESTOR" && currentUser.sectors && currentUser.sectors.length > 0 ? (
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 border border-amber-500/30">
+                        {currentUser.sectors.map((s) => s.name).join(", ")}
+                      </span>
+                    ) : (
+                      (currentUser.sectorName || currentUser.sector?.name) && (
+                        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300 border border-sky-500/30">
+                          {currentUser.sectorName || currentUser.sector?.name}
+                        </span>
+                      )
+                    )}
+                  </div>
+                </div>
+
+                {/* Seção Tema */}
+                <div className="px-4 py-3 border-b border-slate-800" data-testid="user-menu-theme-section">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Tema
+                    </span>
+                    <span className="text-[10px] font-medium text-slate-500">
+                      {isSavingTheme
+                        ? "Salvando..."
+                        : themePreference === "LIGHT"
+                        ? "Claro ativo"
+                        : "Escuro ativo"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={themePreference === "LIGHT"}
+                      data-testid="theme-option-light"
+                      disabled={isSavingTheme}
+                      onClick={() => handleSelectTheme("LIGHT")}
+                      className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold border transition cursor-pointer ${
+                        themePreference === "LIGHT"
+                          ? "bg-sky-600 text-white border-sky-500 shadow-sm"
+                          : "bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-700"
+                      }`}
+                    >
+                      <Sun className="h-3.5 w-3.5" />
+                      <span>Claro</span>
+                      {themePreference === "LIGHT" && <Check className="h-3.5 w-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={themePreference === "DARK"}
+                      data-testid="theme-option-dark"
+                      disabled={isSavingTheme}
+                      onClick={() => handleSelectTheme("DARK")}
+                      className={`flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold border transition cursor-pointer ${
+                        themePreference === "DARK"
+                          ? "bg-sky-600 text-white border-sky-500 shadow-sm"
+                          : "bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-700"
+                      }`}
+                    >
+                      <Moon className="h-3.5 w-3.5" />
+                      <span>Escuro</span>
+                      {themePreference === "DARK" && <Check className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Atalhos da conta */}
+                <div className="p-2 flex flex-col gap-1">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="menu-item-profile"
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      setActiveTab("profile");
+                    }}
+                    className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-slate-800 hover:text-white transition text-left"
+                  >
+                    <UserIcon className="h-3.5 w-3.5 text-sky-400" />
+                    Meu Perfil
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsUserMenuOpen(false);
+                      setActiveTab("pin");
+                    }}
+                    className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition text-left"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+                    Validar PIN de Assinatura
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleLogout}
+                    className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-rose-400 hover:bg-rose-600/15 transition text-left"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Sair da Sessão
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
@@ -955,6 +1388,21 @@ export function App() {
           >
             <TrendingUp className="h-4 w-4 text-amber-400" />
             📊 Dashboard Geral
+          </button>
+        )}
+
+        {canAccessTab("tracking", currentUser) && (
+          <button
+            onClick={() => setActiveTab("tracking")}
+            data-testid="tab-workflow-tracking"
+            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
+              activeTab === "tracking"
+                ? "border-cyan-400 text-cyan-300 bg-cyan-400/5"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <MapPin className="h-4 w-4 text-cyan-400" />
+            Fluxo de Trabalho & Rastreio
           </button>
         )}
 
@@ -1211,6 +1659,21 @@ export function App() {
           </button>
         )}
 
+        {canAccessTab("profile", currentUser) && (
+          <button
+            onClick={() => setActiveTab("profile")}
+            data-testid="tab-my-profile"
+            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
+              activeTab === "profile"
+                ? "border-sky-500 text-sky-400 bg-sky-500/5"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <UserIcon className="h-4 w-4 text-sky-400" />
+            Meu Perfil
+          </button>
+        )}
+
         {canAccessTab("pin", currentUser) && (
           <button
             onClick={() => setActiveTab("pin")}
@@ -1227,10 +1690,11 @@ export function App() {
       </div>
 
       {/* CONTEÚDO PRINCIPAL */}
-      <main className={`flex-1 p-4 sm:p-8 ${activeTab === "dashboard" ? "max-w-[1700px]" : "max-w-7xl"} mx-auto w-full`}>
+      <main className={`flex-1 p-4 sm:p-8 ${activeTab === "dashboard" || activeTab === "tracking" ? "max-w-[1700px]" : "max-w-7xl"} mx-auto w-full`}>
         {/* DASHBOARD ANALÍTICO EXECUTIVO (ADMIN GERAL & GESTOR) */}
         {activeTab === "dashboard" && (
           <AdminDashboard
+            currentUser={currentUser}
             onNavigateToSector={(sectorCode) => {
               const code = sectorCode.toUpperCase();
               if (code === "PRE_VENDA") setActiveTab("prevenda");
@@ -1250,6 +1714,9 @@ export function App() {
             }}
           />
         )}
+
+        {/* FLUXO DE TRABALHO E RASTREIO GERAL (ADMINISTRADORES E TODOS OS GESTORES) */}
+        {activeTab === "tracking" && <WorkflowTrackingPanel currentUser={currentUser} />}
 
         {/* MÓDULO COMERCIAL (ETAPA 2) */}
         {activeTab === "prevenda" && <PreVendaKanban currentUser={currentUser} />}
@@ -1401,7 +1868,11 @@ export function App() {
                   className="rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none w-full sm:w-64"
                 />
                 <button
-                  onClick={() => setIsUserModalOpen(true)}
+                  onClick={() => {
+                    setUserModalError("");
+                    setNewUserSectorIds([]);
+                    setIsUserModalOpen(true);
+                  }}
                   className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-sky-600/30 hover:bg-sky-500 transition shrink-0"
                 >
                   <Plus className="h-4 w-4" />
@@ -1434,7 +1905,12 @@ export function App() {
                       )
                       .map((u) => (
                         <tr key={u.id} className="hover:bg-slate-800/30 transition">
-                          <td className="px-4 py-3 font-semibold text-white">{u.name}</td>
+                          <td className="px-4 py-3 font-semibold text-white">
+                            <div className="flex items-center gap-2">
+                              <UserAvatar name={u.name} avatarUrl={u.avatarUrl} size="xs" />
+                              <span>{u.name}</span>
+                            </div>
+                          </td>
                           <td className="px-4 py-3 font-mono text-slate-400">{u.email}</td>
                           <td className="px-4 py-3">
                             <span
@@ -1452,7 +1928,25 @@ export function App() {
                             </span>
                           </td>
                           <td className="px-4 py-3">
-                            {u.sector ? (
+                            {u.role === "GESTOR" ? (
+                              u.sectors && u.sectors.length > 0 ? (
+                                <div className="flex flex-wrap gap-1">
+                                  {u.sectors.map((s) => (
+                                    <span
+                                      key={s.id}
+                                      className="rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300 border border-amber-500/30"
+                                    >
+                                      {s.sequenceOrder}. {s.name}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="text-slate-400 italic">
+                                  Todos os setores (Acesso Geral)
+                                  {u.sector ? ` • Ref: ${u.sector.sequenceOrder}. ${u.sector.name}` : ""}
+                                </span>
+                              )
+                            ) : u.sector ? (
                               <span className="text-slate-300">
                                 {u.sector.sequenceOrder}. {u.sector.name}
                               </span>
@@ -1482,12 +1976,41 @@ export function App() {
                             )}
                           </td>
                           <td className="px-4 py-3 text-right">
-                            <button
-                              onClick={() => handleOpenEditUser(u)}
-                              className="rounded bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-[11px] font-medium text-sky-400 hover:text-sky-300 border border-slate-700 transition"
-                            >
-                              Editar
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                onClick={() => handleOpenEditUser(u)}
+                                className="rounded bg-slate-800 hover:bg-slate-700 px-2.5 py-1 text-[11px] font-medium text-sky-400 hover:text-sky-300 border border-slate-700 transition"
+                              >
+                                Editar
+                              </button>
+                              {(() => {
+                                const isSelf = u.id === currentUser.id;
+                                const activeAdminsCount = usersList.filter(
+                                  (usr) => usr.role === "ADMIN" && usr.isActive
+                                ).length;
+                                const isOnlyActiveAdmin =
+                                  u.role === "ADMIN" && u.isActive && activeAdminsCount <= 1;
+                                const disabledDelete = isSelf || isOnlyActiveAdmin;
+                                return (
+                                  <button
+                                    type="button"
+                                    disabled={disabledDelete}
+                                    onClick={() => handleOpenDeleteUser(u)}
+                                    title={
+                                      isSelf
+                                        ? "Você não pode excluir a própria conta"
+                                        : isOnlyActiveAdmin
+                                        ? "Não é possível excluir o único administrador ativo"
+                                        : `Excluir usuário ${u.name}`
+                                    }
+                                    className="inline-flex items-center gap-1 rounded bg-rose-600/15 hover:bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:text-white border border-rose-500/30 transition disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-rose-600/15 disabled:hover:text-rose-300"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                    Excluir usuário
+                                  </button>
+                                );
+                              })()}
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -1597,6 +2120,21 @@ export function App() {
           </div>
         )}
 
+        {/* ABA MEU PERFIL */}
+        {activeTab === "profile" && (
+          <MyProfilePanel
+            currentUser={currentUser}
+            onUserUpdated={(updatedUser) => {
+              setCurrentUser((prev) => ({ ...(prev || updatedUser), ...updatedUser }));
+              if (currentUser.role === "ADMIN") {
+                setUsersList((prev) =>
+                  prev.map((u) => (u.id === updatedUser.id ? { ...u, ...updatedUser } : u))
+                );
+              }
+            }}
+          />
+        )}
+
         {/* ABA 5: VALIDAÇÃO DE PIN */}
         {activeTab === "pin" && (
           <div className="max-w-xl mx-auto space-y-6">
@@ -1668,8 +2206,8 @@ export function App() {
 
       {/* MODAL CRIAR USUÁRIO */}
       {isUserModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm overflow-y-auto">
+          <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
             <h3 className="text-lg font-bold text-white mb-4">Cadastrar Novo Usuário & Operador</h3>
             {userModalError && (
               <div className="mb-4 rounded-lg bg-rose-500/15 p-3 text-xs text-rose-300 border border-rose-500/30">
@@ -1724,8 +2262,10 @@ export function App() {
                         const vSec = sectors.find((s) => s.code === "VENDAS" || s.code === "PRE_VENDA");
                         if (vSec) setNewUserSectorId(vSec.id);
                       } else if (newRole === "DESIGNER") {
-                        const dSec = sectors.find((s) => s.code === "DESIGN");
+                        const dSec = sectors.find((s) => s.code === "DESIGN" || s.code === "DESIGNER");
                         if (dSec) setNewUserSectorId(dSec.id);
+                      } else if (newRole === "GESTOR") {
+                        setNewUserSectorIds(newUserSectorId ? [newUserSectorId] : []);
                       }
                     }}
                     className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
@@ -1750,21 +2290,75 @@ export function App() {
                 </div>
               </div>
 
-              <div>
-                <label className="text-xs text-slate-300 font-medium">Setor de Atuação</label>
-                <select
-                  value={newUserSectorId}
-                  onChange={(e) => setNewUserSectorId(e.target.value)}
-                  className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
-                >
-                  <option value="">Geral / Sem setor fixo</option>
-                  {sectors.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.sequenceOrder}. {s.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {newUserRole === "GESTOR" ? (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs text-slate-300 font-medium">
+                      Setores de Atuação do Gestor ({newUserSectorIds.length} selecionado{newUserSectorIds.length === 1 ? "" : "s"})
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setNewUserSectorIds(sectors.map((s) => s.id))}
+                        className="text-[11px] text-sky-400 hover:text-sky-300 font-medium"
+                      >
+                        Selecionar todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewUserSectorIds([])}
+                        className="text-[11px] text-slate-400 hover:text-slate-200"
+                      >
+                        Limpar (Geral)
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto rounded-lg bg-slate-950 border border-slate-700 p-2.5">
+                    {sectors.map((s) => {
+                      const checked = newUserSectorIds.includes(s.id);
+                      return (
+                        <label
+                          key={s.id}
+                          className={`flex items-center gap-2 rounded-md px-2 py-1.5 text-xs cursor-pointer border transition ${
+                            checked
+                              ? "bg-amber-500/15 border-amber-500/40 text-amber-200 font-medium"
+                              : "bg-slate-900/60 border-slate-800 text-slate-300 hover:border-slate-700"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSectorSelection(s.id, setNewUserSectorIds)}
+                            className="rounded border-slate-600 bg-slate-900 text-amber-500 focus:ring-amber-500"
+                          />
+                          <span className="truncate">
+                            {s.sequenceOrder}. {s.name}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Selecione um ou mais setores para restringir o acompanhamento do gestor. Deixe sem marcação para Gestor Geral (acesso a todos os setores).
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  <label className="text-xs text-slate-300 font-medium">Setor de Atuação</label>
+                  <select
+                    value={newUserSectorId}
+                    onChange={(e) => setNewUserSectorId(e.target.value)}
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                  >
+                    <option value="">Geral / Sem setor fixo</option>
+                    {sectors.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.sequenceOrder}. {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div className="mt-6 flex justify-end gap-3 pt-4 border-t border-slate-800">
                 <button
@@ -1877,8 +2471,8 @@ export function App() {
 
       {/* MODAL EDITAR USUÁRIO */}
       {editingUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm overflow-y-auto">
+          <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-bold text-white">Editar Colaborador</h3>
               <span className="text-xs font-mono text-slate-400">{editingUser.email}</span>
@@ -1905,7 +2499,13 @@ export function App() {
                   <label className="text-xs text-slate-300 font-medium">Perfil (Role)</label>
                   <select
                     value={editRole}
-                    onChange={(e) => setEditRole(e.target.value)}
+                    onChange={(e) => {
+                      const nextRole = e.target.value;
+                      setEditRole(nextRole);
+                      if (nextRole === "GESTOR" && editSectorIds.length === 0 && editingUser.role !== "GESTOR" && editSectorId) {
+                        setEditSectorIds([editSectorId]);
+                      }
+                    }}
                     className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
                   >
                     <option value="OPERADOR">OPERADOR</option>
@@ -1928,21 +2528,75 @@ export function App() {
                 </div>
               </div>
 
-              <div>
-                <label className="text-xs text-slate-300 font-medium">Setor de Atuação</label>
-                <select
-                  value={editSectorId}
-                  onChange={(e) => setEditSectorId(e.target.value)}
-                  className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
-                >
-                  <option value="">Geral / Sem setor fixo</option>
-                  {sectors.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.sequenceOrder}. {s.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {editRole === "GESTOR" ? (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs text-slate-300 font-medium">
+                      Setores de Atuação do Gestor ({editSectorIds.length} selecionado{editSectorIds.length === 1 ? "" : "s"})
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditSectorIds(sectors.map((s) => s.id))}
+                        className="text-[11px] text-sky-400 hover:text-sky-300 font-medium"
+                      >
+                        Selecionar todos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditSectorIds([])}
+                        className="text-[11px] text-slate-400 hover:text-slate-200"
+                      >
+                        Limpar (Geral)
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto rounded-lg bg-slate-950 border border-slate-700 p-2.5">
+                    {sectors.map((s) => {
+                      const checked = editSectorIds.includes(s.id);
+                      return (
+                        <label
+                          key={s.id}
+                          className={`flex items-center gap-2 rounded-md px-2 py-1.5 text-xs cursor-pointer border transition ${
+                            checked
+                              ? "bg-amber-500/15 border-amber-500/40 text-amber-200 font-medium"
+                              : "bg-slate-900/60 border-slate-800 text-slate-300 hover:border-slate-700"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSectorSelection(s.id, setEditSectorIds)}
+                            className="rounded border-slate-600 bg-slate-900 text-amber-500 focus:ring-amber-500"
+                          />
+                          <span className="truncate">
+                            {s.sequenceOrder}. {s.name}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Sem marcação = Gestor Geral com acesso preservado a todos os setores. Marque um ou mais setores para vincular este gestor apenas aos setores selecionados.
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  <label className="text-xs text-slate-300 font-medium">Setor de Atuação</label>
+                  <select
+                    value={editSectorId}
+                    onChange={(e) => setEditSectorId(e.target.value)}
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                  >
+                    <option value="">Geral / Sem setor fixo</option>
+                    {sectors.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.sequenceOrder}. {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div className="pt-2 border-t border-slate-800">
                 <p className="text-[11px] text-slate-400 mb-2 italic">
@@ -1992,8 +2646,78 @@ export function App() {
           </div>
         </div>
       )}
+
+      {/* MODAL CONFIRMAR EXCLUSÃO DE USUÁRIO */}
+      {deletingUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-rose-500/40 p-6 shadow-2xl">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-rose-500/15 text-rose-400 border border-rose-500/30 shrink-0">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-white">Excluir usuário</h3>
+                <p className="text-xs text-slate-400">Confirme a remoção definitiva de acesso desta conta</p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-950 border border-slate-800 p-4 space-y-1.5 text-xs mb-4">
+              <p className="text-slate-400">
+                Nome: <strong className="text-white text-sm">{deletingUser.name}</strong>
+              </p>
+              <p className="text-slate-400">
+                E-mail: <strong className="font-mono text-rose-300">{deletingUser.email}</strong>
+              </p>
+              <p className="text-slate-400">
+                Perfil: <strong className="text-slate-200">{deletingUser.role}</strong>
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 p-3 text-xs text-amber-200 leading-relaxed mb-4">
+              Ao confirmar, a conta será removida da lista de usuários e da seleção de responsáveis, todas as sessões ativas serão encerradas imediatamente e novos logins serão bloqueados. Pedidos, assinaturas e trilhas de auditoria já registrados serão preservados.
+            </div>
+
+            {deleteUserError && (
+              <div className="mb-4 rounded-lg bg-rose-500/15 p-3 text-xs text-rose-300 border border-rose-500/30">
+                {deleteUserError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-3 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={isDeletingUser}
+                onClick={() => {
+                  setDeletingUser(null);
+                  setDeleteUserError("");
+                }}
+                className="rounded-lg bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700 transition disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingUser}
+                onClick={handleConfirmDeleteUser}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 transition shadow-lg shadow-rose-600/30 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {isDeletingUser ? "Excluindo..." : "Confirmar exclusão"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Modal de Configuração do Servidor Central */}
       {renderServerModal()}
+      {/* Bloqueio Obrigatório de Atualização */}
+      {mandatoryUpdate && (
+        <MandatoryUpdateOverlay
+          updateInfo={mandatoryUpdate}
+          isAuthenticated={true}
+          onRecheck={verifyAppVersion}
+        />
+      )}
     </div>
   );
 }

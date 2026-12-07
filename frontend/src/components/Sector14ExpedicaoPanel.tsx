@@ -21,8 +21,10 @@ import {
   Eye,
 } from "lucide-react";
 import { api } from "../services/api.js";
+import { getSocket, joinSectorRoom } from "../services/socket.js";
 import { User, DeliveryManifest, PackageVolume } from "../types.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
+import { UserAvatar } from "./UserAvatar.js";
 
 interface Sector14ExpedicaoPanelProps {
   currentUser: User | null;
@@ -107,6 +109,40 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
 
   useEffect(() => {
     loadQueue();
+    joinSectorRoom("EXPEDICAO");
+    const socket = getSocket();
+
+    const handleRealtimeUpdate = () => {
+      loadQueue();
+    };
+    const handleReconnect = () => {
+      joinSectorRoom("EXPEDICAO");
+      loadQueue();
+    };
+
+    socket.on("connect", handleReconnect);
+    socket.on("batch_moved", handleRealtimeUpdate);
+    socket.on("quality_inspection_done", handleRealtimeUpdate);
+    socket.on("delivery_manifest_created", handleRealtimeUpdate);
+    socket.on("delivery_completed", handleRealtimeUpdate);
+    socket.on("batch_split", handleRealtimeUpdate);
+    socket.on("op_subdivided", handleRealtimeUpdate);
+    socket.on("op_batches_renumbered", handleRealtimeUpdate);
+    socket.on("batch_started", handleRealtimeUpdate);
+    socket.on("user_profile_updated", handleRealtimeUpdate);
+
+    return () => {
+      socket.off("connect", handleReconnect);
+      socket.off("batch_moved", handleRealtimeUpdate);
+      socket.off("quality_inspection_done", handleRealtimeUpdate);
+      socket.off("delivery_manifest_created", handleRealtimeUpdate);
+      socket.off("delivery_completed", handleRealtimeUpdate);
+      socket.off("batch_split", handleRealtimeUpdate);
+      socket.off("op_subdivided", handleRealtimeUpdate);
+      socket.off("op_batches_renumbered", handleRealtimeUpdate);
+      socket.off("batch_started", handleRealtimeUpdate);
+      socket.off("user_profile_updated", handleRealtimeUpdate);
+    };
   }, []);
 
   // Abrir modal de volumes
@@ -434,6 +470,18 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
                       <td className="py-3 px-4">
                         <div className="font-semibold text-white">{batch.batchNumber}</div>
                         <div className="text-xs font-mono text-slate-400">{batch.productionOrder?.opNumber}</div>
+                        {batch.assignedOperator && (
+                          <div className="mt-1 flex items-center gap-1.5">
+                            <UserAvatar
+                              name={batch.assignedOperator.name}
+                              avatarUrl={batch.assignedOperator.avatarUrl}
+                              size="xs"
+                            />
+                            <span className="text-[11px] font-semibold text-purple-300 truncate max-w-[140px]">
+                              {batch.assignedOperator.name}
+                            </span>
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4">
                         <div className="font-medium text-slate-200">{batch.productionOrder?.customer?.companyName || "Cliente"}</div>

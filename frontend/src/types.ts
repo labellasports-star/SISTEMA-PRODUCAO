@@ -1,5 +1,12 @@
 export type Role = "ADMIN" | "GESTOR" | "OPERADOR" | "VENDEDOR" | "DESIGNER";
 
+export interface UserSectorSummary {
+  id: string;
+  name: string;
+  code: string;
+  sequenceOrder: number;
+}
+
 export interface User {
   id: string;
   name: string;
@@ -8,15 +15,16 @@ export interface User {
   sectorId: string | null;
   sectorCode?: string | null;
   sectorName?: string | null;
-  sector?: {
-    id: string;
-    name: string;
-    code: string;
-    sequenceOrder: number;
-  };
+  sector?: UserSectorSummary;
+  sectors?: UserSectorSummary[];
+  sectorIds?: string[];
+  sectorCodes?: string[];
+  hasRestrictedSectors?: boolean;
   isActive: boolean;
   phone?: string | null;
   hasPin: boolean;
+  themePreference?: "DARK" | "LIGHT";
+  avatarUrl?: string | null;
   createdAt?: string;
 }
 

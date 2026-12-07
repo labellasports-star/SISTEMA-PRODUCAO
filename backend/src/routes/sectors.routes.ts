@@ -1,20 +1,32 @@
 import { Router, Response } from "express";
 import { prisma } from "../prisma.js";
 import { authenticateToken, AuthenticatedRequest } from "../middleware/auth.js";
+import { canUserAccessSector, isRestrictedGestor } from "../utils/sectorAccess.js";
 
 export const sectorsRouter = Router();
 
 sectorsRouter.use(authenticateToken);
 
-// GET /api/sectors - Lista todos os 14 setores com contadores operacionais
-sectorsRouter.get("/", async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
+// GET /api/sectors - Lista todos os 14 setores (ou apenas os setores vinculados para Gestor restrito)
+sectorsRouter.get("/", async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
+    const user = req.user!;
+    const restricted = isRestrictedGestor(user);
+
     const sectors = await prisma.sector.findMany({
+      where: restricted ? { id: { in: user.sectorIds || [] } } : undefined,
       orderBy: { sequenceOrder: "asc" },
       include: {
+        users: {
+          where: { isActive: true, deletedAt: null },
+          select: { id: true },
+        },
+        userSectors: {
+          where: { user: { isActive: true, deletedAt: null } },
+          select: { userId: true },
+        },
         _count: {
           select: {
-            users: { where: { isActive: true } },
             currentBatches: true,
           },
         },
@@ -34,6 +46,11 @@ sectorsRouter.get("/", async (_req: AuthenticatedRequest, res: Response): Promis
       const reworkCount = sectorBatches.find((b) => b.batchStatus === "REWORK")?._count.id || 0;
       const completedCount = sectorBatches.find((b) => b.batchStatus === "COMPLETED")?._count.id || 0;
 
+      const uniqueUserIds = new Set<string>([
+        ...s.users.map((u) => u.id),
+        ...s.userSectors.map((us) => us.userId),
+      ]);
+
       return {
         id: s.id,
         sequenceOrder: s.sequenceOrder,
@@ -43,7 +60,7 @@ sectorsRouter.get("/", async (_req: AuthenticatedRequest, res: Response): Promis
         allowsExternalDispatch: s.allowsExternalDispatch,
         allowsReworkOrigin: s.allowsReworkOrigin,
         isActive: s.isActive,
-        activeUsersCount: s._count.users,
+        activeUsersCount: uniqueUserIds.size,
         totalBatches: s._count.currentBatches,
         metrics: {
           waiting: waitingCount,
@@ -65,10 +82,33 @@ sectorsRouter.get("/", async (_req: AuthenticatedRequest, res: Response): Promis
 sectorsRouter.get("/:id/operators", async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
+    const user = req.user!;
+
+    if (isRestrictedGestor(user)) {
+      const targetSector = await prisma.sector.findUnique({
+        where: { id },
+        select: { id: true, code: true, name: true },
+      });
+      if (!targetSector) {
+        res.status(404).json({ error: "Setor não encontrado." });
+        return;
+      }
+      if (!canUserAccessSector(user, targetSector.code)) {
+        res.status(403).json({
+          error: `Acesso negado: Você não possui permissão para consultar operadores do setor '${targetSector.code}'.`,
+        });
+        return;
+      }
+    }
+
     const operators = await prisma.user.findMany({
       where: {
-        sectorId: id,
         isActive: true,
+        deletedAt: null,
+        OR: [
+          { sectorId: id },
+          { userSectors: { some: { sectorId: id } } },
+        ],
       },
       select: {
         id: true,

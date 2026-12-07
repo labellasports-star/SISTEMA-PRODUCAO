@@ -2,15 +2,21 @@ import { Router, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { authenticateToken, requireRole, AuthenticatedRequest } from "../middleware/auth.js";
+import { canUserAccessSector } from "../utils/sectorAccess.js";
 import { logAudit } from "../utils/audit.js";
+import { io } from "../server.js";
 
 export const designRouter = Router();
 
 designRouter.use(authenticateToken);
 
 // GET /api/design/queue - Fila de arte com prioridades e prazos
-designRouter.get("/queue", async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
+designRouter.get("/queue", async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
+    if (req.user!.role === "GESTOR" && !canUserAccessSector(req.user!, "DESIGN")) {
+      res.status(403).json({ error: "Acesso negado: Este gestor não possui vínculo com o setor de Design." });
+      return;
+    }
     const queue = await prisma.quotation.findMany({
       where: {
         status: {
@@ -19,9 +25,9 @@ designRouter.get("/queue", async (_req: AuthenticatedRequest, res: Response): Pr
       },
       include: {
         customer: true,
-        seller: { select: { id: true, name: true, phone: true } },
-        designer: { select: { id: true, name: true } },
-        items: true,
+        seller: { select: { id: true, name: true, phone: true, avatarUrl: true } },
+        designer: { select: { id: true, name: true, avatarUrl: true } },
+        items: { orderBy: { createdAt: "asc" } },
         designBrief: {
           include: {
             versions: {
@@ -49,6 +55,10 @@ designRouter.post(
   requireRole("DESIGNER", "ADMIN", "GESTOR"),
   async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
+      if (req.user!.role === "GESTOR" && !canUserAccessSector(req.user!, "DESIGN")) {
+        res.status(403).json({ error: "Acesso negado: Este gestor não possui vínculo com o setor de Design." });
+        return;
+      }
       const { quotationId } = req.params;
 
       const quotation: any = await prisma.quotation.findUnique({
@@ -95,6 +105,17 @@ designRouter.post(
         userAgent: req.headers["user-agent"],
       });
 
+      io.to("sector_DESIGN")
+        .to("sector_DESIGNER")
+        .to("sector_PRE_VENDA")
+        .to("sector_VENDAS")
+        .to("sector_ADMIN")
+        .to("sector_GESTAO")
+        .emit("quotation_status_changed", {
+          quotationId,
+          status: "DESENVOLVIMENTO_ARTE",
+        });
+
       res.json(updated);
     } catch (error) {
       console.error("Erro ao assumir arte:", error);
@@ -115,6 +136,10 @@ designRouter.post(
   requireRole("DESIGNER", "ADMIN", "GESTOR"),
   async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
+      if (req.user!.role === "GESTOR" && !canUserAccessSector(req.user!, "DESIGN")) {
+        res.status(403).json({ error: "Acesso negado: Este gestor não possui vínculo com o setor de Design." });
+        return;
+      }
       const { quotationId } = req.params;
       const parseResult = newVersionSchema.safeParse(req.body);
       if (!parseResult.success) {
@@ -163,7 +188,7 @@ designRouter.post(
           status: "SUBMITTED",
         },
         include: {
-          designer: { select: { id: true, name: true } },
+          designer: { select: { id: true, name: true, avatarUrl: true } },
         },
       });
 

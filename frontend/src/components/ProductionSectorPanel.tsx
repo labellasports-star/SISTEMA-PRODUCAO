@@ -22,9 +22,10 @@ import {
   Eye,
 } from "lucide-react";
 import { api } from "../services/api.js";
+import { getSocket, joinSectorRoom } from "../services/socket.js";
 import { User } from "../types.js";
-import { io } from "socket.io-client";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
+import { UserAvatar } from "./UserAvatar.js";
 
 interface ProductionSectorPanelProps {
   sectorCode: "PRE_DIAGRAMACAO" | "DIAGRAMACAO" | "IMPRESSAO" | "INFESTO" | "CALANDRA" | "SEPARACAO";
@@ -111,34 +112,42 @@ export function ProductionSectorPanel({
 
   useEffect(() => {
     loadQueue();
+    joinSectorRoom(sectorCode);
 
-    // Socket.io em tempo real com token de autenticação
-    const socket = io({
-      auth: { token: localStorage.getItem("pcp_auth_token") },
-    });
-
-    socket.on("connect", () => {
-      socket.emit("join_sector", sectorCode);
-    });
-
-    socket.on("batch_moved", () => {
+    const socket = getSocket();
+    const handleRealtimeUpdate = () => {
       loadQueue();
-    });
-
-    socket.on("batch_started", () => {
+    };
+    const handleReconnect = () => {
+      joinSectorRoom(sectorCode);
       loadQueue();
-    });
+    };
 
-    socket.on("batch_returned", () => {
-      loadQueue();
-    });
-
-    socket.on("batch_split", () => {
-      loadQueue();
-    });
+    socket.on("connect", handleReconnect);
+    socket.on("batch_moved", handleRealtimeUpdate);
+    socket.on("batch_started", handleRealtimeUpdate);
+    socket.on("batch_returned", handleRealtimeUpdate);
+    socket.on("batch_split", handleRealtimeUpdate);
+    socket.on("batch_created", handleRealtimeUpdate);
+    socket.on("batch_dispatched", handleRealtimeUpdate);
+    socket.on("new_op_received", handleRealtimeUpdate);
+    socket.on("op_subdivided", handleRealtimeUpdate);
+    socket.on("op_batches_renumbered", handleRealtimeUpdate);
+    socket.on("user_profile_updated", handleRealtimeUpdate);
 
     return () => {
-      socket.disconnect();
+      // Remove apenas os listeners deste painel, preservando a conexão Socket.IO compartilhada
+      socket.off("connect", handleReconnect);
+      socket.off("batch_moved", handleRealtimeUpdate);
+      socket.off("batch_started", handleRealtimeUpdate);
+      socket.off("batch_returned", handleRealtimeUpdate);
+      socket.off("batch_split", handleRealtimeUpdate);
+      socket.off("batch_created", handleRealtimeUpdate);
+      socket.off("batch_dispatched", handleRealtimeUpdate);
+      socket.off("new_op_received", handleRealtimeUpdate);
+      socket.off("op_subdivided", handleRealtimeUpdate);
+      socket.off("op_batches_renumbered", handleRealtimeUpdate);
+      socket.off("user_profile_updated", handleRealtimeUpdate);
     };
   }, [sectorCode]);
 
@@ -551,10 +560,24 @@ export function ProductionSectorPanel({
                       <strong className="text-slate-400">Item:</strong> {op?.title || op?.productType}
                     </p>
                     {batch.assignedOperator && (
-                      <p className="text-sky-300 flex items-center gap-1">
-                        <UserIcon className="h-3.5 w-3.5" />
-                        <span>Operador: {batch.assignedOperator.name}</span>
-                      </p>
+                      <div
+                        data-testid={`batch-owner-${batch.id}`}
+                        className="mt-2 flex items-center gap-2 rounded-lg bg-sky-500/10 border border-sky-500/20 px-2.5 py-1.5"
+                      >
+                        <UserAvatar
+                          name={batch.assignedOperator.name}
+                          avatarUrl={batch.assignedOperator.avatarUrl}
+                          size="sm"
+                        />
+                        <div className="min-w-0 leading-tight">
+                          <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                            Responsável atual
+                          </span>
+                          <span className="block text-xs font-bold text-sky-300 truncate">
+                            {batch.assignedOperator.name}
+                          </span>
+                        </div>
+                      </div>
                     )}
                   </div>
 
@@ -600,6 +623,21 @@ export function ProductionSectorPanel({
                       Anexar Encaixe
                     </button>
                   )}
+
+                  {batch.batchStatus === "IN_PROGRESS" &&
+                    batch.assignedOperator?.id &&
+                    batch.assignedOperator.id !== currentUser.id && (
+                      <button
+                        type="button"
+                        data-testid={`btn-takeover-${batch.id}`}
+                        onClick={() => handleStartBatch(batch.id)}
+                        className="flex items-center justify-center gap-1.5 rounded-xl bg-amber-600/20 hover:bg-amber-600 text-amber-300 hover:text-white py-2 px-3 text-xs font-bold border border-amber-500/30 transition"
+                        title="Assumir responsabilidade pela execução deste lote"
+                      >
+                        <UserIcon className="h-3.5 w-3.5" />
+                        Assumir
+                      </button>
+                    )}
 
                   {batch.batchStatus === "IN_PROGRESS" && (
                     <button
@@ -1059,8 +1097,22 @@ export function ProductionSectorPanel({
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2 text-slate-300">
-                        <p><strong>Operador:</strong> {mov.operator?.name || "Sistema"}</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-300 items-center">
+                        <div className="flex items-center gap-2">
+                          <UserAvatar
+                            name={mov.operator?.name || "Sistema"}
+                            avatarUrl={mov.operator?.avatarUrl}
+                            size="xs"
+                          />
+                          <span>
+                            <strong>Autor:</strong> {mov.operator?.name || "Sistema"}
+                            {mov.operator?.deletedAt && (
+                              <span className="ml-1.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 border border-slate-700">
+                                Conta excluída
+                              </span>
+                            )}
+                          </span>
+                        </div>
                         <p><strong>Tipo:</strong> {mov.movementType}</p>
                       </div>
 

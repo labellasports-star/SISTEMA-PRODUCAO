@@ -21,9 +21,10 @@ import {
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { api } from "../services/api.js";
+import { getSocket, joinSectorRoom } from "../services/socket.js";
 import { User, SewingPartner, DispatchManifest } from "../types.js";
-import { io } from "socket.io-client";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
+import { UserAvatar } from "./UserAvatar.js";
 
 interface Sector11DispatchPanelProps {
   currentUser: User;
@@ -109,16 +110,38 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
     defaultDate.setHours(17, 0, 0, 0);
     setExpectedReturnDate(defaultDate.toISOString().slice(0, 16));
 
-    const socket = io({
-      auth: { token: localStorage.getItem("token") },
-    });
+    joinSectorRoom("DESPACHE_OFICINA");
+    const socket = getSocket();
 
-    socket.on("batch_dispatched", () => loadData());
-    socket.on("batch_moved", () => loadData());
-    socket.on("batch_returned", () => loadData());
+    const handleRealtimeUpdate = () => {
+      loadData();
+    };
+    const handleReconnect = () => {
+      joinSectorRoom("DESPACHE_OFICINA");
+      loadData();
+    };
+
+    socket.on("connect", handleReconnect);
+    socket.on("batch_dispatched", handleRealtimeUpdate);
+    socket.on("batch_moved", handleRealtimeUpdate);
+    socket.on("batch_returned", handleRealtimeUpdate);
+    socket.on("batch_started", handleRealtimeUpdate);
+    socket.on("batch_split", handleRealtimeUpdate);
+    socket.on("op_subdivided", handleRealtimeUpdate);
+    socket.on("op_batches_renumbered", handleRealtimeUpdate);
+    socket.on("user_profile_updated", handleRealtimeUpdate);
 
     return () => {
-      socket.disconnect();
+      // Remove apenas os listeners deste painel, preservando a conexão Socket.IO compartilhada
+      socket.off("connect", handleReconnect);
+      socket.off("batch_dispatched", handleRealtimeUpdate);
+      socket.off("batch_moved", handleRealtimeUpdate);
+      socket.off("batch_returned", handleRealtimeUpdate);
+      socket.off("batch_started", handleRealtimeUpdate);
+      socket.off("batch_split", handleRealtimeUpdate);
+      socket.off("op_subdivided", handleRealtimeUpdate);
+      socket.off("op_batches_renumbered", handleRealtimeUpdate);
+      socket.off("user_profile_updated", handleRealtimeUpdate);
     };
   }, []);
 
@@ -413,6 +436,24 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
                   Cliente: <span className="text-slate-300">{batch.productionOrder?.customer?.companyName || "N/D"}</span>
                 </p>
 
+                {batch.assignedOperator && (
+                  <div className="mt-2.5 flex items-center gap-2 rounded-lg bg-amber-500/10 border border-amber-500/20 px-2.5 py-1.5">
+                    <UserAvatar
+                      name={batch.assignedOperator.name}
+                      avatarUrl={batch.assignedOperator.avatarUrl}
+                      size="sm"
+                    />
+                    <div className="min-w-0 leading-tight">
+                      <span className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                        Responsável atual
+                      </span>
+                      <span className="block text-xs font-bold text-amber-300 truncate">
+                        {batch.assignedOperator.name}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 <div className="mt-4 p-3 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center justify-between text-sm">
                   <span className="text-slate-400 font-medium">Quantidade:</span>
                   <span className="font-bold text-amber-400">{batch.quantity} peças</span>
@@ -430,6 +471,19 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
                     Iniciar Preparação
                   </button>
                 )}
+
+                {batch.batchStatus === "IN_PROGRESS" &&
+                  batch.assignedOperator?.id &&
+                  batch.assignedOperator.id !== currentUser.id && (
+                    <button
+                      onClick={() => handleStartBatch(batch.id)}
+                      disabled={submitting}
+                      className="w-full py-2 bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 border border-sky-500/30"
+                    >
+                      <UserIcon className="w-3.5 h-3.5" />
+                      Assumir Preparação
+                    </button>
+                  )}
 
                 <button
                   onClick={() => handleOpenDispatchModal(batch)}

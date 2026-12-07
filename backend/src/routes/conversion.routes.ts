@@ -2,8 +2,11 @@ import { Router, Response } from "express";
 import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { authenticateToken, requireRole, AuthenticatedRequest } from "../middleware/auth.js";
+import { canUserAccessAnySector, isRestrictedGestor } from "../utils/sectorAccess.js";
 import { generateDigitalSignature } from "../utils/security.js";
 import { logAudit } from "../utils/audit.js";
+import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
+import { buildProductsSummaryFromItems } from "./quotations.routes.js";
 import { io } from "../server.js";
 
 export const conversionRouter = Router();
@@ -64,9 +67,9 @@ conversionRouter.post(
         where: { id },
         include: {
           customer: true,
-          items: true,
+          items: { orderBy: { createdAt: "asc" } },
           designBrief: {
-            include: { versions: { orderBy: { versionNumber: "desc" }, take: 1 } },
+            include: { versions: { orderBy: { versionNumber: "desc" } } },
           },
           productionOrder: true,
         },
@@ -77,10 +80,16 @@ conversionRouter.post(
         return;
       }
 
-      // Validação de isolamento horizontal: apenas o vendedor responsável ou gestão/admin podem converter
+      // Validação de isolamento horizontal: apenas o vendedor responsável ou gestão autorizada/admin podem converter
       if (req.user!.role === "VENDEDOR" && quotation.sellerId !== req.user!.id) {
         res.status(403).json({
           error: "Acesso negado: Você não é o vendedor responsável por esta ficha.",
+        });
+        return;
+      }
+      if (req.user!.role === "GESTOR" && isRestrictedGestor(req.user) && !canUserAccessAnySector(req.user, ["PRE_VENDA", "VENDAS"])) {
+        res.status(403).json({
+          error: "Acesso negado: Este gestor não possui vínculo com os setores de Pré-Venda ou Vendas para converter pedidos em OP.",
         });
         return;
       }
@@ -111,8 +120,13 @@ conversionRouter.post(
         }
       }
 
-      const latestArtwork = quotation.designBrief?.versions[0];
-      const approvedArtworkUrl = latestArtwork?.vectorUrl || latestArtwork?.previewUrl || "";
+      const allVersions = quotation.designBrief?.versions || [];
+      const approvedVersion = allVersions.find((v: any) => v.status === "APPROVED") || allVersions[0];
+      const approvedArtworkUrl = approvedVersion?.previewUrl || approvedVersion?.vectorUrl || "";
+      const resolvedProductType =
+        (quotation.productsSummary && String(quotation.productsSummary).trim()) ||
+        buildProductsSummaryFromItems(quotation.items || []) ||
+        "Uniformes Personalizados";
 
       // Obter os setores 03 (Vendas) e 04 (SAC Interno)
       const vendasSector = await prisma.sector.findUnique({ where: { code: "VENDAS" } });
@@ -150,7 +164,7 @@ conversionRouter.post(
             customerId: quotation.customerId,
             quotationId: quotation.id,
             title: `${quotation.teamName} - ${quotation.totalQuantity} pcs`,
-            productType: quotation.productsSummary || "Uniformes Personalizados",
+            productType: resolvedProductType,
             totalQuantityOrdered: quotation.totalQuantity,
             totalQuantityDone: 0,
             priority: "NORMAL",
@@ -242,6 +256,18 @@ conversionRouter.post(
         batchNumber: result.batch.batchNumber,
         teamName: quotation.teamName,
         totalQuantity: quotation.totalQuantity,
+      });
+
+      emitOpTrackingUpdate(io, {
+        opId: result.op.id,
+        opNumber: result.op.opNumber,
+        batchId: result.batch.id,
+        batchNumber: result.batch.batchNumber,
+        eventType: "OP_CREATED",
+        fromSectorCode: "VENDAS",
+        toSectorCode: "SAC_INTERNO",
+        batchStatus: "WAITING",
+        opStatus: result.op.status,
       });
 
       res.status(201).json({

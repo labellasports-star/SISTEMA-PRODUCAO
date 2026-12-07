@@ -1,9 +1,19 @@
 import { Router, Response } from "express";
+import crypto from "crypto";
 import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { authenticateToken, AuthenticatedRequest } from "../middleware/auth.js";
 import { verifyPin, generateDigitalSignature } from "../utils/security.js";
+import { canUserAccessSector } from "../utils/sectorAccess.js";
 import { logAudit } from "../utils/audit.js";
+import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
+import {
+  emitOpBatchRenumberingRealtime,
+  getNextBatchCreatedAt,
+  renumberOpBatchesInTx,
+  runWithSqliteRetry,
+  withOpBatchLock,
+} from "../utils/batchNumbering.js";
 import { io } from "../server.js";
 import { getSectorSequenceIndex } from "./production.routes.js";
 
@@ -11,12 +21,19 @@ export const qualityRouter = Router();
 
 qualityRouter.use(authenticateToken);
 
+class QualityHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 // Helper para verificar se usuário tem acesso operacional ao módulo de Qualidade
 function hasQualityAccess(user: AuthenticatedRequest["user"]): boolean {
   if (!user) return false;
-  if (user.role === "ADMIN" || user.role === "GESTOR") return true;
-  if (user.role === "OPERADOR" && user.sectorCode === "QUALIDADE") return true;
-  return false;
+  if (user.role !== "ADMIN" && user.role !== "GESTOR" && user.role !== "OPERADOR") return false;
+  return canUserAccessSector(user, "QUALIDADE");
 }
 
 // -----------------------------------------------------------------------------
@@ -58,6 +75,11 @@ qualityRouter.post("/quality/defect-types", async (req: AuthenticatedRequest, re
     if (user.role !== "ADMIN" && user.role !== "GESTOR") {
       return res.status(403).json({
         error: "Acesso negado: Apenas administradores e gestores podem cadastrar novos tipos de defeito.",
+      });
+    }
+    if (!canUserAccessSector(user, "QUALIDADE")) {
+      return res.status(403).json({
+        error: "Acesso negado: Este gestor não possui vínculo com o setor de Qualidade para cadastrar tipos de defeito.",
       });
     }
 
@@ -106,6 +128,11 @@ qualityRouter.patch("/quality/defect-types/:id/toggle", async (req: Authenticate
     if (user.role !== "ADMIN" && user.role !== "GESTOR") {
       return res.status(403).json({
         error: "Acesso negado: Apenas administradores e gestores podem alterar status de tipos de defeito.",
+      });
+    }
+    if (!canUserAccessSector(user, "QUALIDADE")) {
+      return res.status(403).json({
+        error: "Acesso negado: Este gestor não possui vínculo com o setor de Qualidade para alterar tipos de defeito.",
       });
     }
 
@@ -194,67 +221,17 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
       defects = [],
     } = parseResult.data;
 
-    // 2. Buscar lote
-    const batch = await prisma.opBatch.findUnique({
+    // 2. Localizar o productionOrderId para serialização por OP antes das validações transacionais
+    const batchLookup = await prisma.opBatch.findUnique({
       where: { id: batchId },
-      include: {
-        currentSector: true,
-        productionOrder: {
-          include: { batches: true },
-        },
-      },
+      select: { id: true, productionOrderId: true },
     });
 
-    if (!batch) {
+    if (!batchLookup) {
       return res.status(404).json({ error: "Lote não encontrado." });
     }
 
-    // Verificar se o lote está no setor de Qualidade (Seq 13 ou code QUALIDADE)
-    const isQualidadeSector = batch.currentSector.code === "QUALIDADE" || batch.currentSector.sequenceOrder === 13;
-    if (!isQualidadeSector) {
-      return res.status(400).json({
-        error: `Inspeção bloqueada: O lote ${batch.batchNumber} está no setor '${batch.currentSector.name}' e não em Qualidade Pós-Costura.`,
-      });
-    }
-
-    // 3. Prevenção de duplicidade de inspeção
-    const existingInspection = await prisma.qualityInspection.findFirst({
-      where: { opBatchId: batch.id },
-    });
-    if (existingInspection) {
-      return res.status(409).json({
-        error: "Inspeção bloqueada: Este lote já foi inspecionado pela Qualidade.",
-      });
-    }
-
-    // 4. Regras de coerência matemática e de negócio
-    if (totalApproved + totalDefective !== batch.quantity) {
-      return res.status(400).json({
-        error: `Incoerência de quantidades: A soma de aprovadas (${totalApproved}) e com defeito (${totalDefective}) deve ser exatamente igual ao total do lote (${batch.quantity}).`,
-      });
-    }
-
-    if (result === "APPROVED_TOTAL") {
-      if (totalDefective > 0 || totalApproved !== batch.quantity) {
-        return res.status(400).json({
-          error: "Para aprovação total (APPROVED_TOTAL), a quantidade com defeito deve ser 0 e as aprovadas devem ser 100% do lote.",
-        });
-      }
-    } else if (result === "REJECTED_TOTAL") {
-      if (totalApproved > 0 || totalDefective !== batch.quantity) {
-        return res.status(400).json({
-          error: "Para rejeição total (REJECTED_TOTAL), a quantidade aprovada deve ser 0 e as com defeito devem ser 100% do lote.",
-        });
-      }
-    } else if (result === "APPROVED_PARTIAL") {
-      if (totalApproved <= 0 || totalDefective <= 0) {
-        return res.status(400).json({
-          error: "Para aprovação parcial (APPROVED_PARTIAL), é obrigatório haver ao menos uma peça aprovada e ao menos uma com defeito.",
-        });
-      }
-    }
-
-    // Validação de defeitos informados
+    // 3. Validações estáticas de entrada (defeitos, motivo e setor de retrabalho)
     if (totalDefective > 0) {
       if (!defects || defects.length === 0) {
         return res.status(400).json({
@@ -270,8 +247,6 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
       }
     }
 
-    // Validação do setor de retrabalho se houver peças com defeito
-    let reworkSector: any = null;
     const targetReworkCode = reworkTargetSectorCode || "COSTURA";
     if (result !== "APPROVED_TOTAL") {
       if (!reworkReason || reworkReason.trim().length === 0) {
@@ -279,31 +254,9 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
           error: "É obrigatório fornecer a justificativa do retrabalho para lotes reprovados ou parcialmente aprovados.",
         });
       }
-
-      const currentIdx = getSectorSequenceIndex(batch.currentSector.code);
-      const targetIdx = getSectorSequenceIndex(targetReworkCode);
-
-      if (currentIdx === -1 || targetIdx === -1 || targetIdx >= currentIdx) {
-        return res.status(400).json({
-          error: `Setor de retrabalho inválido: '${targetReworkCode}' deve preceder o setor de Qualidade.`,
-        });
-      }
-
-      reworkSector = await prisma.sector.findFirst({
-        where: {
-          OR: [
-            { code: targetReworkCode },
-            { sequenceOrder: targetIdx + 1 },
-          ],
-        },
-      });
-
-      if (!reworkSector) {
-        return res.status(404).json({ error: `Setor de retrabalho '${targetReworkCode}' não encontrado.` });
-      }
     }
 
-    // 5. Validar PIN do operador
+    // 4. Validar PIN do operador antes de adquirir o lock da OP
     const dbUser = await prisma.user.findUnique({ where: { id: user.id } });
     if (!dbUser || !dbUser.signaturePinHash) {
       return res.status(403).json({ error: "Inspetor não possui PIN de assinatura digital cadastrado." });
@@ -314,48 +267,145 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
       return res.status(403).json({ error: "PIN de assinatura incorreto. Inspeção negada." });
     }
 
-    // 6. Detectar romaneio e oficina de origem da costura
-    const lastManifest = await prisma.dispatchManifest.findFirst({
-      where: { opBatchId: batch.id },
-      orderBy: { createdAt: "desc" },
-    });
-
-    const dispatchManifestId = lastManifest ? lastManifest.id : null;
-    const sewingPartnerId = lastManifest ? lastManifest.sewingPartnerId : null;
-
-    // Buscar setor de Expedição (Setor 14)
-    const expedicaoSector = await prisma.sector.findFirst({
-      where: {
-        OR: [
-          { code: "EXPEDICAO" },
-          { sequenceOrder: 14 },
-        ],
-      },
-    });
-
-    if (!expedicaoSector && (result === "APPROVED_TOTAL" || result === "APPROVED_PARTIAL")) {
-      return res.status(500).json({ error: "Setor de destino 'EXPEDICAO' não encontrado no sistema." });
-    }
-
     const nowIso = new Date().toISOString();
 
-    // 7. Execução transacional atômica
-    const transactionResult = await prisma.$transaction(async (tx) => {
-      // Cria a inspeção
-      const inspection = await tx.qualityInspection.create({
-        data: {
-          opBatchId: batch.id,
-          dispatchManifestId,
-          sewingPartnerId,
-          inspectorId: user.id,
-          inspectedAt: new Date(),
-          result,
-          totalInspected: batch.quantity,
-          totalApproved,
-          totalDefective,
-          notes: notes || null,
-        },
-      });
+    // 5. Execução transacional atômica e serializada por OP:
+    // relê e valida o estado atual e a quantidade do lote DENTRO da transação
+    // para impedir duplicação de peças, inspeções ou sublotes em aprovações simultâneas.
+    const transactionResult = await withOpBatchLock(batchLookup.productionOrderId, () =>
+      runWithSqliteRetry(() =>
+        prisma.$transaction(async (tx) => {
+          const batch = await tx.opBatch.findUnique({
+            where: { id: batchId },
+            include: {
+              currentSector: true,
+              productionOrder: {
+                include: { batches: true },
+              },
+            },
+          });
+
+          if (!batch) {
+            throw new QualityHttpError(404, "Lote não encontrado.");
+          }
+
+          // Revalidar setor atual dentro da transação
+          const isQualidadeSector =
+            batch.currentSector.code === "QUALIDADE" || batch.currentSector.sequenceOrder === 13;
+          if (!isQualidadeSector) {
+            throw new QualityHttpError(
+              400,
+              `Inspeção bloqueada: O lote ${batch.batchNumber} está no setor '${batch.currentSector.name}' e não em Qualidade Pós-Costura.`
+            );
+          }
+
+          // Prevenção estrita de duplicidade de inspeção dentro da transação
+          const existingInspection = await tx.qualityInspection.findFirst({
+            where: { opBatchId: batch.id },
+          });
+          if (existingInspection) {
+            throw new QualityHttpError(
+              409,
+              "Inspeção bloqueada: Este lote já foi inspecionado pela Qualidade."
+            );
+          }
+
+          // Revalidar coerência matemática contra a quantidade atual relida na transação
+          if (totalApproved + totalDefective !== batch.quantity) {
+            throw new QualityHttpError(
+              400,
+              `Incoerência de quantidades: A soma de aprovadas (${totalApproved}) e com defeito (${totalDefective}) deve ser exatamente igual ao total do lote (${batch.quantity}).`
+            );
+          }
+
+          if (result === "APPROVED_TOTAL") {
+            if (totalDefective > 0 || totalApproved !== batch.quantity) {
+              throw new QualityHttpError(
+                400,
+                "Para aprovação total (APPROVED_TOTAL), a quantidade com defeito deve ser 0 e as aprovadas devem ser 100% do lote."
+              );
+            }
+          } else if (result === "REJECTED_TOTAL") {
+            if (totalApproved > 0 || totalDefective !== batch.quantity) {
+              throw new QualityHttpError(
+                400,
+                "Para rejeição total (REJECTED_TOTAL), a quantidade aprovada deve ser 0 e as com defeito devem ser 100% do lote."
+              );
+            }
+          } else if (result === "APPROVED_PARTIAL") {
+            if (totalApproved <= 0 || totalDefective <= 0) {
+              throw new QualityHttpError(
+                400,
+                "Para aprovação parcial (APPROVED_PARTIAL), é obrigatório haver ao menos uma peça aprovada e ao menos uma com defeito."
+              );
+            }
+          }
+
+          // Resolver setor de retrabalho dentro da transação
+          let reworkSector: any = null;
+          if (result !== "APPROVED_TOTAL") {
+            const currentIdx = getSectorSequenceIndex(batch.currentSector.code);
+            const targetIdx = getSectorSequenceIndex(targetReworkCode);
+
+            if (currentIdx === -1 || targetIdx === -1 || targetIdx >= currentIdx) {
+              throw new QualityHttpError(
+                400,
+                `Setor de retrabalho inválido: '${targetReworkCode}' deve preceder o setor de Qualidade.`
+              );
+            }
+
+            reworkSector = await tx.sector.findFirst({
+              where: {
+                OR: [{ code: targetReworkCode }, { sequenceOrder: targetIdx + 1 }],
+              },
+            });
+
+            if (!reworkSector) {
+              throw new QualityHttpError(
+                404,
+                `Setor de retrabalho '${targetReworkCode}' não encontrado.`
+              );
+            }
+          }
+
+          // Buscar setor de Expedição (Setor 14) dentro da transação
+          const expedicaoSector = await tx.sector.findFirst({
+            where: {
+              OR: [{ code: "EXPEDICAO" }, { sequenceOrder: 14 }],
+            },
+          });
+
+          if (!expedicaoSector && (result === "APPROVED_TOTAL" || result === "APPROVED_PARTIAL")) {
+            throw new QualityHttpError(
+              500,
+              "Setor de destino 'EXPEDICAO' não encontrado no sistema."
+            );
+          }
+
+          // Detectar romaneio e oficina de origem da costura dentro da transação
+          const lastManifest = await tx.dispatchManifest.findFirst({
+            where: { opBatchId: batch.id },
+            orderBy: { createdAt: "desc" },
+          });
+
+          const dispatchManifestId = lastManifest ? lastManifest.id : null;
+          const sewingPartnerId = lastManifest ? lastManifest.sewingPartnerId : null;
+
+          // Cria a inspeção
+          const inspection = await tx.qualityInspection.create({
+            data: {
+              opBatchId: batch.id,
+              dispatchManifestId,
+              sewingPartnerId,
+              inspectorId: user.id,
+              inspectedAt: new Date(),
+              result,
+              totalInspected: batch.quantity,
+              totalApproved,
+              totalDefective,
+              notes: notes || null,
+            },
+          });
 
       // Cria os itens de defeito
       if (defects.length > 0) {
@@ -512,15 +562,17 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
           include: { currentSector: true, productionOrder: true },
         });
 
-        // Defeituosas: cria novo sublote para retrabalho
-        const allBatches = batch.productionOrder.batches;
-        const nextNum = allBatches.length + 1;
-        const newBatchNumber = `${batch.productionOrder.opNumber}-L${String(nextNum).padStart(2, "0")}`;
+        // Defeituosas: cria novo sublote para retrabalho e renumera todos os lotes da OP em posição/total
+        const existingOpBatches = await tx.opBatch.findMany({
+          where: { productionOrderId: batch.productionOrderId },
+          select: { id: true, createdAt: true },
+        });
 
-        newReworkBatch = await tx.opBatch.create({
+        const createdReworkBatch = await tx.opBatch.create({
           data: {
-            batchNumber: newBatchNumber,
+            batchNumber: `__pending__${crypto.randomUUID()}`,
             productionOrderId: batch.productionOrderId,
+            parentBatchId: batch.id,
             quantity: totalDefective,
             currentSectorId: reworkSector.id,
             batchStatus: "WAITING",
@@ -528,9 +580,21 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
             reworkOriginSectorId: batch.currentSectorId,
             reworkReason,
             reworkNotes: notes || null,
+            createdAt: getNextBatchCreatedAt(existingOpBatches),
           },
-          include: { currentSector: true, productionOrder: true },
         });
+
+        const renumberedBatches = await renumberOpBatchesInTx(tx, batch.productionOrderId);
+        updatedMainBatch =
+          (await tx.opBatch.findUnique({
+            where: { id: batch.id },
+            include: { currentSector: true, productionOrder: true },
+          })) || updatedMainBatch;
+        newReworkBatch =
+          (await tx.opBatch.findUnique({
+            where: { id: createdReworkBatch.id },
+            include: { currentSector: true, productionOrder: true },
+          })) || renumberedBatches.find((b) => b.id === createdReworkBatch.id);
 
         const sigDefective = generateDigitalSignature({
           batchId: newReworkBatch.id,
@@ -554,16 +618,36 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
             notes: `Sublote gerado por fracionamento de qualidade para retrabalho em ${targetReworkCode}. Motivo: ${reworkReason}`,
           },
         });
+
+        return {
+          batch,
+          reworkSector,
+          expedicaoSector,
+          inspection,
+          forwardMovement,
+          reworkMovement,
+          updatedMainBatch,
+          newReworkBatch,
+          allOpBatches: renumberedBatches,
+        };
       }
 
       return {
+        batch,
+        reworkSector,
+        expedicaoSector,
         inspection,
         forwardMovement,
         reworkMovement,
         updatedMainBatch,
         newReworkBatch,
+        allOpBatches: null as any,
       };
-    });
+        })
+      )
+    );
+
+    const { batch, reworkSector, expedicaoSector } = transactionResult;
 
     // 8. Auditoria imutável
     await logAudit({
@@ -592,22 +676,43 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
 
     emitter.emit("quality_inspection_done", {
       inspectionId: transactionResult.inspection.id,
-      batchNumber: batch.batchNumber,
+      opId: batch.productionOrderId,
+      batchId: batch.id,
       result,
-      totalApproved,
-      totalDefective,
-      updatedBatch: transactionResult.updatedMainBatch,
-      newReworkBatch: transactionResult.newReworkBatch,
     });
 
     emitter.emit("batch_moved", {
       opId: batch.productionOrderId,
       batchId: batch.id,
-      batchNumber: batch.batchNumber,
+      batchNumber: transactionResult.updatedMainBatch?.batchNumber || batch.batchNumber,
       fromSectorCode: "QUALIDADE",
       toSectorCode: result === "REJECTED_TOTAL" ? (reworkSector?.code || "COSTURA") : "EXPEDICAO",
       operatorName: user.name,
     });
+
+    if (transactionResult.allOpBatches) {
+      emitOpBatchRenumberingRealtime(io, {
+        opId: batch.productionOrderId,
+        opNumber: batch.productionOrder.opNumber,
+        batches: transactionResult.allOpBatches,
+        eventType: "QUALITY_INSPECTION",
+        originalBatch: transactionResult.updatedMainBatch,
+        newBatch: transactionResult.newReworkBatch,
+      });
+    } else {
+      emitOpTrackingUpdate(io, {
+        opId: batch.productionOrderId,
+        batchId: batch.id,
+        batchNumber: transactionResult.updatedMainBatch?.batchNumber || batch.batchNumber,
+        eventType: "QUALITY_INSPECTION",
+        fromSectorCode: "QUALIDADE",
+        toSectorCode: result === "REJECTED_TOTAL" ? (reworkSector?.code || "COSTURA") : "EXPEDICAO",
+        batchStatus: transactionResult.updatedMainBatch?.batchStatus || "WAITING",
+        isUnderRework: result === "REJECTED_TOTAL" || result === "APPROVED_PARTIAL",
+        operatorId: user.id,
+        operatorName: user.name,
+      });
+    }
 
     return res.status(201).json({
       message: `Inspeção concluída com sucesso: ${result}.`,
@@ -616,6 +721,9 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
       newReworkBatch: transactionResult.newReworkBatch,
     });
   } catch (err: any) {
+    if (err instanceof QualityHttpError) {
+      return res.status(err.status).json({ error: err.message });
+    }
     console.error("Erro ao registrar inspeção de qualidade:", err);
     return res.status(500).json({ error: "Erro interno ao processar inspeção de qualidade." });
   }

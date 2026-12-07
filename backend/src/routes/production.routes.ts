@@ -3,7 +3,14 @@ import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { authenticateToken, AuthenticatedRequest } from "../middleware/auth.js";
 import { verifyPin, generateDigitalSignature, assertAndVerifyUserPin } from "../utils/security.js";
+import { canUserAccessSector } from "../utils/sectorAccess.js";
 import { logAudit } from "../utils/audit.js";
+import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
+import {
+  applyCanonicalBatchNumberingInMemory,
+  getCanonicalDisplayForBatch,
+  resolveOpBatchByIdentifier,
+} from "../utils/batchNumbering.js";
 import { io } from "../server.js";
 
 export const productionRouter = Router();
@@ -109,10 +116,10 @@ productionRouter.get("/queue/:sectorCode", async (req: AuthenticatedRequest, res
     const { sectorCode } = req.params;
     const user = req.user!;
 
-    // RBAC: Operadores só podem consultar a fila do seu próprio setor
-    if (user.role === "OPERADOR" && user.sectorCode !== sectorCode) {
+    // RBAC: Operadores e Gestores com setores vinculados só podem consultar filas de seus setores autorizados
+    if (!canUserAccessSector(user, sectorCode)) {
       return res.status(403).json({
-        error: `Acesso negado: Operadores do setor '${user.sectorCode}' não possuem permissão para visualizar a fila de '${sectorCode}'.`,
+        error: `Acesso negado: Você não possui permissão para visualizar a fila do setor '${sectorCode}'.`,
       });
     }
 
@@ -144,14 +151,14 @@ productionRouter.get("/queue/:sectorCode", async (req: AuthenticatedRequest, res
           },
         },
         currentSector: true,
-        assignedOperator: { select: { id: true, name: true, email: true, role: true } },
+        assignedOperator: { select: { id: true, name: true, email: true, role: true, avatarUrl: true } },
         movements: {
           orderBy: { createdAt: "desc" },
           take: 5,
           include: {
             fromSector: true,
             toSector: true,
-            operator: { select: { id: true, name: true, role: true } },
+            operator: { select: { id: true, name: true, role: true, avatarUrl: true, deletedAt: true } },
           },
         },
       },
@@ -161,14 +168,32 @@ productionRouter.get("/queue/:sectorCode", async (req: AuthenticatedRequest, res
       ],
     });
 
+    const normalizedBatches = batches.map((b) => {
+      const opBatches = b.productionOrder?.batches || [];
+      const opNumber = b.productionOrder?.opNumber || "";
+      const canonical = getCanonicalDisplayForBatch(opNumber, b.id, opBatches);
+      const normalizedOpBatches = applyCanonicalBatchNumberingInMemory(opNumber, opBatches);
+      return {
+        ...b,
+        batchNumber: canonical?.batchNumber || b.batchNumber,
+        subdivisionCode: canonical?.subdivisionCode || b.subdivisionCode,
+        productionOrder: b.productionOrder
+          ? {
+              ...b.productionOrder,
+              batches: normalizedOpBatches,
+            }
+          : b.productionOrder,
+      };
+    });
+
     return res.json({
       sector: { id: sector.id, code: sector.code, name: sector.name, sequenceOrder: sector.sequenceOrder },
-      totalBatches: batches.length,
-      waitingCount: batches.filter((b) => b.batchStatus === "WAITING" || b.batchStatus === "PENDING").length,
-      inProgressCount: batches.filter((b) => b.batchStatus === "IN_PROGRESS").length,
-      completedCount: batches.filter((b) => b.batchStatus === "COMPLETED").length,
-      reworkCount: batches.filter((b) => b.isUnderRework || b.batchStatus === "REWORK").length,
-      batches,
+      totalBatches: normalizedBatches.length,
+      waitingCount: normalizedBatches.filter((b) => b.batchStatus === "WAITING" || b.batchStatus === "PENDING").length,
+      inProgressCount: normalizedBatches.filter((b) => b.batchStatus === "IN_PROGRESS").length,
+      completedCount: normalizedBatches.filter((b) => b.batchStatus === "COMPLETED").length,
+      reworkCount: normalizedBatches.filter((b) => b.isUnderRework || b.batchStatus === "REWORK").length,
+      batches: normalizedBatches,
     });
   } catch (err: any) {
     console.error("Erro ao consultar fila de produção:", err);
@@ -195,22 +220,21 @@ productionRouter.post("/batches/:batchId/start", async (req: AuthenticatedReques
       return res.status(404).json({ error: "Lote de produção não encontrado." });
     }
 
-    // RBAC: Apenas ADMIN, GESTOR ou OPERADOR alocado no setor atual do lote podem iniciar o lote
-    if (user.role !== "ADMIN" && user.role !== "GESTOR") {
-      if (user.role !== "OPERADOR") {
-        return res.status(403).json({
-          error: `Acesso negado: O perfil '${user.role}' não possui permissão para iniciar lotes de produção no chão de fábrica.`,
-        });
-      }
-      if (user.sectorCode !== batch.currentSector.code) {
-        return res.status(403).json({
-          error: `Acesso negado: Você está alocado em '${user.sectorCode || "Nenhum"}' e não pode iniciar lotes no setor '${batch.currentSector.code}'.`,
-        });
-      }
+    // RBAC: Apenas ADMIN, GESTOR autorizado para o setor ou OPERADOR alocado no setor atual do lote podem iniciar
+    if (user.role !== "ADMIN" && user.role !== "GESTOR" && user.role !== "OPERADOR") {
+      return res.status(403).json({
+        error: `Acesso negado: O perfil '${user.role}' não possui permissão para iniciar lotes de produção no chão de fábrica.`,
+      });
+    }
+    if (!canUserAccessSector(user, batch.currentSector.code)) {
+      return res.status(403).json({
+        error: `Acesso negado: Você não possui permissão para iniciar lotes no setor '${batch.currentSector.code}'.`,
+      });
     }
 
-    if (batch.batchStatus === "IN_PROGRESS") {
-      return res.status(400).json({ error: "Este lote já está em andamento." });
+    const isTakeover = batch.batchStatus === "IN_PROGRESS";
+    if (isTakeover && batch.assignedOperatorId === user.id) {
+      return res.status(400).json({ error: "Este lote já está em andamento sob sua responsabilidade." });
     }
 
     if (parseResult.data?.pin) {
@@ -220,26 +244,60 @@ productionRouter.post("/batches/:batchId/start", async (req: AuthenticatedReques
       }
     }
 
-    const updated = await prisma.opBatch.update({
-      where: { id: batchId },
-      data: {
-        batchStatus: "IN_PROGRESS",
-        assignedOperatorId: user.id,
-      },
-      include: {
-        currentSector: true,
-        assignedOperator: { select: { id: true, name: true, role: true } },
-      },
+    const nowIso = new Date().toISOString();
+    const startSignatureHash = generateDigitalSignature({
+      batchId: batch.id,
+      operatorId: user.id,
+      fromSectorId: batch.currentSectorId,
+      toSectorId: batch.currentSectorId,
+      timestamp: nowIso,
+    });
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const updatedBatch = await tx.opBatch.update({
+        where: { id: batchId },
+        data: {
+          batchStatus: "IN_PROGRESS",
+          assignedOperatorId: user.id,
+        },
+        include: {
+          currentSector: true,
+          assignedOperator: { select: { id: true, name: true, role: true, avatarUrl: true } },
+        },
+      });
+
+      await tx.opMovement.create({
+        data: {
+          opBatchId: batch.id,
+          fromSectorId: batch.currentSectorId,
+          toSectorId: batch.currentSectorId,
+          operatorId: user.id,
+          movementType: isTakeover ? "TAKEOVER" : "START",
+          receivedAt: batch.updatedAt,
+          startedAt: new Date(),
+          finishedAt: new Date(),
+          digitalSignatureHash: startSignatureHash,
+          signerPinVerified: Boolean(parseResult.data?.pin),
+          notes:
+            parseResult.data?.notes ||
+            (isTakeover
+              ? `Assumiu a responsabilidade do lote em ${batch.currentSector.name}.`
+              : `Assumiu e iniciou a etapa em ${batch.currentSector.name}.`),
+        },
+      });
+
+      return updatedBatch;
     });
 
     await logAudit({
       userId: user.id,
-      action: "PRODUCTION_BATCH_STARTED",
+      action: isTakeover ? "PRODUCTION_BATCH_TAKEN_OVER" : "PRODUCTION_BATCH_STARTED",
       entityName: "OpBatch",
       entityId: batch.id,
       newValues: {
         batchNumber: batch.batchNumber,
         sector: batch.currentSector.code,
+        previousOperatorId: batch.assignedOperatorId || null,
         notes: parseResult.data?.notes,
       },
     });
@@ -249,14 +307,31 @@ productionRouter.post("/batches/:batchId/start", async (req: AuthenticatedReques
       .to("sector_ADMIN")
       .to("sector_GESTAO")
       .emit("batch_started", {
+        opId: batch.productionOrderId,
         batchId: updated.id,
-        batchNumber: updated.batchNumber,
         sectorCode: updated.currentSector.code,
+        operatorId: user.id,
         operatorName: user.name,
       });
 
+    emitOpTrackingUpdate(io, {
+      opId: batch.productionOrderId,
+      opNumber: batch.productionOrder.opNumber,
+      batchId: updated.id,
+      batchNumber: updated.batchNumber,
+      eventType: "BATCH_STARTED",
+      fromSectorCode: updated.currentSector.code,
+      toSectorCode: updated.currentSector.code,
+      toSectorName: updated.currentSector.name,
+      batchStatus: "IN_PROGRESS",
+      operatorId: user.id,
+      operatorName: user.name,
+    });
+
     return res.json({
-      message: `Lote ${batch.batchNumber} iniciado com sucesso por ${user.name}.`,
+      message: isTakeover
+        ? `Responsabilidade do lote ${batch.batchNumber} assumida por ${user.name}.`
+        : `Lote ${batch.batchNumber} iniciado com sucesso por ${user.name}.`,
       batch: updated,
     });
   } catch (err: any) {
@@ -296,6 +371,11 @@ productionRouter.post(
       if (batch.currentSector.code !== "DIAGRAMACAO" && user.role !== "ADMIN" && user.role !== "GESTOR") {
         return res.status(400).json({
           error: "Anexação de arquivos de diagramação permitida apenas no setor de Diagramação.",
+        });
+      }
+      if (!canUserAccessSector(user, "DIAGRAMACAO")) {
+        return res.status(403).json({
+          error: "Acesso negado: Você não possui vínculo com o setor de Diagramação.",
         });
       }
 
@@ -394,18 +474,16 @@ productionRouter.post(
 
       const currentSectorCode = batch.currentSector.code;
 
-      // 2. RBAC: Apenas ADMIN, GESTOR ou OPERADOR do próprio setor podem concluir a operação
-      if (user.role !== "ADMIN" && user.role !== "GESTOR") {
-        if (user.role !== "OPERADOR") {
-          return res.status(403).json({
-            error: `Acesso negado: O perfil '${user.role}' não possui permissão para concluir operações industriais de chão de fábrica.`,
-          });
-        }
-        if (user.sectorCode !== currentSectorCode) {
-          return res.status(403).json({
-            error: `Acesso negado: Você pertence a '${user.sectorCode || "Nenhum"}' e não pode concluir operações em '${currentSectorCode}'.`,
-          });
-        }
+      // 2. RBAC: Apenas ADMIN, GESTOR autorizado para o setor ou OPERADOR do próprio setor podem concluir
+      if (user.role !== "ADMIN" && user.role !== "GESTOR" && user.role !== "OPERADOR") {
+        return res.status(403).json({
+          error: `Acesso negado: O perfil '${user.role}' não possui permissão para concluir operações industriais de chão de fábrica.`,
+        });
+      }
+      if (!canUserAccessSector(user, currentSectorCode)) {
+        return res.status(403).json({
+          error: `Acesso negado: Você não possui permissão para concluir operações no setor '${currentSectorCode}'.`,
+        });
       }
 
       // 3. Validação estrita do PIN de assinatura individual do operador
@@ -622,6 +700,17 @@ productionRouter.post(
         operatorName: user.name,
       });
 
+      emitOpTrackingUpdate(io, {
+        opId: batch.productionOrderId,
+        batchId: batch.id,
+        batchNumber: batch.batchNumber,
+        eventType: "BATCH_MOVED",
+        fromSectorCode: currentSectorCode,
+        toSectorCode: nextSectorCode || currentSectorCode,
+        batchStatus: result.updatedBatch?.batchStatus || "WAITING",
+        isUnderRework: Boolean(result.updatedBatch?.isUnderRework),
+      });
+
       return res.json({
         message: result.isEndOfStage3
           ? `Lote ${batch.batchNumber} concluído com sucesso na Separação (Etapa 3 finalizada com sucesso)!`
@@ -667,18 +756,16 @@ productionRouter.post("/batches/:batchId/return", async (req: AuthenticatedReque
 
     const currentSectorCode = batch.currentSector.code;
 
-    // 2. RBAC: Apenas ADMIN, GESTOR ou OPERADOR do próprio setor podem devolver lotes
-    if (user.role !== "ADMIN" && user.role !== "GESTOR") {
-      if (user.role !== "OPERADOR") {
-        return res.status(403).json({
-          error: `Acesso negado: O perfil '${user.role}' não possui permissão para devolver lotes de produção.`,
-        });
-      }
-      if (user.sectorCode !== currentSectorCode) {
-        return res.status(403).json({
-          error: `Acesso negado: Você pertence a '${user.sectorCode || "Nenhum"}' e não pode devolver lotes de '${currentSectorCode}'.`,
-        });
-      }
+    // 2. RBAC: Apenas ADMIN, GESTOR autorizado para o setor ou OPERADOR do próprio setor podem devolver lotes
+    if (user.role !== "ADMIN" && user.role !== "GESTOR" && user.role !== "OPERADOR") {
+      return res.status(403).json({
+        error: `Acesso negado: O perfil '${user.role}' não possui permissão para devolver lotes de produção.`,
+      });
+    }
+    if (!canUserAccessSector(user, currentSectorCode)) {
+      return res.status(403).json({
+        error: `Acesso negado: Você não possui permissão para devolver lotes do setor '${currentSectorCode}'.`,
+      });
     }
 
     // 3. Validar PIN do operador
@@ -789,6 +876,17 @@ productionRouter.post("/batches/:batchId/return", async (req: AuthenticatedReque
         operatorName: user.name,
       });
 
+    emitOpTrackingUpdate(io, {
+      opId: batch.productionOrderId,
+      batchId: batch.id,
+      batchNumber: batch.batchNumber,
+      eventType: "BATCH_RETURNED",
+      fromSectorCode: currentSectorCode,
+      toSectorCode: targetSectorCode,
+      batchStatus: "REWORK",
+      isUnderRework: true,
+    });
+
     return res.json({
       message: `Lote ${batch.batchNumber} devolvido para ${targetSectorCode} com sucesso.`,
       batch: result.updatedBatch,
@@ -808,19 +906,36 @@ productionRouter.get("/batches/:batchId/history", async (req: AuthenticatedReque
   try {
     const { batchId } = req.params;
 
+    const resolvedBatch = await resolveOpBatchByIdentifier(batchId);
+    if (!resolvedBatch) {
+      return res.status(404).json({ error: "Lote não encontrado." });
+    }
+
     const batch = await prisma.opBatch.findUnique({
-      where: { id: batchId },
+      where: { id: resolvedBatch.id },
       include: {
         currentSector: true,
+        assignedOperator: { select: { id: true, name: true, role: true, avatarUrl: true } },
         productionOrder: {
-          include: { customer: true },
+          include: {
+            customer: true,
+            batches: {
+              select: {
+                id: true,
+                batchNumber: true,
+                subdivisionCode: true,
+                parentBatchId: true,
+                createdAt: true,
+              },
+            },
+          },
         },
         movements: {
           orderBy: { createdAt: "asc" },
           include: {
             fromSector: true,
             toSector: true,
-            operator: { select: { id: true, name: true, role: true } },
+            operator: { select: { id: true, name: true, role: true, avatarUrl: true, deletedAt: true } },
           },
         },
       },
@@ -830,11 +945,30 @@ productionRouter.get("/batches/:batchId/history", async (req: AuthenticatedReque
       return res.status(404).json({ error: "Lote não encontrado." });
     }
 
+    const user = req.user!;
+    if (
+      user.role === "GESTOR" &&
+      batch.currentSector?.code &&
+      !canUserAccessSector(user, batch.currentSector.code)
+    ) {
+      return res.status(403).json({
+        error: `Acesso negado: Você não possui permissão para consultar o histórico de lotes posicionados no setor '${batch.currentSector.code}'.`,
+      });
+    }
+
+    const canonical = getCanonicalDisplayForBatch(
+      batch.productionOrder.opNumber,
+      batch.id,
+      batch.productionOrder.batches || []
+    );
+
     return res.json({
       batchId: batch.id,
-      batchNumber: batch.batchNumber,
+      batchNumber: canonical?.batchNumber || batch.batchNumber,
+      subdivisionCode: canonical?.subdivisionCode || batch.subdivisionCode,
       quantity: batch.quantity,
       currentSector: batch.currentSector,
+      assignedOperator: batch.assignedOperator || null,
       status: batch.batchStatus,
       isUnderRework: batch.isUnderRework,
       reworkReason: batch.reworkReason,

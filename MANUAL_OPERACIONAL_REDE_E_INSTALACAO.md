@@ -1,12 +1,13 @@
 # Manual Operacional de Homologação, Rede Interna e Atualização Obrigatória
-## PCP Industrial — Labella Sports (`SISTEMA-PRODUCAO` v2.1.0)
+## PCP Industrial — Labella Sports (`SISTEMA-PRODUCAO` v2.2.0)
 
 > [!IMPORTANT]
 > **Priorização Operacional Imediata (Rede Interna Labella Sports):**
 > - **Acesso Principal via Navegador (Recomendado):** `http://192.168.15.15:4000`
-> - **Download do Instalador Atualizado (`v2.1.0`):** `http://192.168.15.15:4000/download/instalador`
+> - **Download do Instalador Atualizado (`v2.2.0`):** `http://192.168.15.15:4000/download/instalador`
 > - **Consulta de Versão Publicada:** `http://192.168.15.15:4000/api/app-version`
-> - **Caminho Local do Instalador no Servidor:** `C:\Users\label\.gemini\antigravity\scratch\SISTEMA-PRODUCAO\dist-installer\Instalador-PCP-Labella-Sports.exe` (`292.864 bytes` | SHA-256: `269dc049e4c8b5fc1e06cabad4713ef4d2a23a72a6a7cb79491798c3b34261de`)
+> - **Caminho Local do Instalador no Servidor:** `C:\Users\label\.gemini\antigravity\scratch\SISTEMA-PRODUCAO\dist-installer\Instalador-PCP-Labella-Sports.exe` (`293.376 bytes` | `FileVersion: 2.2.0.0` | SHA-256: `6e7961a802ed508c24b08d311ffc1a09c0d300b943eee3fbe05860e7fdbea5ac`)
+> - **Executável do Aplicativo (`PCP-Industrial-Labella.exe`):** `142.848 bytes` | `FileVersion: 2.2.0.0` | SHA-256: `8cf68f49e4f1f86ed6de262de0926d6010bb314707a460ea73d466eb77db8ae7`
 
 ---
 
@@ -41,9 +42,13 @@ O cliente desktop (`desktop-client\Launcher.cs`, compilado em `PCP-Industrial-La
 - **Quando `desktopVersion` muda:** o cliente baixa o pacote em área temporária isolada (`%TEMP%`), confere o tamanho e o **checksum criptográfico `SHA-256`** e valida a **assinatura digital Authenticode via `WinVerifyTrust`** contra uma identidade confiável antes de executar o instalador com backup/rollback automático.
 
 > [!WARNING]
-> **Pendência Técnica — Distribuição Automática do Executável (`.exe`):**
-> O binário atual de `Instalador-PCP-Labella-Sports.exe` **não possui assinatura digital Authenticode**, pois não há certificado Code Signing instalado no servidor. Por segurança estrita:
+> **Pendência Técnica — Distribuição Automática do Executável (`.exe`) e Troca Sem Bloqueio (`2.1.0` → `2.2.0`):**
+> O binário atual de `Instalador-PCP-Labella-Sports.exe` (`2.2.0`) **não possui assinatura digital Authenticode**, pois não há certificado Code Signing instalado no servidor. Por segurança estrita:
 > - `autoExeDistributionEnabled` está definido como `false` em `backend\version-manifest.json` (com trava automática em `backend\src\utils\appVersion.ts` que impede ativar sem assinatura PE válida).
+> - **Troca gradual sem bloquear estações já instaladas (`2.1.0` → `2.2.0`):**
+>   - Estações que ainda rodam o executável `2.1.0` recebem automaticamente a nova interface web `2.2.0` ao clicar em *“Sim, atualizar agora”* sem serem bloqueadas pela falta de assinatura do `.exe` (o servidor aplica compatibilidade `legacyCompatibleDesktopVersion: "2.1.0"` enquanto `autoExeDistributionEnabled` for `false`).
+>   - A partir da versão `2.2.0`, o próprio `Launcher.cs` também trata qualquer nova `desktopVersion` com `autoExeDistributionEnabled = false` como atualização manual não bloqueante, mantendo o bloqueio rigoroso quando `autoExeDistributionEnabled = true` e a assinatura/hash falham.
+>   - **Como atualizar manualmente as estações para `2.2.0`:** baixe `http://192.168.15.15:4000/download/instalador` e execute `Instalador-PCP-Labella-Sports.exe` sobre a instalação existente (o instalador preserva automaticamente a URL configurada do servidor, a logo oficial e o login por abertura).
 > - **O que falta para habilitar o auto-update de `.exe` em produção:**
 >   1. Emitir um certificado **Code Signing Authenticode** confiável nas estações Windows (CA Comercial OV/EV ou CA Corporativa Interna do Active Directory distribuída no *Trusted Root Certification Authorities* das estações via GPO).
 >   2. Assinar `dist-installer\Instalador-PCP-Labella-Sports.exe` (e `PCP-Industrial-Labella.exe`) com `Set-AuthenticodeSignature` ou `signtool.exe`.
@@ -62,14 +67,13 @@ O cliente desktop (`desktop-client\Launcher.cs`, compilado em `PCP-Industrial-La
   - O inicializador [iniciar-servidor-servico.bat](file:///C:/Users/label/.gemini/antigravity/scratch/SISTEMA-PRODUCAO/iniciar-servidor-servico.bat) e o comando `npm start` executam diretamente com Node.js puro (`node dist\server.js`), eliminando completamente o `tsx` no ambiente do servidor.
   - O servidor sobe em menos de 1 segundo, consome apenas ~45MB de memória e opera com estabilidade total.
 
-#### 2. Firewall do Windows e Conectividade entre Estações
-A sessão atual opera sob conta Windows padrão sem elevação (`IsAdmin: False`). Abaixo está o diagnóstico exato:
+#### 2. Firewall do Windows e Inicialização no Boot (Confirmados em 27/11/2026)
 
-| Item | Status Atual Verificado | Ação Necessária do Administrador (UAC) |
+| Item | Status Atual Verificado | Evidência / Próximo Teste |
 | :--- | :--- | :--- |
-| **Bloqueio de Sub-rede na Aplicação (`Subnet Guard`)** | **Ativo** em `backend\src\server.ts` (rejeita com `HTTP 403` qualquer IP fora de `192.168.15.0/24` / loopback) | Nenhuma ação adicional. |
-| **Regras Efetivas do Windows Firewall (Porta 4000 / `node.exe`)** | **Regra ativa existente:** o binário `C:\Users\label\AppData\Local\Programs\nodejs\node.exe` já possui permissão de entrada no Firewall do Windows (perfis Particular e Público). O script prioriza esse binário, liberando conexões de rede imediatamente. | Executar como Administrador: [configurar-firewall-labella.bat](file:///C:/Users/label/.gemini/antigravity/scratch/SISTEMA-PRODUCAO/configurar-firewall-labella.bat) para criar a regra de porta dedicada (TCP 4000) e restringir o escopo estritamente à sub-rede da fábrica `192.168.15.0/24,LocalSubnet`. |
-| **Serviço/Tarefa de Inicialização no Boot Pré-Login** | **Script corrigido e validado com Node nativo** ([iniciar-servidor-servico.bat](file:///C:/Users/label/.gemini/antigravity/scratch/SISTEMA-PRODUCAO/iniciar-servidor-servico.bat)); **registro no Agendador pendente de UAC** (`PCPIndustrial_ServidorCentral` ainda não registrada) | 1. Executar como Administrador: [configurar-inicio-boot.bat](file:///C:/Users/label/.gemini/antigravity/scratch/SISTEMA-PRODUCAO/configurar-inicio-boot.bat).<br>2. Em janela combinada com a equipe, reiniciar o servidor sem fazer login no Windows e validar `http://192.168.15.15:4000/api/health` a partir de outra estação. |
+| **Bloqueio de Sub-rede na Aplicação (`Subnet Guard`)** | **Ativo** em `backend\src\server.ts` (rejeita com `HTTP 403` qualquer IP fora de `192.168.15.0/24` / loopback) | Validado em produção e testes automatizados. |
+| **Regras Efetivas do Windows Firewall (Porta 4000 / `node.exe`)** | **CONCLUÍDO E VALIDADO (27/11/2026):** todas as 6 regras efetivas (`PCP Industrial - Servidor Central (Porta 4000)`, `Node.js Program Files (Porta 4000)`, `Node.js JavaScript Runtime` TCP/UDP e `node.exe` TCP/UDP) estão habilitadas com `RemoteIP: LocalSubnet,192.168.15.0/24` e `Travessia da borda: Não`. | Relatório salvo em `backend\logs\firewall_status.log` e auditado via `netsh`. |
+| **Serviço/Tarefa de Inicialização no Boot Pré-Login** | **CONCLUÍDO E REGISTRADO (27/11/2026):** tarefa `\PCPIndustrial_ServidorCentral` habilitada (`Na inicialização do sistema`, conta `SISTEMA`, tempo de execução ilimitado — sem limite de 72h, tolerante a bateria e reinício automático em falhas), apontando para `iniciar-servidor-servico.bat` (`node dist/server.js`). | Relatório salvo em `backend\logs\boot_setup_status.log`. **Pendência operacional:** em janela combinada com a equipe, reiniciar o servidor sem fazer login no Windows e validar `http://192.168.15.15:4000/api/health` a partir de outra estação. |
 
 #### 3. Diagnóstico de Conexão na Outra Estação (Checklist de Rede)
 Se a outra estação física da rede apresentar erro de conexão ou o aviso do PCP de que o servidor está indisponível:
@@ -116,31 +120,75 @@ Se a outra estação física da rede apresentar erro de conexão ou o aviso do P
 | **`OP - 2006`** | `2026-11-24 15:48:16` | `ORC-2026-00012` | `Gremio Esportivo Rede Local 2026 - 10 pcs` (Uniformes Personalizados) | `10` | `ACTIVE` / `PENDING_REVIEW` | `OP - 2006 - 1/1` (`WAITING` em `4 - SAC Interno`, 1 mov.) | `20/12/2026` |
 | **`OP - 2007`** | `2026-11-24 15:50:40` | `ORC-2026-00013` | `Gremio Esportivo Rede Local 2026 - 10 pcs` (Uniformes Personalizados) | `10` | `ACTIVE` / `APPROVED` | `OP - 2007 - 1/1` (`WAITING` em `5 - Pré-Diagramação`, 2 movs.) | `20/12/2026` |
 
+### D. Validação de Recuperação de Backup e Procedimento Oficial para Próximas Migrações Prisma
+
+#### 1. Teste de Recuperação de Desastre Validado (01/12/2026)
+- **Backup completo validado:** `full_backup_2026-12-01_195001` (`34 arquivos`, `1.216.820.229 bytes`, criado online via `VACUUM INTO` sem interromper o servidor piloto).
+- **Restauração isolada comprovada (`restoreBackupToIsolatedDirectory`):** `34/34` arquivos validados por checksum SHA-256, `PRAGMA integrity_check = ok`, `PRAGMA foreign_key_check = 0`.
+- **Abertura real via HTTP na cópia restaurada (instância isolada apontando para `database.db` e `uploads/` restaurados):**
+  - **Ficha aberta:** `ORC-2026-00001` (`HTTP 200` em `/api/quotations/:id` e `/api/universal-sheet/quotations/:id`).
+  - **OP aberta:** `OP - 2001` (`Fênix Dourada - 10 pcs`, `HTTP 200` em `/api/universal-sheet/orders/:opId` e `/api/production-orders/:opId/batches`).
+  - **Anexo aberto e baixado:** `CARIOCA PACK GFX-2021.psd` (`371.205.289 bytes`, SHA-256 `d65943f88f3ae88718b214ca3f5af32912ceee725a79041930465a33036437de` idêntico byte a byte ao arquivo restaurado em disco).
+
+#### 2. Como Aplicar as Próximas Migrações do Prisma Sem Reaplicar Alterações Existentes
+Como a base operacional `backend\prisma\dev.db` foi inicializada historicamente sem a tabela `_prisma_migrations` (e recebeu a migração `20261130000000_add_user_sectors_and_soft_delete` diretamente no SQLite), **antes** de executar `npx prisma migrate deploy` em uma futura atualização de schema, execute uma única vez o **baseline** (sempre após backup completo verificado e ensaio em cópia!):
+
+1. **Faça backup completo verificável:**
+   ```powershell
+   cd C:\Users\label\.gemini\antigravity\scratch\SISTEMA-PRODUCAO\backend
+   npm run backup
+   npm run backup:verify
+   ```
+2. **Ensaie primeiro em uma cópia isolada** (`%TEMP%\copia_dev.db`) com `DATABASE_URL="file:C:/.../copia_dev.db"`.
+3. **Na janela de manutenção (com o serviço parado), registre o baseline das 10 migrações já presentes no schema atual sem reaplicar SQL:**
+   ```powershell
+   $migs = @(
+     "20261102000000_init",
+     "20261103000000_add_dispatch_manifest",
+     "20261103000001_add_sewing_receipt",
+     "20261103000002_add_quality_inspection",
+     "20261103000003_add_sector14_expedicao",
+     "20261103000004_add_customer_seller_id",
+     "20261103000005_add_catalog_products",
+     "20261118000000_add_custom_quotation_fields",
+     "20261118120000_add_min_qty_pin_auth",
+     "20261130000000_add_user_sectors_and_soft_delete"
+   )
+   foreach ($m in $migs) { npx.cmd prisma migrate resolve --applied $m }
+   npx.cmd prisma migrate status   # Deve confirmar: Database schema is up to date!
+   ```
+4. **Aplique somente as migrações futuras:**
+   ```powershell
+   npx.cmd prisma migrate deploy
+   ```
+   > **Comprovado em cópia isolada (01/12/2026):** após o baseline das 10 migrações existentes, `prisma migrate status` confirmou `Database schema is up to date!`, `prisma migrate deploy` não reaplicou nenhuma migração anterior e, ao adicionar uma 11ª migração simulada (`20261202000000_drill_future_column`), apenas a 11ª migração foi aplicada com `PRAGMA integrity_check = ok`, `0` erros de chave estrangeira e 100% dos registros preservados.
+
 ---
 
 ## 5. Testes Comprovados e Roteiro na Segunda Máquina Física
 
-### A. Testes Comprovados Automaticamente neste Ambiente
+### A. Testes Comprovados Automaticamente neste Ambiente (`v2.2.0` — 01/12/2026)
 1. **Suíte Automatizada UI/E2E de Atualização Obrigatória (`desktop-client\test-mandatory-update.ps1`)** — **100% Aprovada**:
-   - **Estação já atualizada (`2.1.0` / `2.1.0`):** consultou `/api/app-version` e abriu o PCP diretamente sem prompt.
-   - **Atualização apenas da interface (`2.1.0` → `2.1.1`) com clique em “Não, fechar”:** exibiu o texto exato *“Uma nova versão do PCP Industrial está disponível. Deseja atualizar agora?”*, encerrou sem abrir login e manteve `2.1.0`.
-   - **Reabertura e clique em “Sim, atualizar agora” (interface web):** voltou a perguntar na abertura seguinte, aplicou `2.1.1`, preservou `serverUrl` e configurações customizadas da estação e abriu o PCP.
-   - **Falha de consulta de versão (`HTTP 503`):** exibiu erro com botões **“Tentar novamente”** e **“Fechar”**; confirmou encerramento seguro em *“Fechar”* e recuperação imediata ao clicar em *“Tentar novamente”*.
-   - **Segurança em produção (executável sem assinatura Authenticode):** barrou a instalação antes de modificar arquivos e preservou o binário `2.1.0` com hash idêntico.
-   - **Upgrade completo do executável (`2.1.0` → `2.2.0`) assinado em ambiente de teste isolado:** validou bloqueio de hash `SHA-256` divergente (preservando `2.1.0`) e upgrade completo com assinatura válida (*“Sim, atualizar agora”*), atualizando o binário em disco para `2.2.0.0`, preservando `config.json`, gravando a versão somente ao concluir e abrindo o PCP.
-2. **Suíte Completa de Backend e Fluxos Multi-Perfil Isolados (`npm test`)** — **100% Aprovada** em `test.db` + `test_uploads`, incluindo `test/mandatory-update-manifest.test.ts`, bloqueio de edição pós-conversão, movimentação de OPs por setor, download de anexos e preservação total do hash SHA-256 de `dev.db`.
-3. **Instalação Local e Entrega de `/download/instalador`:** confirmado download de `292.864 bytes` com `SHA-256` idêntico ao publicado em `/api/app-version` (`269dc049e4c8b5fc1e06cabad4713ef4d2a23a72a6a7cb79491798c3b34261de`), registro `DisplayVersion = 2.1.0` e atalhos com ícone multi-resolução `app.ico`.
-4. **Suíte Automatizada E2E de Login por Abertura no Microsoft Edge (`desktop-client\test-login-por-abertura-edge.ps1`)** — **100% Aprovada**:
-   - Isolamento efetivo com instâncias independentes de navegador;
-   - Sessão mantida ao minimizar/restaurar e durante recarregamento com `F5` (via `Page.reload` DevTools Protocol);
-   - Fechamento da janela pelo `X` encerra o app sem afetar outras janelas abertas do Edge;
-   - Reabertura pelo atalho gera novo identificador de execução (`launchId`) e exige **obrigatoriamente novo login**, bloqueando reaproveitamento de token.
-5. **Suíte de Testes Unitários e Integração de Sessões (`backend\test\login-per-launch-session.test.ts`)** — **7/7 Testes Aprovados**:
-   - Vínculo estrito de sessão entre `sessionId`, `launchId` e token JWT;
-   - Compartilhamento de sessão transparente entre chamadas REST e handshakes Socket.IO;
-   - Tolerância inteligente a `F5` (janela de grace period de 12s via `navigator.sendBeacon` e `/api/auth/window-unload`);
-   - Renovação transparente de token via `/api/auth/refresh` ao retomar foco (`visibilitychange`/`window.focus`);
-   - Revogação imediata em cascata ao clicar em “Sair” (`/api/auth/logout`) e ao desativar conta ou alterar senha pelo Administrador (`revokeAllUserSessions`).
+   - **Estação já atualizada (`2.2.0` / `2.2.0`):** consultou `/api/app-version` com `clientDesktop=2.2.0` e abriu o PCP diretamente sem prompt.
+   - **Atualização apenas da interface (`2.2.0` → `2.2.1`) com clique em “Não, fechar” e depois “Sim, atualizar agora”:** exibiu o texto exato *“Uma nova versão do PCP Industrial está disponível. Deseja atualizar agora?”*, bloqueou login em “Não, fechar”, perguntou novamente na reabertura e aplicou `2.2.1` preservando `config.json`.
+   - **Falha de consulta de versão (`HTTP 503`):** validou **“Fechar”** e recuperação imediata com **“Tentar novamente”**.
+   - **Segurança em produção (executável sem assinatura Authenticode com `autoExeDistributionEnabled=true`):** barrou a instalação e preservou o binário `2.2.0` intacto.
+   - **Modo manual sem bloqueio (`autoExeDistributionEnabled=false`) e compatibilidade real `2.1.0` → `2.2.0`:** comprovado com o binário real `2.1.0` que a estação já instalada atualiza a interface web para `2.2.0` e abre normalmente sem bloqueio enquanto o instalador desktop permanece manual.
+   - **Upgrade completo do executável (`2.2.0` → `2.3.0`) assinado em sandbox:** validou bloqueio de SHA-256 divergente e upgrade completo assinado para `FileVersion 2.3.0.0` preservando `config.json`.
+2. **Suíte Completa de Backend e Fluxos Multi-Perfil Isolados (`npm test` — 31 suítes em `test.db` + `test_uploads`)** — **100% Aprovada**, incluindo:
+   - `test/session-relogin-and-sector-restrictions.test.ts`: relogin imediato no **mesmo segundo** da revogação (`sessionManager.ts` + API + Socket.IO, preservando login por abertura) e validação de 1 acesso permitido + 1 bloqueado para Gestor restrito (`SAC_INTERNO` + `IMPRESSAO`) em downloads (`/api/files/*`, inclusive URL direta `?token=`), painel gerencial (`/api/dashboard/overview`), auditoria (`/api/audit-logs`), setores (`/api/sectors`, `/operators`), ficha universal (`/api/universal-sheet/*`), cotações, lotes/histórico e relatórios setoriais, preservando acesso total de `ADMIN` e `Gestor Geral`.
+   - `test/realtime-gestor-delete-user.test.ts`: tempo real entre duas estações (produção, reconexão Socket.IO, despache Setor 11 → Setor 12), Gestor multi-setor (API/Socket) + preservação de gestores legados, e exclusão auditada de usuários pelo Admin com revogação imediata da outra estação.
+   - `test/mandatory-update-manifest.test.ts`: manifesto `2.2.0`, compatibilidade `2.1.0` → `2.2.0` e SHA-256 idêntico ao `/download/instalador`.
+   - `test/end-to-end-pipeline.test.ts`: **44/44** testes aprovados de ponta a ponta (Setores 01 a 14 + retrabalho + HMAC).
+3. **Validação E2E Real em Duas Instâncias Isoladas do Microsoft Edge (DOM + Socket.IO sem F5)** — **100% Aprovada**:
+   - **Produção (Setor 05 → Setor 06):** movimentação na Estação A removeu automaticamente o lote da fila de origem e o exibiu na fila de destino na Estação B sem apertar `F5`.
+   - **Despache (Setor 11 → Setor 12):** despache na Estação A removeu o lote do Setor 11 e o exibiu automaticamente na fila da Costura (Setor 12) na Estação B sem apertar `F5`.
+   - **Painel Admin UI (Gestor Multi-Setor + Excluir Usuário):** criação de Gestor com `SAC Interno` + `Impressão`, exibição na lista, restauração exata dos checkboxes ao editar, restrição visual das abas na Estação B, confirmação de exclusão com Nome e E-mail e revogação imediata da Estação B para a tela de login.
+4. **Suíte Automatizada E2E de Login por Abertura no Microsoft Edge (`desktop-client\test-login-por-abertura-edge.ps1` com instalador `2.2.0`)** — **100% Aprovada**: isolamento por `launchId`, sessão mantida em minimizar/F5, fechamento pelo `X` sem afetar outras janelas do Edge e exigência obrigatória de novo login na reabertura.
+5. **Migração de Banco Validada e Aplicada em `backend\prisma\dev.db` (`20261130000000_add_user_sectors_and_soft_delete`):**
+   - Ensaiada em cópia isolada de `dev.db` antes de tocar na base operacional (`PRAGMA integrity_check: ok`, `0` erros de FK, contagens preservadas).
+   - Backup completo pré-migração criado e verificado: `full_backup_2026-12-01_135807` (`32 arquivos`, `1.215.044.810 bytes`, `32/32` SHA-256 válidos, SQLite `ok`).
+   - Aplicada em `backend\prisma\dev.db` adicionando `UserSector` e `User.deletedAt` / `User.deletedById`, preservando integralmente todos os registros (`20` usuários, `14` setores, `9` cotações, `4` OPs, `183` auditorias) e mantendo o acesso amplo dos gestores legados até alteração explícita pelo Administrador.
 
 ---
 
@@ -164,9 +212,21 @@ Para garantir conformidade estrita com o padrão de segurança operacional da f�
 
 ---
 
-## 7. Pendência Física: Homologação Presencial no Segundo Computador
-Como este ambiente possui acesso apenas à máquina servidora (`192.168.15.15`), **falta acesso físico a uma segunda estação Windows na rede** para executar presencialmente a última etapa visual entre dois computadores físicos:
+## 7. Pendências Físicas / Administrativas Antes da Liberação para Toda a Equipe
 
-1. **Computador 1 (Navegador):** acessar `http://192.168.15.15:4000` com um perfil (ex.: Vendedor ou Gestor).
-2. **Computador 2 (Conta Windows comum):** baixar `http://192.168.15.15:4000/download/instalador`, instalar `Instalador-PCP-Labella-Sports.exe`, conferir a logo oficial nos atalhos da Área de Trabalho, Menu Iniciar e Barra de Tarefas, abrir pelo Menu Iniciar e autenticar com perfil distinto (ex.: SAC Interno ou setor fabril).
-3. **Validação cruzada:** confirmar que cada usuário visualiza a fila do seu setor, movimentar uma OP autorizada (ou em janela de homologação autorizada), validar atualização instantânea via Socket.IO nas duas telas e testar o download de anexos.
+Como este ambiente possui acesso apenas à máquina servidora (`192.168.15.15`) e não possui acesso físico/remoto a uma segunda estação Windows nem autorização para reiniciar o servidor sem agendamento, restam apenas **2 validações presenciais** antes de liberar o uso para toda a equipe:
+
+### A. Homologação Presencial em Dois Computadores Físicos
+1. **Computador 1 (Navegador):** acessar `http://192.168.15.15:4000` autenticado com um perfil (ex.: operador do setor de origem ou Administrador).
+2. **Computador 2 (Aplicativo instalado v2.2.0):** baixar e instalar manualmente `http://192.168.15.15:4000/download/instalador` (mantendo `autoExeDistributionEnabled: false`), conferir a logo oficial nos atalhos, abrir pelo Menu Iniciar e autenticar com perfil distinto (ex.: operador do setor de destino ou Costura).
+3. **Checklist de validação cruzada:**
+   - [ ] Movimentar um lote em produção na Estação 1 e confirmar que sai da fila de origem e aparece na fila de destino na Estação 2 **sem apertar `F5`**.
+   - [ ] Realizar um despache no Setor 11 e confirmar o aparecimento imediato na fila da Costura (Setor 12) **sem apertar `F5`**.
+   - [ ] Baixar um anexo a partir da estação e confirmar abertura íntegra.
+   - [ ] Fechar o aplicativo pelo `X` na Estação 2, reabrir pelo atalho e confirmar que exige **novo login**.
+   - [ ] Com uma conta de teste logada na Estação 2, excluí-la pelo Administrador na Estação 1 e confirmar desconexão imediata da Estação 2.
+
+### B. Teste de Reinício Pré-Login do Servidor (Em Horário Combinado)
+1. Combinar uma janela de parada de 2 minutos com a equipe e **reiniciar o Windows** na máquina servidora (`192.168.15.15`).
+2. **Antes de alguém fazer login no Windows do servidor**, ir à segunda estação física, rodar `Test-NetConnection 192.168.15.15 -Port 4000`, abrir `http://192.168.15.15:4000/api/health` e abrir o aplicativo PCP confirmando que o login funciona normalmente.
+3. Aprovados os itens **A** e **B**, liberar o uso do `SISTEMA-PRODUCAO` v2.2.0 para toda a equipe da fábrica.

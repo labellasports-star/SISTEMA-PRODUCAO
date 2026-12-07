@@ -20,8 +20,10 @@ import {
   Eye,
 } from "lucide-react";
 import { api } from "../services/api.js";
+import { getSocket, joinSectorRoom } from "../services/socket.js";
 import { User, DefectType, QualityDefectReport } from "../types.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
+import { UserAvatar } from "./UserAvatar.js";
 
 interface Sector13QualidadePanelProps {
   currentUser: User | null;
@@ -142,6 +144,38 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
   useEffect(() => {
     loadQueue();
     loadDefectTypes();
+    joinSectorRoom("QUALIDADE");
+    const socket = getSocket();
+
+    const handleRealtimeUpdate = () => {
+      loadQueue();
+    };
+    const handleReconnect = () => {
+      joinSectorRoom("QUALIDADE");
+      loadQueue();
+    };
+
+    socket.on("connect", handleReconnect);
+    socket.on("batch_moved", handleRealtimeUpdate);
+    socket.on("quality_inspection_done", handleRealtimeUpdate);
+    socket.on("batch_returned", handleRealtimeUpdate);
+    socket.on("batch_split", handleRealtimeUpdate);
+    socket.on("op_subdivided", handleRealtimeUpdate);
+    socket.on("op_batches_renumbered", handleRealtimeUpdate);
+    socket.on("batch_started", handleRealtimeUpdate);
+    socket.on("user_profile_updated", handleRealtimeUpdate);
+
+    return () => {
+      socket.off("connect", handleReconnect);
+      socket.off("batch_moved", handleRealtimeUpdate);
+      socket.off("quality_inspection_done", handleRealtimeUpdate);
+      socket.off("batch_returned", handleRealtimeUpdate);
+      socket.off("batch_split", handleRealtimeUpdate);
+      socket.off("op_subdivided", handleRealtimeUpdate);
+      socket.off("op_batches_renumbered", handleRealtimeUpdate);
+      socket.off("batch_started", handleRealtimeUpdate);
+      socket.off("user_profile_updated", handleRealtimeUpdate);
+    };
   }, []);
 
   useEffect(() => {
@@ -463,6 +497,18 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
                         <td className="py-3 px-4">
                           <div className="font-semibold text-white">{batch.batchNumber}</div>
                           <div className="text-xs text-slate-400 font-mono">{batch.productionOrder?.opNumber}</div>
+                          {batch.assignedOperator && (
+                            <div className="mt-1 flex items-center gap-1.5">
+                              <UserAvatar
+                                name={batch.assignedOperator.name}
+                                avatarUrl={batch.assignedOperator.avatarUrl}
+                                size="xs"
+                              />
+                              <span className="text-[11px] font-semibold text-indigo-300 truncate max-w-[140px]">
+                                {batch.assignedOperator.name}
+                              </span>
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4">
                           <div className="text-slate-200 font-medium">{batch.productionOrder?.customer?.companyName || "Cliente"}</div>

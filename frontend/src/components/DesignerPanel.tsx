@@ -17,6 +17,8 @@ import {
 import { api } from "../services/api.js";
 import { getSocket } from "../services/socket.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
+import { UserAvatar } from "./UserAvatar.js";
+import { GENDER_LABELS, groupItemsForDisplay } from "../utils/quotationModels.js";
 
 export function DesignerPanel({ currentUser }: { currentUser?: any }) {
   const [queue, setQueue] = useState<any[]>([]);
@@ -62,11 +64,13 @@ export function DesignerPanel({ currentUser }: { currentUser?: any }) {
     socket.on("quotation_status_changed", handleUpdate);
     socket.on("artwork_version_submitted", handleUpdate);
     socket.on("client_approval_updated", handleUpdate);
+    socket.on("user_profile_updated", handleUpdate);
 
     return () => {
       socket.off("quotation_status_changed", handleUpdate);
       socket.off("artwork_version_submitted", handleUpdate);
       socket.off("client_approval_updated", handleUpdate);
+      socket.off("user_profile_updated", handleUpdate);
     };
   }, []);
 
@@ -197,33 +201,84 @@ export function DesignerPanel({ currentUser }: { currentUser?: any }) {
                 Cliente: <strong className="text-slate-300">{item.customer.companyName}</strong> ({item.customer.contactName} - {item.customer.phone})
               </p>
 
-              {/* Especificações Técnicas do Modelo */}
+              {item.designer && (
+                <div className="mt-2 flex items-center gap-2 rounded-lg bg-pink-500/10 border border-pink-500/20 px-2.5 py-1.5">
+                  <UserAvatar
+                    name={item.designer.name}
+                    avatarUrl={item.designer.avatarUrl}
+                    size="xs"
+                  />
+                  <div className="min-w-0 leading-tight">
+                    <span className="block text-[9px] uppercase tracking-wider text-slate-400 font-semibold">
+                      Designer responsável
+                    </span>
+                    <span className="block text-xs font-bold text-pink-300 truncate">
+                      {item.designer.name}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Especificações Técnicas de Todas as Modelagens */}
               {item.items && item.items.length > 0 && (() => {
-                const first = item.items[0];
+                const designModels = groupItemsForDisplay(item.items);
                 return (
-                  <div className="mt-2.5 p-2 rounded-lg bg-slate-950/60 border border-slate-800 text-[11px] space-y-1">
-                    <div className="text-slate-300">
-                      <strong className="text-slate-400">Modelo: </strong>
-                      <span className="text-sky-300 font-semibold">
-                        {first.isCustomModel ? `Outros: ${first.customModelName || first.productModel}` : first.productModel}
+                  <div className="mt-2.5 p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] space-y-2">
+                    <div className="flex items-center justify-between border-b border-slate-800/80 pb-1">
+                      <strong className="text-slate-400 uppercase tracking-wider text-[10px]">
+                        Modelagens do Pedido ({designModels.length})
+                      </strong>
+                      <span className="font-mono font-bold text-slate-200">
+                        Total: {item.totalQuantity} pcs
                       </span>
                     </div>
-                    <div className="text-slate-300 flex flex-wrap gap-x-3">
-                      <span>
-                        <strong className="text-slate-400">Tecido: </strong>
-                        {first.isCustomFabric ? `Outros: ${first.customFabricName || first.fabricType}` : first.fabricType || "Dry Fit Padrão"}
-                      </span>
-                      <span>
-                        <strong className="text-slate-400">Gola: </strong>
-                        {first.isCustomCollar ? `Outros: ${first.customCollarName || first.collarType}` : first.collarType || "Gola Careca"}
-                      </span>
+                    <div className="space-y-2">
+                      {designModels.map((group) => (
+                        <div
+                          key={group.key}
+                          className="rounded-md bg-slate-900/90 border border-slate-800/80 p-2 space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sky-300 font-semibold">
+                              M{group.index}:{" "}
+                              {group.isCustomModel ? `Outros: ${group.modelName}` : group.modelName}
+                            </span>
+                            <span className="font-mono font-bold text-emerald-300 shrink-0">
+                              {group.totalQuantity} pcs
+                            </span>
+                          </div>
+                          <div className="text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5">
+                            <span>
+                              <strong className="text-slate-400">Tecido: </strong>
+                              {group.isCustomFabric ? `Outros: ${group.fabricName}` : group.fabricName}
+                            </span>
+                            <span>
+                              <strong className="text-slate-400">Gola: </strong>
+                              {group.isCustomCollar ? `Outros: ${group.collarName}` : group.collarName}
+                            </span>
+                          </div>
+                          {group.optionals && (
+                            <div className="text-slate-300">
+                              <strong className="text-slate-400">Opcionais: </strong>
+                              <span className="text-amber-300">{group.optionals}</span>
+                            </div>
+                          )}
+                          {group.sizeSummary.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {group.sizeSummary.map((sz, idx) => (
+                                <span
+                                  key={`${sz.gender}-${sz.size}-${idx}`}
+                                  className="rounded bg-slate-950 border border-slate-800 px-1.5 py-0.2 text-[10px] text-slate-300 font-mono"
+                                >
+                                  {(GENDER_LABELS[sz.gender] || sz.gender).slice(0, 4)} {sz.size}:{" "}
+                                  <strong className="text-white">{sz.quantity}</strong>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
                     </div>
-                    {first.customizationNotes && (
-                      <div className="text-slate-300">
-                        <strong className="text-slate-400">Opcionais: </strong>
-                        <span>{first.customizationNotes}</span>
-                      </div>
-                    )}
                   </div>
                 );
               })()}

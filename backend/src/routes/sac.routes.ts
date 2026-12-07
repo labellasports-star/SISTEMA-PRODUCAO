@@ -3,7 +3,10 @@ import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { authenticateToken, requireRole, AuthenticatedRequest } from "../middleware/auth.js";
 import { generateDigitalSignature, verifyPin } from "../utils/security.js";
+import { canUserAccessSector } from "../utils/sectorAccess.js";
 import { logAudit } from "../utils/audit.js";
+import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
+import { applyCanonicalBatchNumberingInMemory } from "../utils/batchNumbering.js";
 import { io } from "../server.js";
 
 export const sacRouter = Router();
@@ -11,8 +14,16 @@ export const sacRouter = Router();
 sacRouter.use(authenticateToken);
 
 // GET /api/sac/queue - Fila de conferência técnica do SAC Interno (Setor 04)
-sacRouter.get("/queue", async (_req: AuthenticatedRequest, res: Response): Promise<void> => {
+sacRouter.get("/queue", async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
+    const user = req.user!;
+    if (!canUserAccessSector(user, "SAC_INTERNO")) {
+      res.status(403).json({
+        error: "Acesso negado: Você não possui permissão para consultar a fila do SAC Interno.",
+      });
+      return;
+    }
+
     const sacSector = await prisma.sector.findUnique({ where: { code: "SAC_INTERNO" } });
     if (!sacSector) {
       res.status(500).json({ error: "Setor SAC Interno não cadastrado." });
@@ -29,13 +40,15 @@ sacRouter.get("/queue", async (_req: AuthenticatedRequest, res: Response): Promi
       include: {
         customer: true,
         batches: {
-          where: { currentSectorId: sacSector.id },
+          include: {
+            assignedOperator: { select: { id: true, name: true, role: true, avatarUrl: true } },
+          },
         },
         quotation: {
           include: {
-            seller: { select: { id: true, name: true, phone: true } },
-            designer: { select: { id: true, name: true } },
-            items: true,
+            seller: { select: { id: true, name: true, phone: true, avatarUrl: true } },
+            designer: { select: { id: true, name: true, avatarUrl: true } },
+            items: { orderBy: { createdAt: "asc" } },
             attachments: true,
             designBrief: {
               include: {
@@ -48,7 +61,14 @@ sacRouter.get("/queue", async (_req: AuthenticatedRequest, res: Response): Promi
       orderBy: [{ priority: "desc" }, { promisedDeliveryDate: "asc" }],
     });
 
-    res.json(ops);
+    const normalizedOps = ops.map((op) => ({
+      ...op,
+      batches: applyCanonicalBatchNumberingInMemory(op.opNumber, op.batches).filter(
+        (b) => b.currentSectorId === sacSector.id
+      ),
+    }));
+
+    res.json(normalizedOps);
   } catch (error) {
     console.error("Erro ao listar fila do SAC:", error);
     res.status(500).json({ error: "Erro ao buscar fila do SAC Interno." });
@@ -69,10 +89,10 @@ sacRouter.post(
       const { opId } = req.params;
       const user = req.user!;
 
-      // RBAC: Apenas ADMIN, GESTOR ou OPERADOR alocado especificamente no setor SAC_INTERNO podem aprovar
-      if (user.role === "OPERADOR" && user.sectorCode !== "SAC_INTERNO") {
+      // RBAC: Apenas ADMIN, GESTOR autorizado para SAC ou OPERADOR alocado no setor SAC_INTERNO podem aprovar
+      if (!canUserAccessSector(user, "SAC_INTERNO")) {
         res.status(403).json({
-          error: `Acesso negado: Operadores do setor '${user.sectorCode || "Nenhum"}' não possuem permissão para realizar aprovação no SAC Interno.`,
+          error: `Acesso negado: Você não possui permissão para realizar aprovação no SAC Interno.`,
         });
         return;
       }
@@ -185,12 +205,31 @@ sacRouter.post(
         userAgent: req.headers["user-agent"],
       });
 
-      // Notificar setor de Pré-Diagramação em tempo real
-      io.to("sector_PRE_DIAGRAMACAO").emit("new_op_received", {
+      // Notificar SAC Interno e Pré-Diagramação em tempo real
+      const sacApprovePayload = {
         opId: op.id,
         opNumber: op.opNumber,
         title: op.title,
+        fromSectorCode: "SAC_INTERNO",
+        toSectorCode: "PRE_DIAGRAMACAO",
         message: "Nova OP liberada pelo SAC Interno!",
+      };
+      const sacEmitter = io
+        .to("sector_SAC_INTERNO")
+        .to("sector_PRE_DIAGRAMACAO")
+        .to("sector_ADMIN")
+        .to("sector_GESTAO");
+      sacEmitter.emit("new_op_received", sacApprovePayload);
+      sacEmitter.emit("batch_moved", sacApprovePayload);
+
+      emitOpTrackingUpdate(io, {
+        opId: op.id,
+        opNumber: op.opNumber,
+        eventType: "SAC_APPROVED",
+        fromSectorCode: "SAC_INTERNO",
+        toSectorCode: "PRE_DIAGRAMACAO",
+        batchStatus: "WAITING",
+        opStatus: updatedOp.status,
       });
 
       res.json({
@@ -219,10 +258,10 @@ sacRouter.post(
       const { opId } = req.params;
       const user = req.user!;
 
-      // RBAC: Apenas ADMIN, GESTOR ou OPERADOR alocado especificamente no setor SAC_INTERNO podem reprovar
-      if (user.role === "OPERADOR" && user.sectorCode !== "SAC_INTERNO") {
+      // RBAC: Apenas ADMIN, GESTOR autorizado para SAC ou OPERADOR alocado no setor SAC_INTERNO podem reprovar
+      if (!canUserAccessSector(user, "SAC_INTERNO")) {
         res.status(403).json({
-          error: `Acesso negado: Operadores do setor '${user.sectorCode || "Nenhum"}' não possuem permissão para realizar reprovação no SAC Interno.`,
+          error: `Acesso negado: Você não possui permissão para realizar reprovação no SAC Interno.`,
         });
         return;
       }
@@ -334,6 +373,16 @@ sacRouter.post(
         reason: parseResult.data.reason,
       });
 
+      emitOpTrackingUpdate(io, {
+        opId: op.id,
+        opNumber: op.opNumber,
+        eventType: "SAC_REJECTED",
+        fromSectorCode: "SAC_INTERNO",
+        toSectorCode: "VENDAS",
+        batchStatus: "WAITING",
+        opStatus: updatedOp.status,
+      });
+
       res.json({
         success: true,
         message: `OP ${op.opNumber} reprovada e devolvida para Vendas para correção.`,
@@ -431,6 +480,16 @@ sacRouter.post(
         opId: op.id,
         opNumber: op.opNumber,
         message: "OP retificada reenviada para reanálise do SAC!",
+      });
+
+      emitOpTrackingUpdate(io, {
+        opId: op.id,
+        opNumber: op.opNumber,
+        eventType: "BATCH_MOVED",
+        fromSectorCode: "VENDAS",
+        toSectorCode: "SAC_INTERNO",
+        batchStatus: "WAITING",
+        opStatus: op.status,
       });
 
       res.json({

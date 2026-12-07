@@ -88,10 +88,10 @@ export async function assertAndVerifyUserPin(
   const { prisma } = await import("../prisma.js");
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { signaturePinHash: true, name: true, isActive: true },
+    select: { signaturePinHash: true, name: true, isActive: true, deletedAt: true },
   });
 
-  if (!user || !user.isActive) {
+  if (!user || !user.isActive || user.deletedAt) {
     return {
       success: false,
       status: 403,

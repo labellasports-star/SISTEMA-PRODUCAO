@@ -21,8 +21,12 @@ import {
   Eye,
   ArrowUpRight,
   Sparkles,
+  Printer,
 } from "lucide-react";
 import { api } from "../services/api.js";
+import { getSocket } from "../services/socket.js";
+import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
+import { OpPrintSheetModal } from "./OpPrintSheetModal.js";
 
 type PeriodType = "days" | "weeks" | "months" | "years";
 
@@ -116,11 +120,13 @@ interface DashboardData {
 }
 
 interface AdminDashboardProps {
+  currentUser?: any;
   onNavigateToOp?: (opId: string) => void;
   onNavigateToSector?: (sectorCode: string) => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  currentUser,
   onNavigateToOp,
   onNavigateToSector,
 }) => {
@@ -130,6 +136,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+  const [sheetOpId, setSheetOpId] = useState<string | null>(null);
+  const [printOpId, setPrintOpId] = useState<string | null>(null);
 
   // Filtros de busca no pipeline
   const [searchPipeline, setSearchPipeline] = useState("");
@@ -159,6 +167,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   useEffect(() => {
     loadDashboardData(period);
+  }, [period]);
+
+  useEffect(() => {
+    const socket = getSocket();
+    const handleLiveUpdate = () => {
+      loadDashboardData(period, true);
+    };
+    socket.on("op_tracking_updated", handleLiveUpdate);
+    socket.on("batch_moved", handleLiveUpdate);
+    socket.on("batch_split", handleLiveUpdate);
+    socket.on("op_subdivided", handleLiveUpdate);
+    socket.on("op_batches_renumbered", handleLiveUpdate);
+    return () => {
+      socket.off("op_tracking_updated", handleLiveUpdate);
+      socket.off("batch_moved", handleLiveUpdate);
+      socket.off("batch_split", handleLiveUpdate);
+      socket.off("op_subdivided", handleLiveUpdate);
+      socket.off("op_batches_renumbered", handleLiveUpdate);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [period]);
 
   // Filtragem do Pipeline de Pedidos
@@ -1030,9 +1058,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <tr className="bg-slate-900/90 border-b border-slate-800">
                           <td colSpan={7} className="p-3 pl-8">
                             <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
-                              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block mb-2">
-                                Lotes e Sublotes da {op.opNumber}:
-                              </span>
+                              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                                  Lotes e Sublotes da {op.opNumber}:
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSheetOpId(op.id);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-sky-950 hover:bg-sky-900 border border-sky-800 px-2.5 py-1 text-[11px] font-semibold text-sky-300 transition"
+                                  >
+                                    <Eye className="h-3.5 w-3.5" />
+                                    Ficha Universal
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setPrintOpId(op.id);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-500/40 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:text-white transition"
+                                  >
+                                    <Printer className="h-3.5 w-3.5" />
+                                    Imprimir Ficha da OP
+                                  </button>
+                                </div>
+                              </div>
                               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
                                 {op.batches.map((b) => (
                                   <div
@@ -1149,6 +1203,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           )}
         </div>
       </div>
+
+      {/* MODAIS DE FICHA UNIVERSAL E IMPRESSÃO A4 DA OP */}
+      <UniversalOrderSheetModal
+        isOpen={Boolean(sheetOpId)}
+        onClose={() => setSheetOpId(null)}
+        opId={sheetOpId || undefined}
+        currentUser={currentUser}
+      />
+
+      <OpPrintSheetModal
+        isOpen={Boolean(printOpId)}
+        onClose={() => setPrintOpId(null)}
+        opId={printOpId || undefined}
+      />
     </div>
   );
 };
