@@ -41,9 +41,9 @@ export function MandatoryUpdateOverlay({
     >
       <div className="w-full max-w-lg rounded-2xl border border-sky-500/40 bg-slate-900 p-6 sm:p-7 shadow-2xl space-y-5">
         <div className="flex items-start gap-4">
-          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-black border border-slate-700 p-1.5 shadow-inner">
+          <div className="pcp-keep-dark flex h-14 w-14 shrink-0 items-center justify-center rounded-xl overflow-hidden border border-slate-700 shadow-inner">
             <img
-              src="/logo-pcp.svg"
+              src="/logo-pcp-v2.png"
               alt="Labella Sports PCP Industrial"
               className="h-full w-full object-contain"
             />

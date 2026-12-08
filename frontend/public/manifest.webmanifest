@@ -1,0 +1,35 @@
+{
+  "name": "PCP Industrial | Labella Sports",
+  "short_name": "PCP Industrial",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/favicon-24x24-v5.png",
+      "sizes": "24x24",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon-30x30-v5.png",
+      "sizes": "30x30",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon-32x32-v5.png",
+      "sizes": "32x32",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon-36x36-v5.png",
+      "sizes": "36x36",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon-48x48-v5.png",
+      "sizes": "48x48",
+      "type": "image/png"
+    }
+  ]
+}

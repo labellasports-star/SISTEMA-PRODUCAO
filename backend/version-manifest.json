@@ -9,5 +9,5 @@
   "trustedSignerThumbprint": "",
   "trustedSignerSubject": "",
   "pendingAutoExeReason": "Assinatura digital Authenticode pendente: o instalador v2.2.0 permanece com instalação manual sem bloquear estações já instaladas (v2.1.0 atualiza a interface web automaticamente). A distribuição automática do executável permanece bloqueada por segurança até emissão de certificado Code Signing confiável nas estações.",
-  "publishedAt": "2026-12-04T15:20:00.000Z"
+  "publishedAt": "2026-12-08T14:25:00.000Z"
 }

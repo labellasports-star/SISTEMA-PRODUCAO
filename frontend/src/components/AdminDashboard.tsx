@@ -1074,17 +1074,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     <Eye className="h-3.5 w-3.5" />
                                     Ficha Universal
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setPrintOpId(op.id);
-                                    }}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-500/40 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:text-white transition"
-                                  >
-                                    <Printer className="h-3.5 w-3.5" />
-                                    Imprimir Ficha da OP
-                                  </button>
+                                  {(op as any).canPrintSheet && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setPrintOpId(op.id);
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-500/40 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:text-white transition"
+                                    >
+                                      <Printer className="h-3.5 w-3.5" />
+                                      {(op as any).printDocumentStatus === "PEDIDO APROVADO"
+                                        ? "Imprimir Ficha da OP"
+                                        : "Imprimir Ficha (Orçamento)"}
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
@@ -1216,6 +1220,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         isOpen={Boolean(printOpId)}
         onClose={() => setPrintOpId(null)}
         opId={printOpId || undefined}
+        currentUser={currentUser}
       />
     </div>
   );

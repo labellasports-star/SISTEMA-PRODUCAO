@@ -262,32 +262,295 @@ export function canGestorAccessQuotation(
 }
 
 /**
- * Verifica se o usuário possui permissão para IMPRIMIR a Ficha de Ordem de Produção (OP).
- * Disponível para:
- * - ADMIN (todas as OPs)
- * - GESTOR Geral (todas as OPs)
- * - GESTOR Restrito (apenas OPs vinculadas aos seus setores autorizados)
- * - VENDEDOR (apenas suas próprias OPs, mesmo após envio ao SAC Interno)
- * - Usuários autorizados da Pré-Venda / Vendas (OPERADOR vinculado a PRE_VENDA ou VENDAS)
+ * Verifica se o perfil do usuário tem permissão para consultar valores financeiros de pedidos.
+ * Operadores de chão de fábrica / pré-venda e designers não visualizam valores comerciais.
  */
-export function canUserPrintOpSheet(
-  user: SectorScopedUser | null | undefined,
-  op: {
-    quotation?: { sellerId?: string | null } | null;
-    batches?: BatchSectorRef[];
-  }
-): boolean {
+export function canUserViewOrderValues(user?: SectorScopedUser | null): boolean {
   if (!user) return false;
+  return user.role === "ADMIN" || user.role === "GESTOR" || user.role === "VENDEDOR";
+}
+
+export interface OpReviewCheckInput {
+  id?: string | null;
+  status?: string | null;
+  sacApprovalStatus?: string | null;
+  sacReviewedById?: string | null;
+  sacReviewedAt?: Date | string | null;
+  sacReviewedBy?: {
+    id?: string | null;
+    name?: string | null;
+    role?: string | null;
+    sector?: { code?: string | null } | null;
+    sectorCode?: string | null;
+    userSectors?: Array<{ sector?: { code?: string | null } | null }> | null;
+  } | null;
+}
+
+/**
+ * Verifica se a revisão da ficha da OP foi formalmente concluída e persistida no fluxo do SAC Interno.
+ * - A autorização do revisor é validada no momento da ação (`POST /api/sac/:opId/approve`).
+ * - Uma vez persistida com autoria (`sacReviewedById`) e data (`sacReviewedAt`), a revisão permanece válida
+ *   e atribuída à mesma conta mesmo que o revisor mude de setor, mude de perfil ou seja desativado depois.
+ * - Registros antigos incompletos (sem autoria ou sem data) permanecem como "ORÇAMENTO" até confirmação normal no SAC.
+ */
+export function isOpReviewedByAuthorizedUser(op?: OpReviewCheckInput | null): boolean {
+  if (!op) return false;
+  if (op.status === "CANCELLED") return false;
+  if (op.sacApprovalStatus !== "APPROVED") return false;
+  if (!op.sacReviewedById || !String(op.sacReviewedById).trim()) return false;
+  if (!op.sacReviewedAt) return false;
+
+  const parsedDate =
+    op.sacReviewedAt instanceof Date ? op.sacReviewedAt : new Date(op.sacReviewedAt);
+  if (Number.isNaN(parsedDate.getTime())) return false;
+
+  return true;
+}
+
+export interface ProductionOrderAccessInput {
+  id?: string | null;
+  status?: string | null;
+  sacApprovalStatus?: string | null;
+  sacReviewedById?: string | null;
+  quotation?: {
+    sellerId?: string | null;
+    designerId?: string | null;
+    status?: string | null;
+  } | null;
+  batches?: BatchSectorRef[];
+}
+
+/**
+ * Regra única de escopo de acesso para CONSULTA e IMPRESSÃO de uma Ordem de Produção (OP).
+ * Aplicada igualmente na interface e nas rotas de Ficha Universal e Impressão.
+ * O acesso ao painel de Rastreio Geral sozinho NÃO concede acesso à ficha completa, anexos, impressão ou valores.
+ */
+export function canUserAccessProductionOrderSheet(
+  user: SectorScopedUser | null | undefined,
+  op: ProductionOrderAccessInput | null | undefined
+): boolean {
+  if (!user || !op) return false;
   if (user.role === "ADMIN") return true;
+
   if (user.role === "GESTOR") {
     return canGestorAccessProductionOrder(user, op.batches || []);
   }
+
   if (user.role === "VENDEDOR") {
     return Boolean(op.quotation?.sellerId && op.quotation.sellerId === user.id);
   }
+
+  if (user.role === "DESIGNER") {
+    if (!op.quotation) return false;
+    return Boolean(
+      (op.quotation.status && DESIGN_ACCESS_STATUSES.includes(op.quotation.status)) ||
+        (op.quotation.designerId && op.quotation.designerId === user.id)
+    );
+  }
+
   if (user.role === "OPERADOR") {
     const normCode = normalizeSectorCode(user.sectorCode || user.sector?.code);
-    return normCode === "PRE_VENDA" || normCode === "VENDAS";
+    if (normCode === "PRE_VENDA" || normCode === "VENDAS") {
+      return true;
+    }
+    if (normCode === "SAC_INTERNO") {
+      const hasSacBatch = (op.batches || []).some((b) => isBatchInAuthorizedSector(user, b));
+      if (hasSacBatch) return true;
+      if (op.sacApprovalStatus === "PENDING_REVIEW" || op.sacApprovalStatus === "REJECTED") {
+        return true;
+      }
+      if (op.sacReviewedById && op.sacReviewedById === user.id) {
+        return true;
+      }
+      return false;
+    }
+    // Operadores de setores fabris (Pré-Diagramação até Expedição):
+    // apenas OPs com ao menos um lote atualmente no seu setor ou atribuído a esta conta.
+    return (op.batches || []).some(
+      (b) => isBatchInAuthorizedSector(user, b) || (b.assignedOperatorId && b.assignedOperatorId === user.id)
+    );
   }
+
   return false;
+}
+
+export interface QuotationAccessInput {
+  id?: string | null;
+  status?: string | null;
+  sellerId?: string | null;
+  designerId?: string | null;
+  productionOrder?: ProductionOrderAccessInput | null;
+}
+
+/**
+ * Regra única de escopo de acesso para CONSULTA e IMPRESSÃO de uma Cotação/Orçamento (pré-OP ou convertida).
+ */
+export function canUserAccessQuotationSheet(
+  user: SectorScopedUser | null | undefined,
+  quotation: QuotationAccessInput | null | undefined
+): boolean {
+  if (!user || !quotation) return false;
+  if (user.role === "ADMIN") return true;
+
+  if (user.role === "GESTOR") {
+    return canGestorAccessQuotation(user, quotation);
+  }
+
+  if (user.role === "VENDEDOR") {
+    return Boolean(quotation.sellerId && quotation.sellerId === user.id);
+  }
+
+  if (user.role === "DESIGNER") {
+    return Boolean(
+      (quotation.status && DESIGN_ACCESS_STATUSES.includes(quotation.status)) ||
+        (quotation.designerId && quotation.designerId === user.id)
+    );
+  }
+
+  if (user.role === "OPERADOR") {
+    const normCode = normalizeSectorCode(user.sectorCode || user.sector?.code);
+    if (normCode === "PRE_VENDA" || normCode === "VENDAS") {
+      return true;
+    }
+    if (quotation.productionOrder) {
+      return canUserAccessProductionOrderSheet(user, {
+        ...quotation.productionOrder,
+        quotation: {
+          sellerId: quotation.sellerId,
+          designerId: quotation.designerId,
+          status: quotation.status,
+        },
+      });
+    }
+    return false;
+  }
+
+  return false;
+}
+
+/**
+ * Compatibilidade: permissão de impressão da OP acompanha exatamente o escopo de consulta da ficha.
+ */
+export function canUserPrintOpSheet(
+  user: SectorScopedUser | null | undefined,
+  op: ProductionOrderAccessInput
+): boolean {
+  return canUserAccessProductionOrderSheet(user, op);
+}
+
+export interface OpPrintEligibilityResult {
+  allowed: boolean;
+  hasRolePermission: boolean;
+  isReviewed: boolean;
+  documentStatus: "PEDIDO APROVADO" | "ORÇAMENTO";
+  canIncludeValue: boolean;
+  code?: "CANCELLED" | "FORBIDDEN_ROLE";
+  reason?: string;
+}
+
+/**
+ * Validação de impressão da Ficha da OP:
+ * - Libera para qualquer conta com permissão de acesso à ficha dentro do seu escopo.
+ * - A revisão do SAC Interno NÃO bloqueia a impressão: define a identificação
+ *   como "ORÇAMENTO" (antes da confirmação ou registro incompleto) ou "PEDIDO APROVADO" (após confirmação).
+ */
+export function getOpPrintEligibility(
+  user: SectorScopedUser | null | undefined,
+  op: (OpReviewCheckInput & ProductionOrderAccessInput) | null | undefined
+): OpPrintEligibilityResult {
+  const canIncludeValue = canUserViewOrderValues(user);
+  const isReviewed = isOpReviewedByAuthorizedUser(op);
+  const documentStatus: "PEDIDO APROVADO" | "ORÇAMENTO" = isReviewed ? "PEDIDO APROVADO" : "ORÇAMENTO";
+
+  if (!op || !op.id || op.status === "CANCELLED") {
+    return {
+      allowed: false,
+      hasRolePermission: false,
+      isReviewed: false,
+      documentStatus: "ORÇAMENTO",
+      canIncludeValue,
+      code: "CANCELLED",
+      reason: "Impressão indisponível: esta Ordem de Produção está cancelada ou inexistente.",
+    };
+  }
+
+  const hasRolePermission = canUserAccessProductionOrderSheet(user, op);
+
+  if (!hasRolePermission) {
+    return {
+      allowed: false,
+      hasRolePermission: false,
+      isReviewed,
+      documentStatus,
+      canIncludeValue,
+      code: "FORBIDDEN_ROLE",
+      reason:
+        "Acesso negado: Você não possui permissão no seu escopo de setores para acessar ou imprimir esta ficha.",
+    };
+  }
+
+  return {
+    allowed: true,
+    hasRolePermission: true,
+    isReviewed,
+    documentStatus,
+    canIncludeValue,
+  };
+}
+
+/**
+ * Validação de impressão para Cotação/Orçamento (antes ou depois de virar OP):
+ * - Antes de virar OP: liberada para quem tem acesso à cotação, sempre identificada como "ORÇAMENTO".
+ * - Após virar OP: segue exatamente `getOpPrintEligibility` (ORÇAMENTO até revisão confirmada no SAC -> PEDIDO APROVADO).
+ */
+export function getQuotationPrintEligibility(
+  user: SectorScopedUser | null | undefined,
+  quotation: (QuotationAccessInput & { productionOrder?: (OpReviewCheckInput & ProductionOrderAccessInput) | null }) | null | undefined
+): OpPrintEligibilityResult {
+  const canIncludeValue = canUserViewOrderValues(user);
+
+  if (!quotation || !quotation.id) {
+    return {
+      allowed: false,
+      hasRolePermission: false,
+      isReviewed: false,
+      documentStatus: "ORÇAMENTO",
+      canIncludeValue,
+      code: "FORBIDDEN_ROLE",
+      reason: "Orçamento / Pré-Venda não encontrado.",
+    };
+  }
+
+  if (quotation.productionOrder && quotation.productionOrder.status !== "CANCELLED") {
+    return getOpPrintEligibility(user, {
+      ...quotation.productionOrder,
+      quotation: {
+        sellerId: quotation.sellerId,
+        designerId: quotation.designerId,
+        status: quotation.status,
+      },
+    });
+  }
+
+  const hasRolePermission = canUserAccessQuotationSheet(user, quotation);
+  if (!hasRolePermission) {
+    return {
+      allowed: false,
+      hasRolePermission: false,
+      isReviewed: false,
+      documentStatus: "ORÇAMENTO",
+      canIncludeValue,
+      code: "FORBIDDEN_ROLE",
+      reason:
+        "Acesso negado: Você não possui permissão no seu escopo de acesso para consultar ou imprimir este orçamento.",
+    };
+  }
+
+  return {
+    allowed: true,
+    hasRolePermission: true,
+    isReviewed: false,
+    documentStatus: "ORÇAMENTO",
+    canIncludeValue,
+  };
 }

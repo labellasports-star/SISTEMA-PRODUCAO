@@ -7,6 +7,7 @@ import { generateDigitalSignature } from "../utils/security.js";
 import { logAudit } from "../utils/audit.js";
 import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
 import { buildProductsSummaryFromItems } from "./quotations.routes.js";
+import { buildFullOpAllocations, serializeBatchComposition } from "../utils/batchComposition.js";
 import { io } from "../server.js";
 
 export const conversionRouter = Router();
@@ -176,13 +177,18 @@ conversionRouter.post(
           },
         });
 
-        // 2. Criar o primeiro lote da OP com saldo integral
+        // 2. Criar o primeiro lote da OP com saldo integral e composição exata vinculada aos itens da ficha
+        const initialCompositionJson =
+          Array.isArray(quotation.items) && quotation.items.length > 0
+            ? serializeBatchComposition(buildFullOpAllocations(quotation.items), quotation.items)
+            : null;
         const batch = await tx.opBatch.create({
           data: {
             batchNumber,
             subdivisionCode: "1/1",
             productionOrderId: op.id,
             quantity: quotation.totalQuantity,
+            sizeGridJson: initialCompositionJson,
             currentSectorId: sacSector.id,
             batchStatus: "WAITING",
           },

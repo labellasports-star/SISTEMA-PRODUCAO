@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
@@ -45,17 +46,59 @@ namespace LabellaSports.PCPIndustrial
         {
             try
             {
+                Icon embedded = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (embedded != null)
+                {
+                    return embedded;
+                }
+                string iconFileV5 = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app-v5.ico");
+                if (File.Exists(iconFileV5))
+                {
+                    return new Icon(iconFileV5);
+                }
+                string iconFileV4 = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app-v4.ico");
+                if (File.Exists(iconFileV4))
+                {
+                    return new Icon(iconFileV4);
+                }
+                string iconFileV3 = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app-v3.ico");
+                if (File.Exists(iconFileV3))
+                {
+                    return new Icon(iconFileV3);
+                }
+                string iconFileV2 = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app-v2.ico");
+                if (File.Exists(iconFileV2))
+                {
+                    return new Icon(iconFileV2);
+                }
                 string iconFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app.ico");
                 if (File.Exists(iconFile))
                 {
                     return new Icon(iconFile);
                 }
-                return Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                return null;
             }
             catch
             {
                 return null;
             }
+        }
+
+        public static string ResolveOfficialIconPath()
+        {
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string[] candidates = new string[]
+            {
+                Path.Combine(baseDir, "app-v5.ico"),
+                Path.Combine(baseDir, "app-v4.ico"),
+                Path.Combine(baseDir, "app-v3.ico"),
+                Path.Combine(baseDir, "app.ico")
+            };
+            foreach (string c in candidates)
+            {
+                if (File.Exists(c)) return c;
+            }
+            return null;
         }
 
         public static Image LoadOfficialLogoImage(int size)
@@ -1406,6 +1449,9 @@ namespace LabellaSports.PCPIndustrial
 
                 if (!string.IsNullOrEmpty(edgePath) && File.Exists(edgePath))
                 {
+                    // Captura HWNDs ja existentes antes de iniciar esta instancia isolada do Edge --app
+                    HashSet<IntPtr> preExistingHwnds = EdgeWindowIconEnforcer.SnapshotVisibleChromeWindows();
+
                     // Perfil isolado por abertura + desativação de restauração de sessão e de execução em segundo plano:
                     // garante novo login ao fechar pelo X (mesmo com outras janelas do Edge abertas) ou reiniciar o PC,
                     // mantendo a sessão intacta em F5, minimizar, troca de tela e bloqueio do Windows.
@@ -1414,7 +1460,16 @@ namespace LabellaSports.PCPIndustrial
                         targetUrl,
                         isolatedRunProfile
                     );
-                    Process.Start(edgePath, args);
+                    Process edgeProc = Process.Start(edgePath, args);
+
+                    // Limpa perfis antigos ja encerrados antes de monitorar esta janela
+                    CleanupStaleLaunchProfilesExcept(currentFolderName);
+
+                    // Aplica e mantem o icone nativo em alta resolucao (.ico) diretamente no HWND do Edge --app
+                    // (evitando que o Edge reduza o favicon para 16x16 e amplie borrado na barra de tarefas)
+                    // e configura AppUserModelID + RelaunchIconResource para unificar e permitir fixacao nitida.
+                    EdgeWindowIconEnforcer.AttachAndMaintainCrispTaskbarIcon(edgeProc, preExistingHwnds, isolatedRunProfile);
+                    return;
                 }
                 else
                 {
@@ -1516,6 +1571,391 @@ namespace LabellaSports.PCPIndustrial
                 try { return Convert.ToInt64(val); } catch { }
             }
             return 0;
+        }
+    }
+
+    internal static class EdgeWindowIconEnforcer
+    {
+        public const string AppUserModelId = "LabellaSports.PCPIndustrial";
+
+        private const uint WM_GETICON = 0x007F;
+        private const uint WM_SETICON = 0x0080;
+        private const uint IMAGE_ICON = 1;
+        private const uint LR_LOADFROMFILE = 0x00000010;
+        private const uint SMTO_ABORTIFHUNG = 0x0002;
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr LoadImage(IntPtr hInst, string lpszName, uint uType, int cxDesired, int cyDesired, uint fuLoad);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SendMessageTimeout(
+            IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam,
+            uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        private static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
+
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
+        private struct PROPERTYKEY
+        {
+            public Guid fmtid;
+            public uint pid;
+            public PROPERTYKEY(Guid g, uint p) { fmtid = g; pid = p; }
+        }
+
+        [StructLayout(LayoutKind.Explicit, Size = 24)]
+        private struct PROPVARIANT
+        {
+            [FieldOffset(0)] public ushort vt;
+            [FieldOffset(8)] public IntPtr pointerValue;
+            [FieldOffset(16)] public ulong reservedTail;
+        }
+
+        [ComImport]
+        [Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPropertyStore
+        {
+            int GetCount(out uint cProps);
+            int GetAt(uint iProp, out PROPERTYKEY pkey);
+            int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+            int SetValue(ref PROPERTYKEY key, ref PROPVARIANT pv);
+            int Commit();
+        }
+
+        [DllImport("shell32.dll", SetLastError = true)]
+        private static extern int SHGetPropertyStoreForWindow(
+            IntPtr hwnd,
+            ref Guid iid,
+            [MarshalAs(UnmanagedType.Interface)] out IPropertyStore propertyStore);
+
+        [DllImport("ole32.dll")]
+        private static extern int PropVariantClear(ref PROPVARIANT pvar);
+
+        private static readonly Guid FMTID_AppUserModel = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
+        private static readonly PROPERTYKEY PKEY_AppUserModel_RelaunchCommand = new PROPERTYKEY(FMTID_AppUserModel, 2);
+        private static readonly PROPERTYKEY PKEY_AppUserModel_RelaunchIconResource = new PROPERTYKEY(FMTID_AppUserModel, 3);
+        private static readonly PROPERTYKEY PKEY_AppUserModel_RelaunchDisplayNameResource = new PROPERTYKEY(FMTID_AppUserModel, 4);
+        private static readonly PROPERTYKEY PKEY_AppUserModel_ID = new PROPERTYKEY(FMTID_AppUserModel, 5);
+
+        public static HashSet<IntPtr> SnapshotVisibleChromeWindows()
+        {
+            var set = new HashSet<IntPtr>();
+            try
+            {
+                EnumWindows((h, l) =>
+                {
+                    if (!IsWindowVisible(h)) return true;
+                    var cls = new StringBuilder(64);
+                    GetClassName(h, cls, cls.Capacity);
+                    if (string.Equals(cls.ToString(), "Chrome_WidgetWin_1", StringComparison.OrdinalIgnoreCase))
+                    {
+                        set.Add(h);
+                    }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+            return set;
+        }
+
+        private static IntPtr FindSpawnedEdgeWindow(int expectedPid, HashSet<IntPtr> preExisting)
+        {
+            IntPtr byPid = IntPtr.Zero;
+            IntPtr byNewTitle = IntPtr.Zero;
+            try
+            {
+                EnumWindows((h, l) =>
+                {
+                    if (!IsWindowVisible(h)) return true;
+                    var cls = new StringBuilder(64);
+                    GetClassName(h, cls, cls.Capacity);
+                    if (!string.Equals(cls.ToString(), "Chrome_WidgetWin_1", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+
+                    uint pid;
+                    GetWindowThreadProcessId(h, out pid);
+                    if (expectedPid > 0 && (int)pid == expectedPid)
+                    {
+                        byPid = h;
+                        return false;
+                    }
+
+                    if (preExisting != null && !preExisting.Contains(h))
+                    {
+                        var title = new StringBuilder(256);
+                        GetWindowText(h, title, title.Capacity);
+                        string t = title.ToString();
+                        if (t.IndexOf("PCP Industrial", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            byNewTitle = h;
+                        }
+                    }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+            return byPid != IntPtr.Zero ? byPid : byNewTitle;
+        }
+
+        private static int ReadEffectiveDpi(IntPtr hwnd)
+        {
+            try
+            {
+                uint d = GetDpiForWindow(hwnd);
+                if (d >= 72 && d <= 480) return (int)d;
+            }
+            catch { }
+            try
+            {
+                IntPtr hdc = GetDC(IntPtr.Zero);
+                if (hdc != IntPtr.Zero)
+                {
+                    int dpiX = GetDeviceCaps(hdc, 88);
+                    ReleaseDC(IntPtr.Zero, hdc);
+                    if (dpiX >= 72 && dpiX <= 480) return dpiX;
+                }
+            }
+            catch { }
+            return 96;
+        }
+
+        private static void ResolveTaskbarIconSizesForDpi(int dpi, out int bigPx, out int smallPx)
+        {
+            // Tamanhos exatos da barra de tarefas do Windows por escala DPI (casando 1:1 com os frames do app.ico!)
+            // 100% (96)  -> 24px (taskbar) / 16px (titulo)
+            // 125% (120) -> 30px (taskbar) / 24px (titulo -> ou 20px, frame 24 nitido)
+            // 150% (144) -> 36px (taskbar) / 24px (titulo)
+            // >=175%     -> 48px (taskbar) / 32px (titulo)
+            if (dpi <= 108)
+            {
+                bigPx = 24;
+                smallPx = 16;
+            }
+            else if (dpi <= 132)
+            {
+                bigPx = 30;
+                smallPx = 24;
+            }
+            else if (dpi <= 156)
+            {
+                bigPx = 36;
+                smallPx = 24;
+            }
+            else
+            {
+                bigPx = 48;
+                smallPx = 32;
+            }
+        }
+
+        private static void SetPropString(IPropertyStore store, PROPERTYKEY key, string value)
+        {
+            var pv = new PROPVARIANT();
+            pv.vt = 31; // VT_LPWSTR
+            pv.pointerValue = Marshal.StringToCoTaskMemUni(value ?? "");
+            try
+            {
+                store.SetValue(ref key, ref pv);
+            }
+            finally
+            {
+                try { PropVariantClear(ref pv); } catch { }
+            }
+        }
+
+        private static void ApplyWindowPropertyStore(IntPtr hwnd, string icoPath)
+        {
+            try
+            {
+                Guid iid = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99");
+                IPropertyStore store;
+                int hr = SHGetPropertyStoreForWindow(hwnd, ref iid, out store);
+                if (hr == 0 && store != null)
+                {
+                    try
+                    {
+                        string exePath = Application.ExecutablePath;
+                        SetPropString(store, PKEY_AppUserModel_ID, AppUserModelId);
+                        SetPropString(store, PKEY_AppUserModel_RelaunchCommand, "\"" + exePath + "\"");
+                        SetPropString(store, PKEY_AppUserModel_RelaunchDisplayNameResource, "PCP Industrial - Labella Sports");
+                        if (!string.IsNullOrEmpty(icoPath) && File.Exists(icoPath))
+                        {
+                            SetPropString(store, PKEY_AppUserModel_RelaunchIconResource, icoPath + ",0");
+                        }
+                        store.Commit();
+                    }
+                    finally
+                    {
+                        Marshal.ReleaseComObject(store);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void EnforceIconsIfChanged(IntPtr hwnd, IntPtr hBig, IntPtr hSmall)
+        {
+            IntPtr curBig, curSmall, dummy;
+            if (hBig != IntPtr.Zero)
+            {
+                if (SendMessageTimeout(hwnd, WM_GETICON, new IntPtr(1), IntPtr.Zero, SMTO_ABORTIFHUNG, 300, out curBig) != IntPtr.Zero)
+                {
+                    if (curBig != hBig)
+                    {
+                        SendMessageTimeout(hwnd, WM_SETICON, new IntPtr(1), hBig, SMTO_ABORTIFHUNG, 500, out dummy);
+                    }
+                }
+            }
+            if (hSmall != IntPtr.Zero)
+            {
+                if (SendMessageTimeout(hwnd, WM_GETICON, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 300, out curSmall) != IntPtr.Zero)
+                {
+                    if (curSmall != hSmall)
+                    {
+                        SendMessageTimeout(hwnd, WM_SETICON, IntPtr.Zero, hSmall, SMTO_ABORTIFHUNG, 500, out dummy);
+                    }
+                }
+            }
+        }
+
+        public static void AttachAndMaintainCrispTaskbarIcon(Process edgeProc, HashSet<IntPtr> preExistingHwnds, string isolatedRunProfile)
+        {
+            string icoPath = BrandingHelper.ResolveOfficialIconPath();
+            if (string.IsNullOrEmpty(icoPath) || !File.Exists(icoPath))
+            {
+                return;
+            }
+
+            // Ativa Per-Monitor DPI Awareness v2 apenas nesta thread de monitoramento (nao afeta caixas WinForms ja exibidas)
+            try { SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch { }
+
+            int expectedPid = 0;
+            try { if (edgeProc != null) expectedPid = edgeProc.Id; } catch { }
+
+            // Aguarda ate 15s pela abertura da janela principal do Edge --app
+            IntPtr hwnd = IntPtr.Zero;
+            var swWait = Stopwatch.StartNew();
+            while (swWait.ElapsedMilliseconds < 15000)
+            {
+                hwnd = FindSpawnedEdgeWindow(expectedPid, preExistingHwnds);
+                if (hwnd != IntPtr.Zero) break;
+                Thread.Sleep(120);
+            }
+
+            if (hwnd == IntPtr.Zero)
+            {
+                return;
+            }
+
+            ApplyWindowPropertyStore(hwnd, icoPath);
+
+            IntPtr hBig = IntPtr.Zero;
+            IntPtr hSmall = IntPtr.Zero;
+            int currentBigPx = 0;
+            int currentSmallPx = 0;
+
+            try
+            {
+                var swLife = Stopwatch.StartNew();
+                while (IsWindow(hwnd))
+                {
+                    int dpi = ReadEffectiveDpi(hwnd);
+                    int wantBig, wantSmall;
+                    ResolveTaskbarIconSizesForDpi(dpi, out wantBig, out wantSmall);
+
+                    if (wantBig != currentBigPx || hBig == IntPtr.Zero)
+                    {
+                        IntPtr nextBig = LoadImage(IntPtr.Zero, icoPath, IMAGE_ICON, wantBig, wantBig, LR_LOADFROMFILE);
+                        if (nextBig != IntPtr.Zero)
+                        {
+                            IntPtr oldBig = hBig;
+                            hBig = nextBig;
+                            currentBigPx = wantBig;
+                            IntPtr dummy;
+                            SendMessageTimeout(hwnd, WM_SETICON, new IntPtr(1), hBig, SMTO_ABORTIFHUNG, 500, out dummy);
+                            if (oldBig != IntPtr.Zero) DestroyIcon(oldBig);
+                        }
+                    }
+
+                    if (wantSmall != currentSmallPx || hSmall == IntPtr.Zero)
+                    {
+                        IntPtr nextSmall = LoadImage(IntPtr.Zero, icoPath, IMAGE_ICON, wantSmall, wantSmall, LR_LOADFROMFILE);
+                        if (nextSmall != IntPtr.Zero)
+                        {
+                            IntPtr oldSmall = hSmall;
+                            hSmall = nextSmall;
+                            currentSmallPx = wantSmall;
+                            IntPtr dummy;
+                            SendMessageTimeout(hwnd, WM_SETICON, IntPtr.Zero, hSmall, SMTO_ABORTIFHUNG, 500, out dummy);
+                            if (oldSmall != IntPtr.Zero) DestroyIcon(oldSmall);
+                        }
+                    }
+
+                    EnforceIconsIfChanged(hwnd, hBig, hSmall);
+
+                    // Primeiros 10s: checa rapido (150ms) porque o Edge sobrescreve o icone quando o favicon termina de baixar;
+                    // depois disso: 1000ms (0% CPU, mas recupera instantaneamente apos qualquer F5!)
+                    Thread.Sleep(swLife.ElapsedMilliseconds < 10000 ? 150 : 1000);
+                }
+            }
+            catch { }
+            finally
+            {
+                if (hBig != IntPtr.Zero) { try { DestroyIcon(hBig); } catch { } }
+                if (hSmall != IntPtr.Zero) { try { DestroyIcon(hSmall); } catch { } }
+
+                // Ao fechar a janela do PCP Industrial, remove o perfil efemero desta sessao
+                if (!string.IsNullOrEmpty(isolatedRunProfile))
+                {
+                    try
+                    {
+                        Thread.Sleep(500);
+                        if (Directory.Exists(isolatedRunProfile))
+                        {
+                            Directory.Delete(isolatedRunProfile, true);
+                        }
+                    }
+                    catch { }
+                }
+            }
         }
     }
 }

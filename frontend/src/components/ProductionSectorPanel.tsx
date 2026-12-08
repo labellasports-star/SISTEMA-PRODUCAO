@@ -61,6 +61,18 @@ export function ProductionSectorPanel({
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [isDiagramModalOpen, setIsDiagramModalOpen] = useState(false);
   const [isSplitModalOpen, setIsSplitModalOpen] = useState(false);
+  const [splitLoadingItems, setSplitLoadingItems] = useState(false);
+  const [splitSourceCompositionStatus, setSplitSourceCompositionStatus] = useState<"COMPLETE" | "INCOMPLETE">("INCOMPLETE");
+  const [splitAvailableItems, setSplitAvailableItems] = useState<Array<{
+    quotationItemId: string;
+    availableQuantity: number;
+    productModel: string;
+    gender: string;
+    size: string;
+    customName: string | null;
+    customNumber: string | null;
+  }>>([]);
+  const [splitSelectedQtyByItem, setSplitSelectedQtyByItem] = useState<Record<string, number>>({});
   const [isSheetModalOpen, setIsSheetModalOpen] = useState(false);
   const [selectedSheetBatchId, setSelectedSheetBatchId] = useState<string | null>(null);
 
@@ -310,23 +322,81 @@ export function ProductionSectorPanel({
     }
   };
 
-  const handleOpenSplitModal = (batch: any) => {
+  const handleOpenSplitModal = async (batch: any) => {
     setSelectedBatch(batch);
     setSplitQty(Math.floor(batch.quantity / 2) || 1);
     setSplitNotes("");
+    setSplitAvailableItems([]);
+    setSplitSelectedQtyByItem({});
+    setSplitSourceCompositionStatus("INCOMPLETE");
     setIsSplitModalOpen(true);
+
+    setSplitLoadingItems(true);
+    try {
+      const sheetData = await api.getUniversalSheetByBatch(batch.id);
+      const matchedBatch = (sheetData?.batches || []).find((b: any) => b.id === batch.id);
+      const allItems = sheetData?.quotation?.items || sheetData?.items || [];
+      const itemMap = new Map<string, any>(allItems.map((it: any) => [String(it.id), it]));
+
+      if (
+        matchedBatch?.compositionStatus === "COMPLETE" &&
+        Array.isArray(matchedBatch.compositionAllocations) &&
+        matchedBatch.compositionAllocations.length > 0
+      ) {
+        const list = matchedBatch.compositionAllocations
+          .map((alloc: any) => {
+            const it = itemMap.get(String(alloc.quotationItemId));
+            if (!it) return null;
+            return {
+              quotationItemId: String(alloc.quotationItemId),
+              availableQuantity: Number(alloc.quantity || 0),
+              productModel: it.isCustomModel && it.customModelName ? it.customModelName : it.productModel,
+              gender: it.gender,
+              size: it.size,
+              customName: it.customName || null,
+              customNumber: it.customNumber !== null && it.customNumber !== undefined ? String(it.customNumber) : null,
+            };
+          })
+          .filter(Boolean);
+        setSplitAvailableItems(list);
+        setSplitSourceCompositionStatus("COMPLETE");
+        setSplitQty(0);
+      }
+    } catch (err) {
+      console.error("Erro ao carregar composição do lote para fracionamento:", err);
+    } finally {
+      setSplitLoadingItems(false);
+    }
   };
 
   const handleConfirmSplit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (splitQty >= selectedBatch.quantity) {
-      alert(`A quantidade fracionada deve ser menor que ${selectedBatch.quantity}.`);
+    const useAllocations =
+      splitSourceCompositionStatus === "COMPLETE" && splitAvailableItems.length > 0;
+
+    const allocations = useAllocations
+      ? Object.entries(splitSelectedQtyByItem)
+          .filter(([, q]) => Number(q) > 0)
+          .map(([quotationItemId, quantity]) => ({ quotationItemId, quantity: Number(quantity) }))
+      : undefined;
+
+    const effectiveSplitQty = useAllocations
+      ? (allocations || []).reduce((acc, a) => acc + a.quantity, 0)
+      : Number(splitQty);
+
+    if (effectiveSplitQty < 1 || effectiveSplitQty >= selectedBatch.quantity) {
+      alert(
+        useAllocations
+          ? `Selecione entre 1 e ${selectedBatch.quantity - 1} peça(s) para compor o novo lote.`
+          : `A quantidade fracionada deve ser entre 1 e ${selectedBatch.quantity - 1}.`
+      );
       return;
     }
     try {
       await api.splitProductionBatch(selectedBatch.id, {
-        splitQuantity: Number(splitQty),
+        splitQuantity: effectiveSplitQty,
         notes: splitNotes,
+        allocations,
       });
       alert("Lote desmembrado com sucesso!");
       setIsSplitModalOpen(false);
@@ -1152,7 +1222,7 @@ export function ProductionSectorPanel({
       {/* MODAL DE DESMEMBRAMENTO DE LOTE PARCIAL */}
       {isSplitModalOpen && selectedBatch && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md rounded-2xl bg-slate-900 p-6 border border-purple-500/40 shadow-2xl">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-slate-900 p-6 border border-purple-500/40 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2 text-purple-400">
                 <Split className="h-5 w-5" />
@@ -1169,23 +1239,109 @@ export function ProductionSectorPanel({
                 <p><strong>Quantidade Total:</strong> {selectedBatch.quantity} peças</p>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-300">
-                  Quantidade a Fracionar para Novo Lote *
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  max={selectedBatch.quantity - 1}
-                  required
-                  value={splitQty}
-                  onChange={(e) => setSplitQty(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm font-bold text-white"
-                />
-                <span className="text-[11px] text-slate-400 mt-1 block">
-                  Restarão {selectedBatch.quantity - splitQty} peças no lote original.
-                </span>
-              </div>
+              {splitLoadingItems ? (
+                <div className="py-6 text-center text-xs text-slate-400">
+                  Carregando modelagens e personalizações do lote...
+                </div>
+              ) : splitSourceCompositionStatus === "COMPLETE" && splitAvailableItems.length > 0 ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-medium text-slate-300">
+                      Selecione as peças que irão para o novo lote *
+                    </label>
+                    <span className="text-xs font-mono font-bold text-purple-300">
+                      {Object.values(splitSelectedQtyByItem).reduce((a, b) => a + Number(b || 0), 0)} / {selectedBatch.quantity - 1} máx.
+                    </span>
+                  </div>
+                  <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-800 divide-y divide-slate-800 bg-slate-950/70">
+                    {splitAvailableItems.map((it) => {
+                      const chosen = Number(splitSelectedQtyByItem[it.quotationItemId] || 0);
+                      const isUnit = it.availableQuantity === 1;
+                      return (
+                        <div
+                          key={it.quotationItemId}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span className="font-semibold text-white">{it.productModel}</span>
+                            <span className="ml-1.5 text-slate-400">
+                              {it.gender} · <strong className="font-mono text-slate-200">{it.size}</strong>
+                            </span>
+                            {(it.customName || it.customNumber) && (
+                              <span className="ml-2 rounded bg-sky-500/15 border border-sky-500/30 px-1.5 py-0.5 text-[10px] font-mono font-bold text-sky-300">
+                                {it.customName || "—"} {it.customNumber ? `#${it.customNumber}` : ""}
+                              </span>
+                            )}
+                            {!isUnit && (
+                              <span className="ml-2 text-[10px] text-slate-400">
+                                (disp.: {it.availableQuantity})
+                              </span>
+                            )}
+                          </div>
+                          {isUnit ? (
+                            <input
+                              type="checkbox"
+                              checked={chosen === 1}
+                              onChange={(e) =>
+                                setSplitSelectedQtyByItem((prev) => ({
+                                  ...prev,
+                                  [it.quotationItemId]: e.target.checked ? 1 : 0,
+                                }))
+                              }
+                              className="h-4 w-4 accent-purple-500"
+                            />
+                          ) : (
+                            <input
+                              type="number"
+                              min={0}
+                              max={it.availableQuantity}
+                              value={chosen}
+                              onChange={(e) => {
+                                const val = Math.max(
+                                  0,
+                                  Math.min(it.availableQuantity, parseInt(e.target.value, 10) || 0)
+                                );
+                                setSplitSelectedQtyByItem((prev) => ({
+                                  ...prev,
+                                  [it.quotationItemId]: val,
+                                }));
+                              }}
+                              className="w-16 rounded bg-slate-900 border border-slate-700 px-2 py-1 text-right font-mono text-white"
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <span className="text-[11px] text-slate-400 block">
+                    Restarão{" "}
+                    {selectedBatch.quantity -
+                      Object.values(splitSelectedQtyByItem).reduce((a, b) => a + Number(b || 0), 0)}{" "}
+                    peça(s) no lote original.
+                  </span>
+                </div>
+              ) : (
+                <div>
+                  <p className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-300">
+                    Este lote antigo possui apenas quantidade total registrada (sem identificação individual de modelagens/personalizações).
+                  </p>
+                  <label className="block text-xs font-medium text-slate-300">
+                    Quantidade a Fracionar para Novo Lote *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max={selectedBatch.quantity - 1}
+                    required
+                    value={splitQty}
+                    onChange={(e) => setSplitQty(Number(e.target.value))}
+                    className="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm font-bold text-white"
+                  />
+                  <span className="text-[11px] text-slate-400 mt-1 block">
+                    Restarão {selectedBatch.quantity - splitQty} peças no lote original.
+                  </span>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-slate-300">Justificativa / Motivo</label>

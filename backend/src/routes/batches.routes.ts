@@ -21,6 +21,10 @@ import {
   runWithSqliteRetry,
   withOpBatchLock,
 } from "../utils/batchNumbering.js";
+import {
+  validateSplitAllocations,
+  validateSubdivisionAllocations,
+} from "../utils/batchComposition.js";
 import { io } from "../server.js";
 
 export const batchesRouter = Router();
@@ -33,10 +37,16 @@ const createBatchSchema = z.object({
   notes: z.string().optional(),
 });
 
+const allocationItemSchema = z.object({
+  quotationItemId: z.string().min(1, "Identificador do item da ficha é obrigatório."),
+  quantity: z.number().int().min(1, "A quantidade alocada do item deve ser no mínimo 1 peça."),
+});
+
 const splitBatchSchema = z.object({
   splitQuantity: z.number().int().min(1, "A quantidade desmembrada deve ser de no mínimo 1 peça."),
   pin: z.string().min(4, "PIN de 4 a 8 dígitos é obrigatório.").optional(),
   notes: z.string().optional(),
+  allocations: z.array(allocationItemSchema).optional(),
 });
 
 const subdivideOpSchema = z.object({
@@ -46,6 +56,7 @@ const subdivideOpSchema = z.object({
         quantity: z.number().int().min(1, "Cada sublote deve ter no mínimo 1 peça."),
         notes: z.string().optional(),
         sizeGrid: z.record(z.string(), z.number().int().min(0)).optional(),
+        allocations: z.array(allocationItemSchema).optional(),
       })
     )
     .min(2, "A OP deve ser desmembrada em no mínimo 2 sublotes."),
@@ -309,7 +320,7 @@ batchesRouter.post(
         });
       }
 
-      const { splitQuantity, pin, notes } = parseResult.data;
+      const { splitQuantity, pin, notes, allocations } = parseResult.data;
 
       if (pin) {
         const pinCheck = await assertAndVerifyUserPin(req.user!.id, pin);
@@ -335,7 +346,14 @@ batchesRouter.post(
               include: {
                 currentSector: true,
                 productionOrder: {
-                  include: { batches: true },
+                  include: {
+                    batches: true,
+                    quotation: {
+                      include: {
+                        items: { orderBy: { createdAt: "asc" } },
+                      },
+                    },
+                  },
                 },
               },
             });
@@ -363,10 +381,32 @@ batchesRouter.post(
             const remainingQty = sourceBatch.quantity - splitQuantity;
             const previousSourceQty = sourceBatch.quantity;
 
-            // Atualizar quantidade do lote de origem (preservando ID, histórico e QR codes)
+            // Resolver composição exata dos lotes quando o operador informou as peças separadas;
+            // sem seleção explícita de peças, limpamos a composição para nunca atribuir peças por estimativa.
+            let updatedSourceCompositionJson: string | null = null;
+            let newBatchCompositionJson: string | null = null;
+            if (Array.isArray(allocations) && allocations.length > 0) {
+              const splitValidation = validateSplitAllocations({
+                sourceBatch,
+                allBatches: sourceBatch.productionOrder.batches,
+                quotationItems: sourceBatch.productionOrder.quotation?.items || [],
+                splitQuantity,
+                requestedAllocations: allocations,
+              });
+              if (!splitValidation.ok || !splitValidation.remainingJson || !splitValidation.movedJson) {
+                throw new Error(`INVALID_SPLIT: ${splitValidation.error || "Alocação inválida."}`);
+              }
+              updatedSourceCompositionJson = splitValidation.remainingJson;
+              newBatchCompositionJson = splitValidation.movedJson;
+            }
+
+            // Atualizar quantidade e composição do lote de origem (preservando ID, histórico e QR codes)
             await tx.opBatch.update({
               where: { id: sourceBatch.id },
-              data: { quantity: remainingQty },
+              data: {
+                quantity: remainingQty,
+                sizeGridJson: updatedSourceCompositionJson,
+              },
             });
 
             // Criar novo sublote preservando ordem estrita de criação
@@ -375,6 +415,7 @@ batchesRouter.post(
                 batchNumber: `__pending__${crypto.randomUUID()}`,
                 productionOrderId: sourceBatch.productionOrderId,
                 quantity: splitQuantity,
+                sizeGridJson: newBatchCompositionJson,
                 currentSectorId: sourceBatch.currentSectorId,
                 batchStatus: sourceBatch.batchStatus,
                 parentBatchId: sourceBatch.id,
@@ -506,7 +547,10 @@ batchesRouter.put(
 
         const updated = await tx.opBatch.update({
           where: { id: batchId },
-          data: { quantity },
+          data: {
+            quantity,
+            sizeGridJson: quantity !== batch.quantity ? null : batch.sizeGridJson,
+          },
         });
 
         return { updated, op, projectedSum };
@@ -573,6 +617,11 @@ batchesRouter.post(
             include: { currentSector: true },
             orderBy: { createdAt: "asc" },
           },
+          quotation: {
+            include: {
+              items: { orderBy: { createdAt: "asc" } },
+            },
+          },
         },
       });
 
@@ -593,6 +642,25 @@ batchesRouter.post(
         return res.status(400).json({
           error: `A soma das quantidades dos sublotes (${totalSubdivided} pcs) deve ser exatamente igual ao total encomendado na OP (${op.totalQuantityOrdered} pcs).`,
         });
+      }
+
+      // Validar vínculos explícitos de modelagens/personalizações por sublote quando informados
+      const partsWithAlloc = subdivisions.filter((p) => Array.isArray(p.allocations) && p.allocations.length > 0);
+      let validatedCompositionsJson: string[] | null = null;
+      if (partsWithAlloc.length > 0) {
+        if (partsWithAlloc.length !== subdivisions.length) {
+          return res.status(400).json({
+            error: "Ao informar a composição por peças/modelagens, todos os sublotes devem informar suas peças alocadas.",
+          });
+        }
+        const subValidation = validateSubdivisionAllocations({
+          quotationItems: op.quotation?.items || [],
+          subdivisions,
+        });
+        if (!subValidation.ok || !subValidation.compositionsJson) {
+          return res.status(400).json({ error: subValidation.error || "Distribuição de sublotes inválida." });
+        }
+        validatedCompositionsJson = subValidation.compositionsJson;
       }
 
       const totalParts = subdivisions.length;
@@ -618,63 +686,79 @@ batchesRouter.post(
             const existingBatches = freshOp.batches;
             const initialBatch = existingBatches[0];
 
-            // Se houver lote inicial único, reaproveitamos como parte 1/N preservando seu ID, histórico e QR codes
-            if (initialBatch && existingBatches.length === 1) {
-              const part1 = subdivisions[0];
-              await tx.opBatch.update({
-                where: { id: initialBatch.id },
+            // VALIDAÇÃO TRANSACIONAL ESTRITA:
+            // A divisão da OP inteira (/subdivide) SÓ é permitida enquanto existir um único lote
+            // com o saldo integral do pedido. Validado DENTRO da mesma transação sob lock por OP
+            // para impedir duplicação em clique duplo ou solicitações simultâneas.
+            if (freshOp.status === "CANCELLED") {
+              throw new Error("INVALID_SUBDIVIDE: Não é possível desmembrar uma Ordem de Produção cancelada.");
+            }
+
+            if (!initialBatch || existingBatches.length === 0) {
+              throw new Error(
+                "ALREADY_SUBDIVIDED: Esta OP não possui um lote único íntegro para divisão completa."
+              );
+            }
+
+            if (existingBatches.length > 1) {
+              const existingCodes = applyCanonicalBatchNumberingInMemory(freshOp.opNumber, existingBatches)
+                .map((b) => b.subdivisionCode || b.batchNumber)
+                .join(", ");
+              throw new Error(
+                `ALREADY_SUBDIVIDED: Esta OP já está dividida em ${existingBatches.length} lotes (${existingCodes}). Para realizar uma nova divisão sem duplicar peças, selecione o lote específico que deseja fracionar.`
+              );
+            }
+
+            if (initialBatch.quantity !== freshOp.totalQuantityOrdered) {
+              throw new Error(
+                `ALREADY_SUBDIVIDED: A divisão da OP inteira só é permitida enquanto existir um único lote com o saldo integral do pedido (${freshOp.totalQuantityOrdered} peças). O lote atual possui ${initialBatch.quantity} peças; selecione o lote para fracionar.`
+              );
+            }
+
+            // Reaproveita o lote inicial como parte 1/N preservando seu ID, histórico e QR codes
+            const part1 = subdivisions[0];
+            await tx.opBatch.update({
+              where: { id: initialBatch.id },
+              data: {
+                quantity: part1.quantity,
+                sizeGridJson: validatedCompositionsJson
+                  ? validatedCompositionsJson[0]
+                  : part1.sizeGrid
+                  ? JSON.stringify(part1.sizeGrid)
+                  : null,
+              },
+            });
+
+            let createdRef: Array<{ createdAt?: Date | string | null }> = [...existingBatches];
+            for (let i = 1; i < totalParts; i++) {
+              const part = subdivisions[i];
+              const nextCreatedAt = getNextBatchCreatedAt(createdRef);
+              await tx.opBatch.create({
                 data: {
-                  quantity: part1.quantity,
-                  sizeGridJson: part1.sizeGrid ? JSON.stringify(part1.sizeGrid) : null,
+                  batchNumber: `__pending__${crypto.randomUUID()}`,
+                  parentBatchId: initialBatch.id,
+                  productionOrderId: freshOp.id,
+                  quantity: part.quantity,
+                  sizeGridJson: validatedCompositionsJson
+                    ? validatedCompositionsJson[i]
+                    : part.sizeGrid
+                    ? JSON.stringify(part.sizeGrid)
+                    : null,
+                  currentSectorId: initialBatch.currentSectorId,
+                  batchStatus: initialBatch.batchStatus,
+                  createdAt: nextCreatedAt,
                 },
               });
-
-              let createdRef: Array<{ createdAt?: Date | string | null }> = [...existingBatches];
-              for (let i = 1; i < totalParts; i++) {
-                const part = subdivisions[i];
-                const nextCreatedAt = getNextBatchCreatedAt(createdRef);
-                await tx.opBatch.create({
-                  data: {
-                    batchNumber: `__pending__${crypto.randomUUID()}`,
-                    parentBatchId: initialBatch.id,
-                    productionOrderId: freshOp.id,
-                    quantity: part.quantity,
-                    sizeGridJson: part.sizeGrid ? JSON.stringify(part.sizeGrid) : null,
-                    currentSectorId: initialBatch.currentSectorId,
-                    batchStatus: initialBatch.batchStatus,
-                    createdAt: nextCreatedAt,
-                  },
-                });
-                createdRef.push({ createdAt: nextCreatedAt });
-              }
-            } else {
-              const sacSector = await tx.sector.findUnique({ where: { code: "SAC_INTERNO" } });
-              const defaultSectorId = existingBatches[0]?.currentSectorId || sacSector?.id;
-
-              if (!defaultSectorId) {
-                throw new Error("Não foi possível determinar o setor para os sublotes.");
-              }
-
-              let createdRef: Array<{ createdAt?: Date | string | null }> = [...existingBatches];
-              for (let i = 0; i < totalParts; i++) {
-                const part = subdivisions[i];
-                const nextCreatedAt = getNextBatchCreatedAt(createdRef);
-                await tx.opBatch.create({
-                  data: {
-                    batchNumber: `__pending__${crypto.randomUUID()}`,
-                    productionOrderId: freshOp.id,
-                    quantity: part.quantity,
-                    sizeGridJson: part.sizeGrid ? JSON.stringify(part.sizeGrid) : null,
-                    currentSectorId: defaultSectorId,
-                    batchStatus: "WAITING",
-                    createdAt: nextCreatedAt,
-                  },
-                });
-                createdRef.push({ createdAt: nextCreatedAt });
-              }
+              createdRef.push({ createdAt: nextCreatedAt });
             }
 
             const renumbered = await renumberOpBatchesInTx(tx, freshOp.id);
+            const finalSum = renumbered.reduce((acc, b) => acc + b.quantity, 0);
+            if (finalSum !== freshOp.totalQuantityOrdered) {
+              throw new Error(
+                `CONSERVATION_ERROR: Falha na conservação de peças após o desmembramento (soma=${finalSum}, total da OP=${freshOp.totalQuantityOrdered}). Operação revertida.`
+              );
+            }
             return { op: freshOp, createdBatches: renumbered };
           })
         )
@@ -718,6 +802,15 @@ batchesRouter.post(
         batches: result.createdBatches,
       });
     } catch (err: any) {
+      if (err.message?.startsWith("ALREADY_SUBDIVIDED")) {
+        return res.status(409).json({
+          code: "ALREADY_SUBDIVIDED",
+          error: err.message.replace("ALREADY_SUBDIVIDED: ", ""),
+        });
+      }
+      if (err.message?.startsWith("INVALID_SUBDIVIDE")) {
+        return res.status(400).json({ error: err.message.replace("INVALID_SUBDIVIDE: ", "") });
+      }
       console.error("Erro ao desmembrar OP:", err);
       return res.status(500).json({ error: err.message || "Erro interno ao desmembrar OP." });
     }

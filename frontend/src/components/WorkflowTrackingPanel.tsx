@@ -93,6 +93,10 @@ interface TrackingOrder {
   lastMovementAuthor?: TrackingUser | null;
   canOpenFullSheet: boolean;
   canPrintSheet: boolean;
+  isSacReviewed?: boolean;
+  printDocumentStatus?: string | null;
+  printBlockedCode?: string | null;
+  printBlockedReason?: string | null;
   history?: TrackingHistoryEvent[];
   batches: TrackingBatch[];
 }
@@ -199,6 +203,7 @@ export function WorkflowTrackingPanel({ currentUser }: { currentUser: User }) {
   // Modais condicionais (apenas para OPs permitidas pelas regras existentes)
   const [sheetOpId, setSheetOpId] = useState<string | null>(null);
   const [printOpId, setPrintOpId] = useState<string | null>(null);
+  const [printBatchId, setPrintBatchId] = useState<string | null>(null);
 
   const filtersRef = useRef({ search: "", sectorCode: "ALL", status: "ALL" });
   filtersRef.current = {
@@ -779,10 +784,17 @@ export function WorkflowTrackingPanel({ currentUser }: { currentUser: User }) {
                               {op.canPrintSheet && (
                                 <button
                                   type="button"
-                                  onClick={() => setPrintOpId(op.id)}
+                                  onClick={() => {
+                                    setPrintBatchId(null);
+                                    setPrintOpId(op.id);
+                                  }}
                                   data-testid={`tracking-btn-print-${op.opNumber}`}
                                   className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-500/40 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 hover:text-white transition"
-                                  title="Imprimir Ficha Completa da OP"
+                                  title={
+                                    op.isSacReviewed
+                                      ? "Imprimir Ficha da OP (PEDIDO APROVADO)"
+                                      : "Imprimir Ficha como ORÇAMENTO (aguardando confirmação do SAC)"
+                                  }
                                 >
                                   <Printer className="h-3.5 w-3.5" />
                                   Imprimir
@@ -859,11 +871,28 @@ export function WorkflowTrackingPanel({ currentUser }: { currentUser: User }) {
                                       Sem responsável atribuído nesta etapa
                                     </div>
                                   )}
-                                  <div className="text-[10px] text-slate-400 flex items-center justify-between pt-1 border-t border-slate-800/80">
+                                  <div className="text-[10px] text-slate-400 flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
                                     <span>Últ. mov.: {formatDateTimeBR(b.lastMovementAt)}</span>
-                                    {!b.canOperateInSector && (
-                                      <span className="text-slate-500">Consulta</span>
-                                    )}
+                                    <div className="flex items-center gap-1.5">
+                                      {op.canPrintSheet && op.batches.length > 1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setPrintBatchId(b.id);
+                                            setPrintOpId(op.id);
+                                          }}
+                                          data-testid={`tracking-btn-print-batch-${b.id}`}
+                                          className="inline-flex items-center gap-1 rounded bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-500/40 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 hover:text-white transition"
+                                          title={`Imprimir Ficha do Lote ${b.subdivisionCode || b.batchNumber}`}
+                                        >
+                                          <Printer className="h-3 w-3" />
+                                          {b.subdivisionCode || "Lote"}
+                                        </button>
+                                      )}
+                                      {!b.canOperateInSector && (
+                                        <span className="text-slate-500">Consulta</span>
+                                      )}
+                                    </div>
                                   </div>
                                 </div>
                               ))}
@@ -954,8 +983,13 @@ export function WorkflowTrackingPanel({ currentUser }: { currentUser: User }) {
       {/* MODAL DE IMPRESSÃO A4 (ABRE APENAS QUANDO op.canPrintSheet === true) */}
       <OpPrintSheetModal
         isOpen={Boolean(printOpId)}
-        onClose={() => setPrintOpId(null)}
+        onClose={() => {
+          setPrintOpId(null);
+          setPrintBatchId(null);
+        }}
         opId={printOpId || undefined}
+        batchId={printBatchId}
+        currentUser={currentUser}
       />
     </div>
   );

@@ -538,26 +538,20 @@ async function run() {
     assert.equal(univOp.modelGroups[0].subtotalAmount, undefined, "OPERADOR não deve receber subtotalAmount financeiro");
     assert.equal(univOp.quotation.budgetAmount, undefined, "OPERADOR não deve receber budgetAmount financeiro");
 
-    // Conferir Impressão A4 da OP (como Vendedor titular em modo consulta após conversão)
-    const resPrint = await fetch(`${baseUrl}/api/universal-sheet/orders/${opId}/print`, {
+    // Antes da revisão formal no SAC Interno, a impressão já é permitida mas identificada como "ORÇAMENTO"
+    const resPrintBeforeSac = await fetch(`${baseUrl}/api/universal-sheet/orders/${opId}/print`, {
       headers: hSeller,
     });
-    assert.equal(resPrint.status, 200);
-    const printData = await resPrint.json();
-    assert.equal(printData.modelGroups.length, 2);
-    assert.equal(printData.totalQuantityOrdered, 11);
-    assert.equal(printData.allPersonalizations.length, 5);
-    const pers07 = printData.allPersonalizations.find((p: any) => p.customName === "SILVA");
-    const pers01 = printData.allPersonalizations.find((p: any) => p.customName === "COSTA");
-    assert.equal(pers07?.customNumber, "07");
-    assert.equal(pers07?.modelGroupIndex, 1);
-    assert.equal(pers01?.customNumber, "01");
-    assert.equal(pers01?.modelGroupIndex, 2);
+    assert.equal(resPrintBeforeSac.status, 200, "Impressão antes da revisão no SAC deve ser liberada como ORÇAMENTO");
+    const printBeforeSac = await resPrintBeforeSac.json();
+    assert.equal(printBeforeSac.printSheet.documentTitle, "ORÇAMENTO");
+    assert.equal(printBeforeSac.printSheet.order.statusLabel, "ORÇAMENTO");
+    assert.equal(printBeforeSac.printSheet.order.stages[2].statusLabel, "Pendente");
 
     // =========================================================================
-    // 6. EDIÇÃO NO SAC PRESERVA MODELAGENS E SINCRONIZA OP E LOTE ÚNICO
+    // 6. EDIÇÃO NO SAC PRESERVA MODELAGENS, SINCRONIZA OP E LIBERA IMPRESSÃO APÓS APROVAÇÃO
     // =========================================================================
-    console.log("  [6/6] Validando edição no SAC preservando ambas as modelagens e sincronizando OP/lote...");
+    console.log("  [6/6] Validando edição no SAC preservando ambas as modelagens, aprovação e liberação da impressão...");
     const sacEditedModel2 = [
       { ...updatedModel2Items[0] },
       { ...updatedModel2Items[1], quantity: 4 }, // 3 + 4 = 7 pcs no modelo 2 -> total 12 pcs
@@ -579,7 +573,34 @@ async function run() {
     assert.equal(opSynced?.totalQuantityOrdered, 12, "OP deve sincronizar totalQuantityOrdered para 12");
     assert.equal(opSynced?.batches[0].quantity, 12, "Lote único 1/1 no SAC deve sincronizar quantity para 12");
 
-    const resPrintAfterSac = await fetch(`${baseUrl}/api/universal-sheet/orders/${opId}/print`, {
+    // Aprovar formalmente a revisão no SAC Interno com PIN do operador do SAC
+    const resSacApprove = await fetch(`${baseUrl}/api/sac/${opId}/approve`, {
+      method: "POST",
+      headers: hSac,
+      body: JSON.stringify({
+        pin: "1234",
+        notes: "Revisão completa das duas modelagens confirmada.",
+      }),
+    });
+    assert.equal(resSacApprove.status, 200, "Aprovação do SAC deve retornar 200");
+
+    // Após confirmação da revisão, Vendedor dono e Admin conseguem imprimir com as 2 modelagens preservadas
+    const resPrintSellerAfterSac = await fetch(`${baseUrl}/api/universal-sheet/orders/${opId}/print?includeValue=true`, {
+      headers: hSeller,
+    });
+    assert.equal(resPrintSellerAfterSac.status, 200, "Vendedor titular deve imprimir após revisão confirmada");
+    const printSellerData = await resPrintSellerAfterSac.json();
+    assert.equal(printSellerData.modelGroups.length, 2);
+    assert.equal(printSellerData.totalQuantityOrdered, 12);
+    assert.equal(printSellerData.allPersonalizations.length, 5);
+    const pers07 = printSellerData.allPersonalizations.find((p: any) => p.customName === "SILVA");
+    const pers01 = printSellerData.allPersonalizations.find((p: any) => p.customName === "COSTA");
+    assert.equal(pers07?.customNumber, "07");
+    assert.equal(pers07?.modelGroupIndex, 1);
+    assert.equal(pers01?.customNumber, "01");
+    assert.equal(pers01?.modelGroupIndex, 2);
+
+    const resPrintAfterSac = await fetch(`${baseUrl}/api/universal-sheet/orders/${opId}/print?includeValue=false`, {
       headers: hAdmin,
     });
     assert.equal(resPrintAfterSac.status, 200);
@@ -587,6 +608,10 @@ async function run() {
     assert.equal(printAfterSac.modelGroups.length, 2, "Ambas as modelagens devem seguir preservadas após edição do SAC");
     assert.equal(printAfterSac.modelGroups[0].totalQuantity, 5);
     assert.equal(printAfterSac.modelGroups[1].totalQuantity, 7);
+    assert.equal(printAfterSac.printSheet.items.length, 2);
+    assert.equal(printAfterSac.printSheet.totalPieces, 12);
+    assert.equal(printAfterSac.printSheet.order.valueIncluded, false);
+    assert.equal(printAfterSac.printSheet.order.finalValue, undefined);
 
     console.log("✔ TODOS OS TESTES DE MÚLTIPLAS MODELAGENS PASSARAM COM 100% DE EXATIDÃO!");
   } finally {

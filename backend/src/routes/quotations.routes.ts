@@ -13,6 +13,7 @@ import {
   DESIGN_ACCESS_STATUSES,
   isRestrictedGestor,
 } from "../utils/sectorAccess.js";
+import { buildFullOpAllocations, serializeBatchComposition } from "../utils/batchComposition.js";
 
 export const quotationsRouter = Router();
 
@@ -412,6 +413,7 @@ const createQuotationSchema = z.object({
       companyName: z.string().min(1, "Nome da empresa/cliente é obrigatório."),
       contactName: z.string().min(1, "Nome do contato responsável é obrigatório."),
       phone: z.string().min(1, "Telefone/WhatsApp é obrigatório."),
+      email: z.string().trim().optional().nullable(),
     })
     .optional(),
   teamName: z.string().min(2, "Nome da equipe/time/projeto é obrigatório."),
@@ -612,6 +614,17 @@ quotationsRouter.get("/", async (req: AuthenticatedRequest, res: Response): Prom
             opNumber: true,
             status: true,
             sacApprovalStatus: true,
+            sacReviewedById: true,
+            sacReviewedAt: true,
+            sacReviewedBy: {
+              select: {
+                id: true,
+                name: true,
+                role: true,
+                sector: { select: { code: true } },
+                userSectors: { select: { sector: { select: { code: true } } } },
+              },
+            },
           },
         },
         _count: {
@@ -671,6 +684,17 @@ quotationsRouter.get("/:id", async (req: AuthenticatedRequest, res: Response): P
             opNumber: true,
             status: true,
             sacApprovalStatus: true,
+            sacReviewedById: true,
+            sacReviewedAt: true,
+            sacReviewedBy: {
+              select: {
+                id: true,
+                name: true,
+                role: true,
+                sector: { select: { code: true } },
+                userSectors: { select: { sector: { select: { code: true } } } },
+              },
+            },
             createdAt: true,
             batches: {
               include: {
@@ -762,6 +786,7 @@ quotationsRouter.post("/", async (req: AuthenticatedRequest, res: Response): Pro
           companyName: data.customer.companyName,
           contactName: data.customer.contactName,
           phone: data.customer.phone,
+          email: data.customer.email && data.customer.email.trim() ? data.customer.email.trim() : null,
           sellerId: user.id,
         },
       });
@@ -1114,6 +1139,7 @@ const updateQuotationSchema = z.object({
       companyName: z.string().optional(),
       contactName: z.string().optional(),
       phone: z.string().optional(),
+      email: z.string().trim().optional().nullable(),
     })
     .optional(),
   teamName: z.string().min(2).optional(),
@@ -1271,7 +1297,8 @@ quotationsRouter.put(
         const custChanged =
           (data.customer.companyName && data.customer.companyName !== quotation.customer?.companyName) ||
           (data.customer.contactName && data.customer.contactName !== quotation.customer?.contactName) ||
-          (data.customer.phone && data.customer.phone !== quotation.customer?.phone);
+          (data.customer.phone && data.customer.phone !== quotation.customer?.phone) ||
+          (data.customer.email !== undefined && (data.customer.email || null) !== (quotation.customer?.email || null));
         if (custChanged) modifiedFields.push("Dados do Cliente");
       }
       if (data.productsSummary && data.productsSummary !== quotation.productsSummary) {
@@ -1360,6 +1387,12 @@ quotationsRouter.put(
             companyName: data.customer.companyName || undefined,
             contactName: data.customer.contactName || undefined,
             phone: data.customer.phone || undefined,
+            email:
+              data.customer.email !== undefined
+                ? data.customer.email && data.customer.email.trim()
+                  ? data.customer.email.trim()
+                  : null
+                : undefined,
           },
         });
       }
@@ -1483,18 +1516,32 @@ quotationsRouter.put(
           },
         });
 
-        if (
-          updatedTotalQuantity !== undefined &&
-          Array.isArray(quotation.productionOrder.batches) &&
-          quotation.productionOrder.batches.length === 1
-        ) {
+        if (Array.isArray(quotation.productionOrder.batches) && quotation.productionOrder.batches.length === 1) {
           const singleBatch = quotation.productionOrder.batches[0];
-          if (singleBatch.quantity !== syncedTotalQty) {
+          const syncedCompositionJson =
+            Array.isArray(updated.items) && updated.items.length > 0
+              ? serializeBatchComposition(buildFullOpAllocations(updated.items), updated.items)
+              : null;
+          if (singleBatch.quantity !== syncedTotalQty || (data.items && data.items.length > 0)) {
             await prisma.opBatch.update({
               where: { id: singleBatch.id },
-              data: { quantity: syncedTotalQty },
+              data: {
+                quantity: syncedTotalQty,
+                sizeGridJson: syncedCompositionJson,
+              },
             });
           }
+        } else if (
+          data.items &&
+          data.items.length > 0 &&
+          Array.isArray(quotation.productionOrder.batches) &&
+          quotation.productionOrder.batches.length > 1
+        ) {
+          // Os QuotationItem foram substituídos após desmembramento: limpa composições antigas para não apontar para IDs removidos
+          await prisma.opBatch.updateMany({
+            where: { productionOrderId: quotation.productionOrder.id },
+            data: { sizeGridJson: null },
+          });
         }
 
         io.emit("op_status_changed", {

@@ -67,6 +67,28 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
   const [inspectionNotes, setInspectionNotes] = useState<string>("");
   const [inspectionPin, setInspectionPin] = useState<string>("");
   const [isSubmittingInspection, setIsSubmittingInspection] = useState(false);
+  const [modalError, setModalError] = useState<string>("");
+
+  // Composição detalhada do lote em inspeção (diferencia composição real, lote legado e erro de leitura)
+  const [batchCompositionState, setBatchCompositionState] = useState<
+    "IDLE" | "LOADING" | "COMPLETE" | "LEGACY_INCOMPLETE" | "LOAD_ERROR"
+  >("IDLE");
+  const [batchCompositionReason, setBatchCompositionReason] = useState<string | null>(null);
+  const [batchCompositionLoadError, setBatchCompositionLoadError] = useState<string | null>(null);
+  const [batchCompositionItems, setBatchCompositionItems] = useState<
+    Array<{
+      quotationItemId: string;
+      availableQty: number;
+      modelName: string;
+      fabric: string;
+      collar: string;
+      gender: string;
+      size: string;
+      playerName: string;
+      playerNumber: string;
+    }>
+  >([]);
+  const [defectiveSelectionByItem, setDefectiveSelectionByItem] = useState<Record<string, number>>({});
 
   // Apontamento detalhado de defeitos no modal
   const [defectEntries, setDefectEntries] = useState<{ id: string; defectTypeId: string; size: string; quantity: number }[]>([]);
@@ -184,8 +206,122 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
     }
   }, [activeSubTab]);
 
-  // Abrir modal de inspeção
-  const handleOpenInspection = (batch: any) => {
+  // Carregar (ou tentar recarregar) a composição detalhada do lote sem confundir erro de rede com lote legado
+  const loadBatchComposition = async (batchId: string) => {
+    setBatchCompositionState("LOADING");
+    setBatchCompositionReason(null);
+    setBatchCompositionLoadError(null);
+    setBatchCompositionItems([]);
+    setDefectiveSelectionByItem({});
+
+    try {
+      const sheet = await api.getUniversalSheetByBatch(batchId);
+      const sheetBatches: any[] = Array.isArray(sheet?.batches) ? sheet.batches : [];
+      const sheetItems: any[] = Array.isArray(sheet?.quotation?.items)
+        ? sheet.quotation.items
+        : Array.isArray(sheet?.items)
+        ? sheet.items
+        : [];
+      const currentSheetBatch = sheetBatches.find((b) => b.id === batchId);
+
+      if (!currentSheetBatch) {
+        setBatchCompositionState("LOAD_ERROR");
+        setBatchCompositionLoadError(
+          "Os dados deste lote não foram retornados pela ficha universal. Tente novamente antes de aprovar parcialmente."
+        );
+        return;
+      }
+
+      const itemMap = new Map<string, any>(sheetItems.map((it) => [String(it.id), it]));
+
+      if (currentSheetBatch.compositionStatus === "COMPLETE") {
+        const rawAllocs: Array<{ quotationItemId: string; quantity: number }> = Array.isArray(
+          currentSheetBatch.compositionAllocations
+        )
+          ? currentSheetBatch.compositionAllocations
+          : [];
+        const mapped = rawAllocs
+          .map((alloc) => {
+            const it = itemMap.get(String(alloc.quotationItemId));
+            if (!it || alloc.quantity <= 0) return null;
+            const resolvedModel =
+              it.isCustomModel && it.customModelName
+                ? String(it.customModelName)
+                : String(it.productModel || it.modelName || it.productType || sheet?.productType || "Modelo");
+            const resolvedFabric =
+              it.isCustomFabric && it.customFabricName
+                ? String(it.customFabricName)
+                : String(it.fabricType || it.fabric || "");
+            const resolvedCollar =
+              it.isCustomCollar && it.customCollarName
+                ? String(it.customCollarName)
+                : String(it.collarType || it.collar || "");
+            const rawName = it.customName ?? it.playerName ?? "";
+            const rawNum = it.customNumber ?? it.playerNumber ?? "";
+            return {
+              quotationItemId: String(alloc.quotationItemId),
+              availableQty: Number(alloc.quantity),
+              modelName: resolvedModel,
+              fabric: resolvedFabric,
+              collar: resolvedCollar,
+              gender: String(it.gender || ""),
+              size: String(it.size || "U"),
+              playerName: rawName !== null && rawName !== undefined ? String(rawName) : "",
+              playerNumber: rawNum !== null && rawNum !== undefined ? String(rawNum) : "",
+            };
+          })
+          .filter(Boolean) as Array<{
+            quotationItemId: string;
+            availableQty: number;
+            modelName: string;
+            fabric: string;
+            collar: string;
+            gender: string;
+            size: string;
+            playerName: string;
+            playerNumber: string;
+          }>;
+
+        if (mapped.length > 0) {
+          setBatchCompositionState("COMPLETE");
+          setBatchCompositionReason(null);
+          setBatchCompositionLoadError(null);
+          setBatchCompositionItems(mapped);
+          if (mapped[0]?.size) {
+            setCurrentDefectSize(mapped[0].size);
+          }
+        } else {
+          // Resposta marcou COMPLETE, mas itens não puderam ser mapeados -> tratar como falha de leitura (nunca como legado!)
+          setBatchCompositionState("LOAD_ERROR");
+          setBatchCompositionLoadError(
+            "A ficha informou composição completa, mas os itens detalhados não puderam ser carregados. Tente novamente para preservar os vínculos."
+          );
+        }
+      } else if (currentSheetBatch.compositionStatus === "INCOMPLETE") {
+        setBatchCompositionState("LEGACY_INCOMPLETE");
+        setBatchCompositionLoadError(null);
+        setBatchCompositionReason(
+          currentSheetBatch.compositionReason ||
+            "Lote legado sem composição detalhada por peça registrada. Para evitar divergências, utilize a impressão da OP inteira."
+        );
+      } else {
+        setBatchCompositionState("LOAD_ERROR");
+        setBatchCompositionLoadError(
+          "Não foi possível determinar a composição deste lote na resposta do servidor. Tente novamente."
+        );
+      }
+    } catch (err: any) {
+      console.error("Falha ao carregar composição detalhada do lote na Qualidade:", err);
+      setBatchCompositionState("LOAD_ERROR");
+      setBatchCompositionLoadError(
+        err?.message ||
+          "Falha de comunicação ao carregar a composição detalhada do lote. Tente novamente para preservar os vínculos registrados."
+      );
+    }
+  };
+
+  // Abrir modal de inspeção e carregar composição real do lote
+  const handleOpenInspection = async (batch: any) => {
     setSelectedBatch(batch);
     setInspectionResult("APPROVED_TOTAL");
     setTotalApproved(batch.quantity);
@@ -195,29 +331,111 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
     setInspectionNotes("");
     setInspectionPin("");
     setDefectEntries([]);
-    setCurrentDefectTypeId(defectTypes[0]?.id || "");
+    setModalError("");
+    const activeDefectType = defectTypes.find((dt) => dt.isActive) || defectTypes[0];
+    setCurrentDefectTypeId(activeDefectType?.id || "");
     setCurrentDefectSize("M");
     setCurrentDefectQty(1);
     setIsInspectionModalOpen(true);
+
+    await loadBatchComposition(batch.id);
+  };
+
+  const hasDetailedComposition =
+    batchCompositionState === "COMPLETE" && batchCompositionItems.length > 0;
+  const isLegacyBatchWithoutComposition = batchCompositionState === "LEGACY_INCOMPLETE";
+  const isCompositionBlockedForPartial =
+    inspectionResult === "APPROVED_PARTIAL" &&
+    (batchCompositionState === "LOADING" || batchCompositionState === "LOAD_ERROR" || batchCompositionState === "IDLE");
+
+  // Sincroniza totais quando a composição detalhada termina de carregar ou em erro de leitura
+  useEffect(() => {
+    if (!isInspectionModalOpen || !selectedBatch || inspectionResult !== "APPROVED_PARTIAL") return;
+    if (hasDetailedComposition) {
+      const sumSelected = Object.values(defectiveSelectionByItem).reduce((acc, q) => acc + q, 0);
+      setTotalDefective(sumSelected);
+      setTotalApproved(Math.max(0, selectedBatch.quantity - sumSelected));
+    } else if (isLegacyBatchWithoutComposition && totalDefective === 0 && selectedBatch.quantity > 1) {
+      const half = Math.max(1, Math.floor(selectedBatch.quantity / 2));
+      setTotalApproved(selectedBatch.quantity - half);
+      setTotalDefective(half);
+    }
+  }, [isInspectionModalOpen, selectedBatch, inspectionResult, hasDetailedComposition, isLegacyBatchWithoutComposition]);
+
+  // Atualizar quantidade reprovada de um item específico do lote
+  const updateDefectiveItemQty = (quotationItemId: string, nextQty: number, maxQty: number) => {
+    const safeQty = Math.max(0, Math.min(maxQty, Math.floor(Number(nextQty) || 0)));
+    setDefectiveSelectionByItem((prev) => {
+      const updated = { ...prev };
+      if (safeQty <= 0) {
+        delete updated[quotationItemId];
+      } else {
+        updated[quotationItemId] = safeQty;
+      }
+      if (selectedBatch) {
+        const sumDef = Object.values(updated).reduce((acc, q) => acc + q, 0);
+        setTotalDefective(sumDef);
+        setTotalApproved(Math.max(0, selectedBatch.quantity - sumDef));
+      }
+      return updated;
+    });
+  };
+
+  // Preencher checklist de defeitos automaticamente a partir dos tamanhos das peças reprovadas selecionadas
+  const handleAutoFillDefectsFromSelection = () => {
+    const activeDefectType =
+      defectTypes.find((dt) => dt.id === currentDefectTypeId && dt.isActive) ||
+      defectTypes.find((dt) => dt.isActive) ||
+      defectTypes[0];
+    if (!activeDefectType) return;
+
+    const bySize = new Map<string, number>();
+    for (const item of batchCompositionItems) {
+      const qty = defectiveSelectionByItem[item.quotationItemId] || 0;
+      if (qty > 0) {
+        bySize.set(item.size, (bySize.get(item.size) || 0) + qty);
+      }
+    }
+    const generated = Array.from(bySize.entries()).map(([size, quantity], idx) => ({
+      id: `auto-${size}-${idx}-${Date.now()}`,
+      defectTypeId: activeDefectType.id,
+      size,
+      quantity,
+    }));
+    setDefectEntries(generated);
   };
 
   // Ajustar totais quando altera o resultado
   const handleResultChange = (newResult: "APPROVED_TOTAL" | "APPROVED_PARTIAL" | "REJECTED_TOTAL") => {
     setInspectionResult(newResult);
+    setModalError("");
     if (!selectedBatch) return;
 
     if (newResult === "APPROVED_TOTAL") {
       setTotalApproved(selectedBatch.quantity);
       setTotalDefective(0);
       setDefectEntries([]);
+      setDefectiveSelectionByItem({});
     } else if (newResult === "REJECTED_TOTAL") {
       setTotalApproved(0);
       setTotalDefective(selectedBatch.quantity);
+      setDefectiveSelectionByItem({});
     } else if (newResult === "APPROVED_PARTIAL") {
-      // Padrão de divisão inicial proporcional
-      const half = Math.floor(selectedBatch.quantity / 2);
-      setTotalApproved(selectedBatch.quantity - half);
-      setTotalDefective(half);
+      if (hasDetailedComposition) {
+        // Com composição detalhada, o operador indica exatamente quais peças foram reprovadas
+        const sumSelected = Object.values(defectiveSelectionByItem).reduce((acc, q) => acc + q, 0);
+        setTotalDefective(sumSelected);
+        setTotalApproved(Math.max(0, selectedBatch.quantity - sumSelected));
+      } else if (isLegacyBatchWithoutComposition) {
+        // Lote legado sem composição detalhada: mantém divisão manual por quantidade
+        const half = Math.max(1, Math.floor(selectedBatch.quantity / 2));
+        setTotalApproved(selectedBatch.quantity - half);
+        setTotalDefective(half);
+      } else {
+        // Em carregamento ou falha de leitura: não assume lote legado nem libera quantidade manual
+        setTotalApproved(selectedBatch.quantity);
+        setTotalDefective(0);
+      }
     }
   };
 
@@ -244,28 +462,78 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
     if (!selectedBatch) return;
 
     setError("");
+    setModalError("");
     setSuccessMessage("");
 
     // Validações no cliente
     if (totalApproved + totalDefective !== selectedBatch.quantity) {
-      setError(`A soma de aprovadas (${totalApproved}) e defeituosas (${totalDefective}) deve ser exatamente igual a ${selectedBatch.quantity}.`);
+      const msg = `A soma de aprovadas (${totalApproved}) e defeituosas (${totalDefective}) deve ser exatamente igual a ${selectedBatch.quantity}.`;
+      setModalError(msg);
+      setError(msg);
       return;
+    }
+
+    let defectiveAllocationsPayload: Array<{ quotationItemId: string; quantity: number }> | undefined;
+    if (inspectionResult === "APPROVED_PARTIAL") {
+      if (batchCompositionState === "LOADING" || batchCompositionState === "IDLE") {
+        const msg = "Aguarde o carregamento da composição detalhada do lote antes de concluir a aprovação parcial.";
+        setModalError(msg);
+        setError(msg);
+        return;
+      }
+
+      if (batchCompositionState === "LOAD_ERROR") {
+        const msg =
+          "Não foi possível carregar a composição do lote. Clique em 'Tentar novamente' para recarregar os dados e preservar os vínculos já registrados.";
+        setModalError(msg);
+        setError(msg);
+        return;
+      }
+
+      if (totalApproved <= 0 || totalDefective <= 0) {
+        const msg =
+          hasDetailedComposition
+            ? "Selecione ao menos uma peça reprovada (Retrabalho) e mantenha ao menos uma peça aprovada (Expedição)."
+            : "Para aprovação parcial, é obrigatório haver ao menos uma peça aprovada e ao menos uma reprovada.";
+        setModalError(msg);
+        setError(msg);
+        return;
+      }
+
+      if (hasDetailedComposition) {
+        defectiveAllocationsPayload = Object.entries(defectiveSelectionByItem)
+          .filter(([, qty]) => qty > 0)
+          .map(([quotationItemId, quantity]) => ({ quotationItemId, quantity }));
+        const sumAlloc = defectiveAllocationsPayload.reduce((acc, a) => acc + a.quantity, 0);
+        if (defectiveAllocationsPayload.length === 0 || sumAlloc !== totalDefective) {
+          const msg = `As peças reprovadas selecionadas (${sumAlloc} pçs) devem corresponder exatamente ao total de defeituosas (${totalDefective} pçs).`;
+          setModalError(msg);
+          setError(msg);
+          return;
+        }
+      }
     }
 
     if (totalDefective > 0) {
       const sumDefects = defectEntries.reduce((sum, d) => sum + d.quantity, 0);
       if (sumDefects !== totalDefective) {
-        setError(`A soma das quantidades de defeitos apontados (${sumDefects}) deve ser igual ao total de defeituosas (${totalDefective}).`);
+        const msg = `A soma das quantidades de defeitos apontados (${sumDefects}) deve ser igual ao total de defeituosas (${totalDefective}).`;
+        setModalError(msg);
+        setError(msg);
         return;
       }
       if (!reworkReason.trim()) {
-        setError("Justificativa de retrabalho é obrigatória para peças reprovadas.");
+        const msg = "Justificativa de retrabalho é obrigatória para peças reprovadas.";
+        setModalError(msg);
+        setError(msg);
         return;
       }
     }
 
     if (!inspectionPin || inspectionPin.length < 4) {
-      setError("PIN de assinatura digital é obrigatório (mínimo 4 dígitos).");
+      const msg = "PIN de assinatura digital é obrigatório (mínimo 4 dígitos).";
+      setModalError(msg);
+      setError(msg);
       return;
     }
 
@@ -284,6 +552,7 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
           size: d.size,
           quantity: d.quantity,
         })),
+        defectiveAllocations: defectiveAllocationsPayload,
       };
 
       const res = await api.post<any>(`/production/batches/${selectedBatch.id}/quality-inspection`, payload);
@@ -293,7 +562,9 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
       if (activeSubTab === "indicators") loadDefectReport();
     } catch (err: any) {
       console.error("Erro ao enviar inspeção:", err);
-      setError(err.message || "Erro ao registrar inspeção de qualidade.");
+      const msg = err.message || "Erro ao registrar inspeção de qualidade.";
+      setModalError(msg);
+      setError(msg);
     } finally {
       setIsSubmittingInspection(false);
     }
@@ -338,6 +609,19 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
   };
 
   const sumDefectEntries = defectEntries.reduce((sum, d) => sum + d.quantity, 0);
+  const availableDefectSizes = Array.from(
+    new Set([
+      ...batchCompositionItems.map((it) => it.size).filter(Boolean),
+      "PP",
+      "P",
+      "M",
+      "G",
+      "GG",
+      "XG",
+      "XGG",
+      "U",
+    ])
+  );
 
   return (
     <div className="space-y-6">
@@ -807,7 +1091,7 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
       {/* MODAL DE INSPEÇÃO DE QUALIDADE */}
       {isInspectionModalOpen && selectedBatch && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 rounded-2xl shadow-2xl border border-slate-800 max-w-2xl w-full p-6 my-8 text-white">
+          <div className="bg-slate-900 rounded-2xl shadow-2xl border border-slate-800 max-w-3xl w-full max-h-[92vh] overflow-y-auto p-6 my-4 text-white">
             <div className="flex items-center justify-between pb-4 border-b border-slate-800">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-6 h-6 text-indigo-400" />
@@ -825,6 +1109,25 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
                 ×
               </button>
             </div>
+
+            {modalError && (
+              <div
+                data-testid="quality-modal-error"
+                className="mt-4 p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 flex items-center justify-between text-xs"
+              >
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-400" />
+                  <span>{modalError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalError("")}
+                  className="text-rose-300 hover:text-white font-bold ml-2"
+                >
+                  ×
+                </button>
+              </div>
+            )}
 
             <form onSubmit={handleSubmitInspection} className="mt-4 space-y-4">
               {/* Escolha da Decisão de Inspeção */}
@@ -884,39 +1187,48 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
               {/* Contagem de Peças Aprovadas e Defeituosas */}
               <div className="grid grid-cols-2 gap-4 bg-slate-950 p-3.5 rounded-xl border border-slate-800">
                 <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1">Peças Aprovadas (OK):</label>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">
+                    Peças Aprovadas (Expedição):
+                  </label>
                   <input
                     type="number"
                     min="0"
                     max={selectedBatch.quantity}
                     value={totalApproved}
-                    disabled={inspectionResult !== "APPROVED_PARTIAL"}
+                    disabled={inspectionResult !== "APPROVED_PARTIAL" || !isLegacyBatchWithoutComposition}
                     onChange={(e) => {
                       const val = Number(e.target.value);
                       setTotalApproved(val);
                       setTotalDefective(selectedBatch.quantity - val);
                     }}
-                    className="w-full px-3 py-2 text-sm font-bold text-emerald-400 bg-slate-900 border border-slate-700 rounded-lg focus:border-emerald-500 focus:outline-none disabled:bg-slate-950 disabled:text-emerald-400/60"
+                    className="w-full px-3 py-2 text-sm font-bold text-emerald-400 bg-slate-900 border border-slate-700 rounded-lg focus:border-emerald-500 focus:outline-none disabled:bg-slate-950 disabled:text-emerald-400/70"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1">Peças com Defeito:</label>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">
+                    Peças Reprovadas (Retrabalho):
+                  </label>
                   <input
                     type="number"
                     min="0"
                     max={selectedBatch.quantity}
                     value={totalDefective}
-                    disabled={inspectionResult !== "APPROVED_PARTIAL"}
+                    disabled={inspectionResult !== "APPROVED_PARTIAL" || !isLegacyBatchWithoutComposition}
                     onChange={(e) => {
                       const val = Number(e.target.value);
                       setTotalDefective(val);
                       setTotalApproved(selectedBatch.quantity - val);
                     }}
-                    className="w-full px-3 py-2 text-sm font-bold text-rose-400 bg-slate-900 border border-slate-700 rounded-lg focus:border-rose-500 focus:outline-none disabled:bg-slate-950 disabled:text-rose-400/60"
+                    className="w-full px-3 py-2 text-sm font-bold text-rose-400 bg-slate-900 border border-slate-700 rounded-lg focus:border-rose-500 focus:outline-none disabled:bg-slate-950 disabled:text-rose-400/70"
                   />
                 </div>
                 <div className="col-span-2 flex items-center justify-between text-xs text-slate-400">
-                  <span>Soma atual: <strong className="text-white">{totalApproved + totalDefective}</strong> / {selectedBatch.quantity} peças</span>
+                  <span>
+                    Soma atual: <strong className="text-white">{totalApproved + totalDefective}</strong> / {selectedBatch.quantity} peças
+                    {inspectionResult === "APPROVED_PARTIAL" && hasDetailedComposition && (
+                      <span className="ml-2 text-indigo-300">(calculada automaticamente pelo saldo real das peças)</span>
+                    )}
+                  </span>
                   {totalApproved + totalDefective === selectedBatch.quantity ? (
                     <span className="text-emerald-400 font-semibold flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5" /> Soma coerente
@@ -928,6 +1240,213 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
                   )}
                 </div>
               </div>
+
+              {/* Seleção Exata de Peças Reprovadas na Aprovação Parcial */}
+              {inspectionResult === "APPROVED_PARTIAL" && (
+                <div className="p-4 rounded-xl border border-indigo-500/30 bg-indigo-500/5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-bold text-indigo-300 uppercase tracking-wide">
+                        Composição Real: Peças Reprovadas (Retrabalho) × Saldo Aprovado (Expedição)
+                      </span>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Indique exatamente quais peças foram reprovadas. As demais permanecem no lote aprovado que segue para a Expedição.
+                      </p>
+                    </div>
+                    {hasDetailedComposition && totalDefective > 0 && (
+                      <button
+                        type="button"
+                        data-testid="btn-autofill-defects-from-selection"
+                        onClick={handleAutoFillDefectsFromSelection}
+                        className="px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/40 transition-colors"
+                      >
+                        Preencher defeitos pelos tamanhos marcados
+                      </button>
+                    )}
+                  </div>
+
+                  {batchCompositionState === "LOADING" || batchCompositionState === "IDLE" ? (
+                    <div
+                      data-testid="quality-composition-loading"
+                      className="py-4 text-center text-xs text-slate-400 flex items-center justify-center gap-2"
+                    >
+                      <RefreshCw className="w-4 h-4 animate-spin text-indigo-400" />
+                      Carregando composição detalhada do lote...
+                    </div>
+                  ) : batchCompositionState === "LOAD_ERROR" ? (
+                    <div
+                      data-testid="quality-composition-load-error"
+                      className="p-3.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs space-y-2.5"
+                    >
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <div className="font-bold text-rose-100">
+                            Falha ao carregar a composição detalhada do lote
+                          </div>
+                          <p className="text-rose-200/90 leading-relaxed">
+                            {batchCompositionLoadError ||
+                              "Não foi possível consultar os vínculos de peças deste lote no servidor."}
+                          </p>
+                          <p className="text-[11px] text-rose-300/90">
+                            Para preservar os vínculos já registrados (sem tratar como lote legado), a aprovação parcial fica bloqueada até que os dados sejam recarregados com sucesso.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid="btn-retry-load-quality-composition"
+                          onClick={() => loadBatchComposition(selectedBatch.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold transition-colors"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          Tentar novamente
+                        </button>
+                      </div>
+                    </div>
+                  ) : hasDetailedComposition ? (
+                    <div
+                      data-testid="quality-partial-composition-panel"
+                      className="max-h-60 overflow-y-auto space-y-1.5 pr-1"
+                    >
+                      {batchCompositionItems.map((item) => {
+                        const selectedDefQty = defectiveSelectionByItem[item.quotationItemId] || 0;
+                        const approvedRemainQty = item.availableQty - selectedDefQty;
+                        const hasPersonalization = Boolean(item.playerName || item.playerNumber);
+
+                        return (
+                          <div
+                            key={item.quotationItemId}
+                            data-testid={`quality-piece-row-${item.quotationItemId}`}
+                            className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                              selectedDefQty > 0
+                                ? "bg-rose-500/10 border-rose-500/40"
+                                : "bg-slate-950 border-slate-800"
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-white">{item.modelName}</span>
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 font-mono text-[11px]">
+                                  Tam {item.size}
+                                </span>
+                                {item.gender && (
+                                  <span className="text-[11px] text-slate-400">{item.gender}</span>
+                                )}
+                                {hasPersonalization && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-500/30 font-semibold text-[11px]">
+                                    {item.playerName || "Sem nome"}
+                                    {item.playerNumber ? ` #${item.playerNumber}` : ""}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap gap-x-3">
+                                <span>No lote: <strong className="text-slate-200">{item.availableQty}</strong></span>
+                                <span className="text-emerald-400">
+                                  Expedição: <strong>{approvedRemainQty}</strong>
+                                </span>
+                                <span className="text-rose-400">
+                                  Retrabalho: <strong>{selectedDefQty}</strong>
+                                </span>
+                              </div>
+                            </div>
+
+                            {item.availableQty === 1 ? (
+                              <button
+                                type="button"
+                                data-testid={`quality-toggle-piece-${item.quotationItemId}`}
+                                onClick={() =>
+                                  updateDefectiveItemQty(
+                                    item.quotationItemId,
+                                    selectedDefQty === 1 ? 0 : 1,
+                                    1
+                                  )
+                                }
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                                  selectedDefQty === 1
+                                    ? "bg-rose-600 text-white border-rose-500"
+                                    : "bg-slate-900 text-slate-300 border-slate-700 hover:border-rose-500/50"
+                                }`}
+                              >
+                                {selectedDefQty === 1 ? "Reprovada (Retrabalho)" : "Marcar Reprovada"}
+                              </button>
+                            ) : (
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[11px] text-slate-400">Reprovadas:</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateDefectiveItemQty(
+                                      item.quotationItemId,
+                                      selectedDefQty - 1,
+                                      item.availableQty
+                                    )
+                                  }
+                                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 text-white font-bold"
+                                >
+                                  −
+                                </button>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={item.availableQty}
+                                  value={selectedDefQty}
+                                  data-testid={`quality-qty-piece-${item.quotationItemId}`}
+                                  onChange={(e) =>
+                                    updateDefectiveItemQty(
+                                      item.quotationItemId,
+                                      Number(e.target.value),
+                                      item.availableQty
+                                    )
+                                  }
+                                  className="w-14 px-1.5 py-1 text-center text-xs font-bold bg-slate-950 border border-slate-700 rounded text-rose-300"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateDefectiveItemQty(
+                                      item.quotationItemId,
+                                      selectedDefQty + 1,
+                                      item.availableQty
+                                    )
+                                  }
+                                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 text-white font-bold"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="quality-legacy-composition-warning"
+                      className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
+                        <span>
+                          {batchCompositionReason ||
+                            "Lote antigo sem composição detalhada registrada. A divisão parcial seguirá apenas por quantidade, sem estimativas."}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedSheetBatchId(selectedBatch.id);
+                          setIsSheetModalOpen(true);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-100 font-semibold whitespace-nowrap"
+                      >
+                        Abrir Ficha / OP Inteira
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Apontamento de Defeitos (se houver peças com defeito) */}
               {totalDefective > 0 && (
@@ -962,7 +1481,7 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
                         onChange={(e) => setCurrentDefectSize(e.target.value)}
                         className="w-full px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-700 text-white rounded-lg focus:border-rose-500 focus:outline-none"
                       >
-                        {["PP", "P", "M", "G", "GG", "XG", "U"].map((sz) => (
+                        {availableDefectSizes.map((sz) => (
                           <option key={sz} value={sz} className="bg-slate-900 text-white">Tam {sz}</option>
                         ))}
                       </select>
@@ -1087,8 +1606,9 @@ export function Sector13QualidadePanel({ currentUser }: Sector13QualidadePanelPr
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmittingInspection}
-                  className="px-5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg shadow-sm transition-all flex items-center gap-1.5"
+                  data-testid="btn-submit-quality-inspection"
+                  disabled={isSubmittingInspection || isCompositionBlockedForPartial}
+                  className="px-5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-sm transition-all flex items-center gap-1.5"
                 >
                   {isSubmittingInspection ? (
                     <>

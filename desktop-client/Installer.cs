@@ -5,6 +5,7 @@ using System.Drawing;
 using System.IO;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -55,18 +56,25 @@ namespace LabellaSports.Installer
         private Button btnInstall;
         private ProgressBar progressBar;
 
+        [DllImport("shell32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
         public InstallerForm()
         {
             try
             {
-                string iconFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app.ico");
-                if (File.Exists(iconFile))
+                Icon embedded = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (embedded != null)
                 {
-                    this.Icon = new Icon(iconFile);
+                    this.Icon = embedded;
                 }
                 else
                 {
-                    this.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                    string iconFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app.ico");
+                    if (File.Exists(iconFile))
+                    {
+                        this.Icon = new Icon(iconFile);
+                    }
                 }
             }
             catch { }
@@ -352,6 +360,15 @@ namespace LabellaSports.Installer
                 string targetIcon = Path.Combine(installDir, "app.ico");
                 ExtractEmbeddedOrCopyStatic("app.ico", targetIcon);
 
+                // Mantém app-v2/v3/v4 atualizados (para atalhos anteriores) e cria app-v5.ico
+                // (arte oficial 'logo PCP icone' multirresolução 16/24/30/32/36/48/256 px com nitidez calibrada)
+                // para forçar renovação imediata do cache de ícones do Windows Explorer nos novos atalhos.
+                File.Copy(targetIcon, Path.Combine(installDir, "app-v2.ico"), true);
+                File.Copy(targetIcon, Path.Combine(installDir, "app-v3.ico"), true);
+                File.Copy(targetIcon, Path.Combine(installDir, "app-v4.ico"), true);
+                string targetIconV5 = Path.Combine(installDir, "app-v5.ico");
+                File.Copy(targetIcon, targetIconV5, true);
+
                 string targetLogoPng = Path.Combine(installDir, "logo-pcp.png");
                 TryExtractOptionalResource("logo-pcp.png", targetLogoPng);
 
@@ -362,7 +379,7 @@ namespace LabellaSports.Installer
                 {
                     string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
                     string desktopShortcut = Path.Combine(desktopDir, "PCP Industrial - Labella Sports.lnk");
-                    CreateShortcutStatic(desktopShortcut, targetExe, installDir, targetIcon);
+                    CreateShortcutStatic(desktopShortcut, targetExe, installDir, targetIconV5);
                 }
 
                 if (opts.CreateStartMenuShortcut)
@@ -372,13 +389,20 @@ namespace LabellaSports.Installer
                         "Programs"
                     );
                     string startMenuShortcut = Path.Combine(startMenuDir, "PCP Industrial - Labella Sports.lnk");
-                    CreateShortcutStatic(startMenuShortcut, targetExe, installDir, targetIcon);
+                    CreateShortcutStatic(startMenuShortcut, targetExe, installDir, targetIconV5);
                 }
 
                 if (opts.RegisterInWindows)
                 {
-                    RegisterInWindowsStatic(installDir, targetExe, targetIcon);
+                    RegisterInWindowsStatic(installDir, targetExe, targetIconV5);
                 }
+
+                try
+                {
+                    // SHCNE_ASSOCCHANGED (0x08000000) força o Windows Explorer a recarregar ícones dos atalhos
+                    SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero);
+                }
+                catch { }
 
                 return true;
             }
@@ -578,10 +602,92 @@ namespace LabellaSports.Installer
                     }
                     scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
                 }
+                TryApplyShortcutAppUserModelId(shortcutPath, "LabellaSports.PCPIndustrial");
             }
             catch (Exception ex)
             {
                 Console.WriteLine("Erro ao criar atalho: " + ex.Message);
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
+        private struct PROPERTYKEY
+        {
+            public Guid fmtid;
+            public uint pid;
+            public PROPERTYKEY(Guid g, uint p) { fmtid = g; pid = p; }
+        }
+
+        [StructLayout(LayoutKind.Explicit, Size = 24)]
+        private struct PROPVARIANT
+        {
+            [FieldOffset(0)] public ushort vt;
+            [FieldOffset(8)] public IntPtr pointerValue;
+            [FieldOffset(16)] public ulong reservedTail;
+        }
+
+        [ComImport]
+        [Guid("00021401-0000-0000-C000-000000000046")]
+        private class ShellLinkCoClass { }
+
+        [ComImport]
+        [Guid("0000010b-0000-0000-C000-000000000046")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPersistFile
+        {
+            int GetClassID(out Guid pClassID);
+            int IsDirty();
+            int Load([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
+            int Save([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, [MarshalAs(UnmanagedType.Bool)] bool fRemember);
+            int SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);
+            int GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string ppszFileName);
+        }
+
+        [ComImport]
+        [Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPropertyStore
+        {
+            int GetCount(out uint cProps);
+            int GetAt(uint iProp, out PROPERTYKEY pkey);
+            int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+            int SetValue(ref PROPERTYKEY key, ref PROPVARIANT pv);
+            int Commit();
+        }
+
+        [DllImport("ole32.dll")]
+        private static extern int PropVariantClear(ref PROPVARIANT pvar);
+
+        private static void TryApplyShortcutAppUserModelId(string shortcutPath, string appId)
+        {
+            object linkObj = null;
+            try
+            {
+                if (!File.Exists(shortcutPath)) return;
+                linkObj = new ShellLinkCoClass();
+                var pf = (IPersistFile)linkObj;
+                if (pf.Load(shortcutPath, 2) != 0) return; // STGM_READWRITE = 2
+
+                var store = (IPropertyStore)linkObj;
+                var pkey = new PROPERTYKEY(new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), 5);
+                var pv = new PROPVARIANT();
+                pv.vt = 31; // VT_LPWSTR
+                pv.pointerValue = Marshal.StringToCoTaskMemUni(appId);
+                try
+                {
+                    store.SetValue(ref pkey, ref pv);
+                    store.Commit();
+                }
+                finally
+                {
+                    try { PropVariantClear(ref pv); } catch { }
+                }
+                pf.Save(shortcutPath, true);
+            }
+            catch { }
+            finally
+            {
+                if (linkObj != null) { try { Marshal.ReleaseComObject(linkObj); } catch { } }
             }
         }
 
@@ -615,6 +721,7 @@ namespace LabellaSports.Installer
             Application.SetCompatibleTextRenderingDefault(false);
 
             bool silent = false;
+            bool explicitServerProvided = false;
             var opts = new InstallOptions();
 
             for (int i = 0; i < args.Length; i++)
@@ -646,12 +753,20 @@ namespace LabellaSports.Installer
                 else if (a.StartsWith("--server=", StringComparison.OrdinalIgnoreCase))
                 {
                     opts.ServerUrl = a.Substring("--server=".Length).Trim('"');
+                    explicitServerProvided = true;
                 }
                 else if (a.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                          a.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                 {
                     opts.ServerUrl = a;
+                    explicitServerProvided = true;
                 }
+            }
+
+            // Em modo silencioso sem --server explícito, preserva automaticamente o serverUrl já configurado na estação
+            if (silent && !explicitServerProvided)
+            {
+                opts.PreserveExistingConfig = true;
             }
 
             if (silent)

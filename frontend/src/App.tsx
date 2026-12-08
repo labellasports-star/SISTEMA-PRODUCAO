@@ -337,9 +337,9 @@ export function App() {
         <div className="w-full max-w-md rounded-2xl bg-slate-900 p-6 border border-slate-700 shadow-2xl">
           <div className="flex items-center justify-between pb-4 border-b border-slate-800">
             <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-black/60 border border-slate-700/60 p-1 shadow-inner">
+              <div className="pcp-keep-dark flex h-11 w-11 items-center justify-center rounded-xl overflow-hidden border border-slate-700/60 shadow-inner">
                 <img
-                  src="/logo-pcp.svg"
+                  src="/logo-pcp-v2.png"
                   alt="Labella Sports"
                   className="h-full w-full object-contain"
                 />
@@ -889,9 +889,9 @@ export function App() {
       <div className="flex min-h-screen flex-col items-center justify-center bg-slate-950 text-slate-300 p-6">
         <div className="relative mb-6">
           <img
-            src="/logo-pcp.svg"
+            src="/logo-pcp-v2.png"
             alt="Labella Sports PCP Industrial"
-            className="h-28 w-28 object-contain drop-shadow-[0_10px_25px_rgba(204,0,20,0.25)]"
+            className="h-28 w-28 object-contain rounded-2xl drop-shadow-[0_10px_25px_rgba(204,0,20,0.3)]"
           />
         </div>
         <div className="flex items-center gap-3">
@@ -911,9 +911,9 @@ export function App() {
           <div className="text-center mb-6">
             <div className="mx-auto flex items-center justify-center mb-3">
               <img
-                src="/logo-pcp.svg"
+                src="/logo-pcp-v2.png"
                 alt="Labella Sports PCP Industrial"
-                className="h-28 w-28 object-contain drop-shadow-[0_8px_20px_rgba(0,0,0,0.5)] transition-transform hover:scale-105 duration-200"
+                className="h-28 w-28 object-contain rounded-2xl drop-shadow-[0_8px_20px_rgba(0,0,0,0.5)] transition-transform hover:scale-105 duration-200"
               />
             </div>
             <h1 className="text-2xl font-bold tracking-tight text-white">PCP Industrial</h1>
@@ -1148,9 +1148,9 @@ export function App() {
       {/* NAVBAR SUPERIOR */}
       <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/90 backdrop-blur-md px-4 sm:px-8 py-3 flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <div className="pcp-keep-dark flex h-11 w-11 items-center justify-center rounded-xl bg-black/60 border border-slate-700/60 p-1 shadow-inner">
+          <div className="pcp-keep-dark flex h-11 w-11 items-center justify-center rounded-xl overflow-hidden border border-slate-700/60 shadow-sm">
             <img
-              src="/logo-pcp.svg"
+              src="/logo-pcp-v2.png"
               alt="Logo PCP Labella Sports"
               className="h-full w-full object-contain"
             />

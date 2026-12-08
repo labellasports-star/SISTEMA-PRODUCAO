@@ -28,8 +28,8 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
   const [printTarget, setPrintTarget] = useState<{ opId?: string; quotationId?: string } | null>(null);
 
   const canPrintConvertedQuotation = (q: any): boolean => {
-    const hasOp = Boolean(q?.productionOrder?.id || q?.status === "CONVERTIDA_VENDA");
-    if (!hasOp || !currentUser) return false;
+    if (!q || !currentUser) return false;
+    if (q?.productionOrder?.status === "CANCELLED") return false;
     if (currentUser.role === "ADMIN" || currentUser.role === "GESTOR") return true;
     if (currentUser.role === "VENDEDOR") {
       const sellerId = q.sellerId || q.seller?.id;
@@ -262,10 +262,16 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
                     }}
                     data-testid={`btn-print-op-vendas-${item.id}`}
                     className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-500 transition shadow-lg shadow-emerald-600/25"
-                    title="Imprimir Ficha Completa da Ordem de Produção (A4 / PDF)"
+                    title="Imprimir Ficha (A4 / PDF)"
                   >
                     <Printer className="h-3.5 w-3.5" />
-                    Imprimir Ficha da OP
+                    {item.productionOrder?.id
+                      ? item.productionOrder?.sacApprovalStatus === "APPROVED" &&
+                        item.productionOrder?.sacReviewedById &&
+                        item.productionOrder?.sacReviewedAt
+                        ? "Imprimir Ficha da OP"
+                        : "Imprimir Ficha (Orçamento)"
+                      : "Imprimir Orçamento"}
                   </button>
                 )}
 
@@ -485,6 +491,7 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
         }}
         opId={printTarget?.opId}
         quotationId={printTarget?.quotationId}
+        currentUser={currentUser}
       />
     </div>
   );

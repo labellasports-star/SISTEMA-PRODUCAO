@@ -55,30 +55,136 @@ export function UniversalOrderSheetModal({
   const [sheet, setSheet] = useState<any | null>(null);
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
+  const [printBatchId, setPrintBatchId] = useState<string | null>(null);
 
-  // Desmembramento de OP
+  // Desmembramento de OP (com alocação explícita de modelagens/peças por sublote)
   const [isSubdivideModalOpen, setIsSubdivideModalOpen] = useState(false);
   const [numParts, setNumParts] = useState(2);
-  const [partQuantities, setPartQuantities] = useState<number[]>([]);
+  const [partItemAllocations, setPartItemAllocations] = useState<Record<string, number[]>>({});
   const [subdividePin, setSubdividePin] = useState("");
   const [subdivideNotes, setSubdivideNotes] = useState("");
   const [subdivideError, setSubdivideError] = useState("");
   const [isSubdividing, setIsSubdividing] = useState(false);
 
-  const formatFileSize = (bytes?: number): string => {
-    if (!bytes || bytes === 0) return "";
-    const k = 1024;
-    const sizes = ["B", "KB", "MB", "GB"];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+  // Fracionamento parcial de um lote específico (quando a OP já está dividida em 2+ lotes)
+  const [splitTargetBatch, setSplitTargetBatch] = useState<any | null>(null);
+  const [splitSelectedQtyByItem, setSplitSelectedQtyByItem] = useState<Record<string, number>>({});
+  const [splitLegacyQty, setSplitLegacyQty] = useState<number>(1);
+  const [splitPin, setSplitPin] = useState("");
+  const [splitNotes, setSplitNotes] = useState("");
+  const [splitError, setSplitError] = useState("");
+  const [isSplittingBatch, setIsSplittingBatch] = useState(false);
+
+  const openSplitBatchModal = (batch: any) => {
+    setSplitTargetBatch(batch);
+    setSplitSelectedQtyByItem({});
+    setSplitLegacyQty(Math.max(1, Math.floor(Number(batch.quantity || 2) / 2)));
+    setSplitPin("");
+    setSplitNotes("");
+    setSplitError("");
+  };
+
+  const handleConfirmSplitSingleBatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!splitTargetBatch) return;
+    setSplitError("");
+
+    const hasCompleteComp =
+      splitTargetBatch.compositionStatus === "COMPLETE" &&
+      Array.isArray(splitTargetBatch.compositionAllocations) &&
+      splitTargetBatch.compositionAllocations.length > 0;
+
+    const allocations = hasCompleteComp
+      ? Object.entries(splitSelectedQtyByItem)
+          .filter(([, q]) => Number(q) > 0)
+          .map(([quotationItemId, quantity]) => ({ quotationItemId, quantity: Number(quantity) }))
+      : undefined;
+
+    const effectiveSplitQty = hasCompleteComp
+      ? (allocations || []).reduce((acc, a) => acc + a.quantity, 0)
+      : Number(splitLegacyQty);
+
+    if (effectiveSplitQty < 1 || effectiveSplitQty >= Number(splitTargetBatch.quantity || 0)) {
+      setSplitError(
+        hasCompleteComp
+          ? `Selecione entre 1 e ${Number(splitTargetBatch.quantity) - 1} peça(s) deste lote para mover ao novo sublote.`
+          : `Informe uma quantidade entre 1 e ${Number(splitTargetBatch.quantity) - 1} peças.`
+      );
+      return;
+    }
+
+    if (splitPin && splitPin.trim().length > 0 && splitPin.trim().length < 4) {
+      setSplitError("O PIN deve conter entre 4 e 8 dígitos.");
+      return;
+    }
+
+    setIsSplittingBatch(true);
+    try {
+      await api.splitProductionBatch(splitTargetBatch.id, {
+        splitQuantity: effectiveSplitQty,
+        pin: splitPin.trim() || undefined,
+        notes: splitNotes.trim() || undefined,
+        allocations,
+      });
+      const currentOpId = opId || sheet?.orderId || sheet?.productionOrder?.id;
+      if (currentOpId) {
+        const refreshed = await api.getUniversalSheetByOrder(currentOpId);
+        setSheet(refreshed);
+      }
+      setSplitTargetBatch(null);
+    } catch (err: any) {
+      setSplitError(err.message || "Erro ao fracionar lote.");
+    } finally {
+      setIsSplittingBatch(false);
+    }
+  };
+
+  const buildInitialItemAllocations = (sheetItems: any[], partsCount: number): Record<string, number[]> => {
+    const map: Record<string, number[]> = {};
+    // Distribuição inicial determinística e editável: todas as peças começam no sublote 1/N
+    // exceto quando há 2+ itens, dividindo metade para facilitar edição imediata (usuário ajusta exatamente como quiser)
+    const total = sheetItems.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+    const targetPerPart = Math.max(1, Math.floor(total / partsCount));
+    const currentSums = Array(partsCount).fill(0);
+
+    for (const it of sheetItems) {
+      const qty = Number(it.quantity || 0);
+      const arr = Array(partsCount).fill(0);
+      if (qty === 1) {
+        let bestIdx = 0;
+        for (let i = 0; i < partsCount; i++) {
+          if (currentSums[i] < targetPerPart) {
+            bestIdx = i;
+            break;
+          }
+          if (currentSums[i] < currentSums[bestIdx]) bestIdx = i;
+        }
+        arr[bestIdx] = 1;
+        currentSums[bestIdx] += 1;
+      } else {
+        let rem = qty;
+        for (let i = 0; i < partsCount && rem > 0; i++) {
+          const room = Math.max(0, targetPerPart - currentSums[i]);
+          const take = i === partsCount - 1 ? rem : Math.min(rem, room > 0 ? room : Math.ceil(rem / (partsCount - i)));
+          arr[i] = take;
+          currentSums[i] += take;
+          rem -= take;
+        }
+        if (rem > 0) {
+          arr[partsCount - 1] += rem;
+          currentSums[partsCount - 1] += rem;
+        }
+      }
+      map[String(it.id)] = arr;
+    }
+    return map;
   };
 
   const openSubdivideModal = () => {
-    const total = sheet?.totalQuantityOrdered || 0;
+    const sheetItems = sheet?.items || sheet?.quotation?.items || [];
     const parts = 2;
     setNumParts(parts);
-    const half = Math.floor(total / 2);
-    setPartQuantities([half, total - half]);
+    setPartItemAllocations(buildInitialItemAllocations(sheetItems, parts));
     setSubdividePin("");
     setSubdivideNotes("");
     setSubdivideError("");
@@ -86,19 +192,45 @@ export function UniversalOrderSheetModal({
   };
 
   const handleNumPartsChange = (n: number) => {
-    const total = sheet?.totalQuantityOrdered || 0;
+    const sheetItems = sheet?.items || sheet?.quotation?.items || [];
     setNumParts(n);
-    const base = Math.floor(total / n);
-    const remainder = total % n;
-    const newQuants = Array.from({ length: n }, (_, i) => (i === 0 ? base + remainder : base));
-    setPartQuantities(newQuants);
+    setPartItemAllocations(buildInitialItemAllocations(sheetItems, n));
+  };
+
+  const computePartTotals = (sheetItems: any[], allocMap: Record<string, number[]>, partsCount: number) => {
+    const totals = Array(partsCount).fill(0);
+    for (const it of sheetItems) {
+      const row = allocMap[String(it.id)] || Array(partsCount).fill(0);
+      for (let i = 0; i < partsCount; i++) {
+        totals[i] += Number(row[i] || 0);
+      }
+    }
+    return totals;
   };
 
   const handleConfirmSubdivision = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubdivideError("");
+    const sheetItems = sheet?.items || sheet?.quotation?.items || [];
     const total = sheet?.totalQuantityOrdered || 0;
-    const currentSum = partQuantities.reduce((a, b) => a + b, 0);
+    const totalsByPart = computePartTotals(sheetItems, partItemAllocations, numParts);
+    const currentSum = totalsByPart.reduce((a, b) => a + b, 0);
+
+    for (const it of sheetItems) {
+      const row = partItemAllocations[String(it.id)] || [];
+      const rowSum = row.reduce((a, b) => a + Number(b || 0), 0);
+      if (rowSum !== Number(it.quantity || 0)) {
+        const label = [it.productModel, it.size, it.customName, it.customNumber].filter(Boolean).join(" · ");
+        setSubdivideError(`O item "${label}" deve ter exatamente ${it.quantity} peça(s) alocada(s) (atual: ${rowSum}).`);
+        return;
+      }
+    }
+
+    if (totalsByPart.some((q) => q < 1)) {
+      setSubdivideError("Cada sublote precisa receber pelo menos 1 peça.");
+      return;
+    }
+
     if (currentSum !== total) {
       setSubdivideError(`A soma das quantidades (${currentSum} pcs) deve ser igual a ${total} pcs.`);
       return;
@@ -113,13 +245,25 @@ export function UniversalOrderSheetModal({
       return;
     }
 
+    const subdivisionsPayload = Array.from({ length: numParts }, (_, partIdx) => {
+      const allocations: Array<{ quotationItemId: string; quantity: number }> = [];
+      for (const it of sheetItems) {
+        const q = Number((partItemAllocations[String(it.id)] || [])[partIdx] || 0);
+        if (q > 0) {
+          allocations.push({ quotationItemId: String(it.id), quantity: q });
+        }
+      }
+      return {
+        quantity: totalsByPart[partIdx],
+        notes: `Sublote ${partIdx + 1}/${numParts}`,
+        allocations: allocations.length > 0 ? allocations : undefined,
+      };
+    });
+
     setIsSubdividing(true);
     try {
       await api.subdivideOrder(currentOpId, {
-        subdivisions: partQuantities.map((q, idx) => ({
-          quantity: q,
-          notes: `Sublote ${idx + 1}/${numParts}`,
-        })),
+        subdivisions: subdivisionsPayload,
         pin: subdividePin,
         notes: subdivideNotes || undefined,
       });
@@ -185,6 +329,13 @@ export function UniversalOrderSheetModal({
   if (!isOpen) return null;
 
   const isOperator = currentUser?.role === "OPERADOR";
+  const formatFileSize = (bytes?: number): string => {
+    if (!bytes || bytes === 0) return "";
+    const k = 1024;
+    const sizes = ["B", "KB", "MB", "GB"];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+  };
   const items = sheet?.items || sheet?.quotation?.items || [];
   const references = sheet?.references || [];
   const artwork = sheet?.artwork || {};
@@ -192,7 +343,9 @@ export function UniversalOrderSheetModal({
   const versions = artwork.allVersions || [];
   const batches = sheet?.batches || [];
   const resolvedOpId = sheet?.orderId || sheet?.productionOrder?.id || opId || undefined;
-  const canPrintOp = Boolean(sheet?.canPrint && resolvedOpId);
+  const resolvedQuotationId = sheet?.quotationId || sheet?.quotation?.id || quotationId || undefined;
+  const canPrintOp = Boolean(sheet?.canPrint && (resolvedOpId || resolvedQuotationId));
+  const printDocStatus: string = sheet?.printDocumentStatus || (sheet?.isSacReviewed ? "PEDIDO APROVADO" : "ORÇAMENTO");
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-4 backdrop-blur-sm animate-fadeIn">
@@ -235,14 +388,19 @@ export function UniversalOrderSheetModal({
             {canPrintOp && (
               <button
                 type="button"
-                onClick={() => setIsPrintModalOpen(true)}
+                onClick={() => {
+                  setPrintBatchId(batchId || sheet?.resolvedBatchId || null);
+                  setIsPrintModalOpen(true);
+                }}
                 data-testid="btn-print-op-universal-sheet"
                 className="flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-2 text-xs font-bold text-white shadow-lg shadow-emerald-600/25 transition"
-                title="Abrir Ficha Completa da OP para Impressão / PDF"
+                title={`Imprimir ficha como ${printDocStatus} (A4 / PDF)`}
               >
                 <Printer className="h-4 w-4" />
-                <span className="hidden sm:inline">Imprimir Ficha da OP</span>
-                <span className="sm:hidden">Imprimir OP</span>
+                <span className="hidden sm:inline">
+                  {resolvedOpId ? "Imprimir Ficha da OP" : "Imprimir Orçamento"}
+                </span>
+                <span className="sm:hidden">Imprimir</span>
               </button>
             )}
 
@@ -915,21 +1073,37 @@ export function UniversalOrderSheetModal({
               {activeTab === "BATCHES" && (
                 <div className="space-y-4">
                   {(currentUser?.role === "ADMIN" || currentUser?.role === "GESTOR") && resolvedOpId && (
-                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-950 border border-slate-800">
-                      <div>
-                        <h4 className="text-xs font-bold text-white">Desmembramento de Ordem de Produção</h4>
-                        <p className="text-[11px] text-slate-400">
-                          Subdividir lote em múltiplos sublotes (ex: OP - 2001 - 1/5 até 5/5) para fluxos paralelos.
-                        </p>
+                    batches.length === 1 && batches[0]?.quantity === (sheet?.totalQuantityOrdered || 0) ? (
+                      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-950 border border-slate-800">
+                        <div>
+                          <h4 className="text-xs font-bold text-white">Desmembramento de Ordem de Produção</h4>
+                          <p className="text-[11px] text-slate-400">
+                            Subdividir o lote único integral ({sheet?.totalQuantityOrdered || 0} pcs) em múltiplos sublotes (ex: 1/3, 2/3, 3/3) com seleção exata de peças.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="btn-subdivide-whole-op"
+                          onClick={openSubdivideModal}
+                          className="rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white transition shadow-sm shrink-0"
+                        >
+                          Desmembrar OP
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={openSubdivideModal}
-                        className="rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white transition shadow-sm shrink-0"
+                    ) : batches.length > 1 ? (
+                      <div
+                        data-testid="op-already-subdivided-notice"
+                        className="flex items-start gap-2.5 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200"
                       >
-                        Desmembrar OP
-                      </button>
-                    </div>
+                        <Info className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                        <div className="text-xs leading-relaxed">
+                          <strong className="text-amber-100 block">
+                            OP já desmembrada em {batches.length} lotes
+                          </strong>
+                          Para realizar uma nova divisão sem duplicar peças, selecione abaixo o lote específico que deseja fracionar.
+                        </div>
+                      </div>
+                    ) : null
                   )}
 
                   {batches.map((batch: any) => (
@@ -937,22 +1111,54 @@ export function UniversalOrderSheetModal({
                       key={batch.id}
                       className="rounded-xl bg-slate-950/60 p-4 border border-slate-800 space-y-3"
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <Tag className="h-4 w-4 text-sky-400" />
                           <span className="font-mono text-sm font-bold text-white">{batch.batchNumber}</span>
                           <span className="text-xs text-slate-400 font-semibold">({batch.quantity} pcs)</span>
                         </div>
 
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase border ${
-                            batch.isUnderRework
-                              ? "bg-rose-500/20 text-rose-400 border-rose-500/40"
-                              : "bg-sky-500/20 text-sky-300 border-sky-500/40"
-                          }`}
-                        >
-                          {batch.currentSector?.name || "Setor"} · {batch.batchStatus}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase border ${
+                              batch.isUnderRework
+                                ? "bg-rose-500/20 text-rose-400 border-rose-500/40"
+                                : "bg-sky-500/20 text-sky-300 border-sky-500/40"
+                            }`}
+                          >
+                            {batch.currentSector?.name || "Setor"} · {batch.batchStatus}
+                          </span>
+                          {(currentUser?.role === "ADMIN" || currentUser?.role === "GESTOR") &&
+                            batches.length > 1 &&
+                            Number(batch.quantity || 0) > 1 &&
+                            batch.batchStatus !== "DELIVERED" && (
+                              <button
+                                type="button"
+                                data-testid={`btn-split-batch-${batch.id}`}
+                                onClick={() => openSplitBatchModal(batch)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-purple-600/20 hover:bg-purple-600 border border-purple-500/40 px-2 py-1 text-[10px] font-semibold text-purple-300 hover:text-white transition"
+                                title={`Fracionar lote ${batch.subdivisionCode || batch.batchNumber}`}
+                              >
+                                <Layers className="h-3 w-3" />
+                                Fracionar {batch.subdivisionCode || "Lote"}
+                              </button>
+                            )}
+                          {canPrintOp && (
+                            <button
+                              type="button"
+                              data-testid={`btn-print-batch-${batch.id}`}
+                              onClick={() => {
+                                setPrintBatchId(batch.id);
+                                setIsPrintModalOpen(true);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-500/40 px-2 py-1 text-[10px] font-semibold text-emerald-300 hover:text-white transition"
+                              title={`Imprimir Ficha do lote ${batch.subdivisionCode || batch.batchNumber}`}
+                            >
+                              <Printer className="h-3 w-3" />
+                              Imprimir {batch.subdivisionCode || "Lote"}
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {batch.assignedOperator && (
@@ -1026,14 +1232,19 @@ export function UniversalOrderSheetModal({
           )}
         </div>
 
-        {/* MODAL DE DESMEMBRAMENTO DE OP */}
+        {/* MODAL DE DESMEMBRAMENTO DE OP (COM VÍNCULO EXATO DE MODELAGENS E PERSONALIZAÇÕES POR LOTE) */}
         {isSubdivideModalOpen && (
           <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-            <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-700 p-6 shadow-2xl">
+            <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-slate-900 border border-slate-700 p-6 shadow-2xl">
               <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <h3 className="text-base font-bold text-white">
-                  Desmembrar {sheet?.opNumber || "OP"} em Sublotes
-                </h3>
+                <div>
+                  <h3 className="text-base font-bold text-white">
+                    Desmembrar {sheet?.opNumber || "OP"} em Sublotes
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Defina exatamente quais modelagens e peças personalizadas pertencem a cada lote.
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() => setIsSubdivideModalOpen(false)}
@@ -1050,64 +1261,115 @@ export function UniversalOrderSheetModal({
               )}
 
               <form onSubmit={handleConfirmSubdivision} className="mt-4 space-y-4">
-                <div>
-                  <label className="text-xs text-slate-300 font-medium block">
-                    Total Encomendado: <strong className="text-white">{sheet?.totalQuantityOrdered || 0} pcs</strong>
-                  </label>
-                  <label className="text-xs text-slate-300 font-medium block mt-2">
-                    Número de Sublotes (Partes):
-                  </label>
-                  <select
-                    value={numParts}
-                    onChange={(e) => handleNumPartsChange(parseInt(e.target.value, 10))}
-                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
-                  >
-                    {[2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
-                      <option key={n} value={n}>
-                        {n} Partes ({sheet?.opNumber || "OP"} - 1/{n} até {n}/{n})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-xs text-slate-300 font-medium block">
-                    Distribuição das Quantidades:
-                  </label>
-                  <div className="grid grid-cols-2 gap-2 max-h-40 overflow-y-auto pr-1">
-                    {partQuantities.map((qty, idx) => (
-                      <div key={idx} className="flex items-center gap-2 p-2 rounded bg-slate-950 border border-slate-800">
-                        <span className="text-xs font-mono text-sky-400 w-16">
-                          {idx + 1}/{numParts}:
-                        </span>
-                        <input
-                          type="number"
-                          min="1"
-                          required
-                          value={qty}
-                          onChange={(e) => {
-                            const newQ = [...partQuantities];
-                            newQ[idx] = parseInt(e.target.value, 10) || 0;
-                            setPartQuantities(newQ);
-                          }}
-                          className="w-full rounded bg-slate-900 border border-slate-700 px-2 py-1 text-xs text-white text-right focus:border-sky-500 focus:outline-none"
-                        />
-                        <span className="text-[11px] text-slate-400">pcs</span>
-                      </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs text-slate-300 font-medium block">
+                      Número de Sublotes (Partes):
+                    </label>
+                    <select
+                      value={numParts}
+                      onChange={(e) => handleNumPartsChange(parseInt(e.target.value, 10))}
+                      className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                    >
+                      {[2, 3, 4, 5, 6].map((n) => (
+                        <option key={n} value={n}>
+                          {n} Partes ({sheet?.opNumber || "OP"} — 1/{n} até {n}/{n})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="rounded-lg bg-slate-950 border border-slate-800 p-2.5 flex flex-wrap items-center gap-2">
+                    {computePartTotals(items, partItemAllocations, numParts).map((qty, idx) => (
+                      <span
+                        key={idx}
+                        className={`rounded px-2 py-1 text-[11px] font-mono font-bold border ${
+                          qty > 0
+                            ? "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                            : "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                        }`}
+                      >
+                        {idx + 1}/{numParts}: {qty} pcs
+                      </span>
                     ))}
                   </div>
-                  <div className="text-right text-xs text-slate-400">
-                    Soma atual:{" "}
-                    <strong
-                      className={
-                        partQuantities.reduce((a, b) => a + b, 0) === (sheet?.totalQuantityOrdered || 0)
-                          ? "text-emerald-400"
-                          : "text-rose-400"
-                      }
-                    >
-                      {partQuantities.reduce((a, b) => a + b, 0)}
-                    </strong>{" "}
-                    / {sheet?.totalQuantityOrdered || 0} pcs
+                </div>
+
+                {/* Distribuição real por item / peça personalizada */}
+                <div className="space-y-1.5">
+                  <label className="text-xs text-slate-300 font-medium block">
+                    Alocação das Peças por Sublote ({items.length} item(ns)):
+                  </label>
+                  <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-800 divide-y divide-slate-800 bg-slate-950/70">
+                    {items.map((it: any) => {
+                      const row = partItemAllocations[String(it.id)] || Array(numParts).fill(0);
+                      const rowSum = row.reduce((a, b) => a + Number(b || 0), 0);
+                      const isUnit = Number(it.quantity) === 1;
+                      return (
+                        <div key={it.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0 flex-1">
+                            <span className="font-semibold text-white">{it.productModel}</span>
+                            <span className="ml-1.5 text-slate-400">
+                              {it.gender} · <strong className="font-mono text-slate-200">{it.size}</strong>
+                            </span>
+                            {(it.customName || it.customNumber) && (
+                              <span className="ml-2 rounded bg-sky-500/15 border border-sky-500/30 px-1.5 py-0.5 text-[10px] font-mono font-bold text-sky-300">
+                                {it.customName || "—"} {it.customNumber ? `#${it.customNumber}` : ""}
+                              </span>
+                            )}
+                            <span
+                              className={`ml-2 text-[10px] font-mono ${
+                                rowSum === Number(it.quantity) ? "text-emerald-400" : "text-rose-400"
+                              }`}
+                            >
+                              ({rowSum}/{it.quantity})
+                            </span>
+                          </div>
+                          {isUnit ? (
+                            <div className="flex items-center gap-1">
+                              {Array.from({ length: numParts }, (_, pIdx) => (
+                                <button
+                                  key={pIdx}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextRow = Array(numParts).fill(0);
+                                    nextRow[pIdx] = 1;
+                                    setPartItemAllocations((prev) => ({ ...prev, [String(it.id)]: nextRow }));
+                                  }}
+                                  className={`rounded px-2 py-0.5 text-[10px] font-mono font-bold border transition ${
+                                    row[pIdx] === 1
+                                      ? "bg-sky-600 text-white border-sky-400"
+                                      : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+                                  }`}
+                                >
+                                  {pIdx + 1}/{numParts}
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              {Array.from({ length: numParts }, (_, pIdx) => (
+                                <label key={pIdx} className="flex items-center gap-1 text-[10px] text-slate-400">
+                                  <span className="font-mono">{pIdx + 1}/{numParts}:</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={Number(it.quantity)}
+                                    value={row[pIdx] || 0}
+                                    onChange={(e) => {
+                                      const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+                                      const nextRow = [...row];
+                                      nextRow[pIdx] = val;
+                                      setPartItemAllocations((prev) => ({ ...prev, [String(it.id)]: nextRow }));
+                                    }}
+                                    className="w-12 rounded bg-slate-900 border border-slate-700 px-1.5 py-0.5 text-right font-mono text-white"
+                                  />
+                                </label>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1156,6 +1418,166 @@ export function UniversalOrderSheetModal({
           </div>
         )}
 
+        {/* MODAL DE FRACIONAMENTO PARCIAL DE LOTE ESPECÍFICO (PARA OP JÁ DIVIDIDA) */}
+        {splitTargetBatch && (
+          <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-slate-900 border border-purple-500/40 p-6 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-base font-bold text-white">
+                    Fracionar Lote {splitTargetBatch.subdivisionCode || splitTargetBatch.batchNumber}
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Saldo atual do lote: <strong className="text-white">{splitTargetBatch.quantity} peças</strong>. A soma da OP permanece preservada.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSplitTargetBatch(null)}
+                  className="rounded-lg bg-slate-800 p-1.5 text-slate-400 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {splitError && (
+                <div className="mt-3 p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+                  {splitError}
+                </div>
+              )}
+
+              <form onSubmit={handleConfirmSplitSingleBatch} className="mt-4 space-y-4">
+                {splitTargetBatch.compositionStatus === "COMPLETE" &&
+                Array.isArray(splitTargetBatch.compositionAllocations) &&
+                splitTargetBatch.compositionAllocations.length > 0 ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-medium text-slate-300">
+                        Selecione as peças que irão para o novo sublote *
+                      </label>
+                      <span className="text-xs font-mono font-bold text-purple-300">
+                        {Object.values(splitSelectedQtyByItem).reduce((a, b) => a + Number(b || 0), 0)} / {Number(splitTargetBatch.quantity) - 1} máx.
+                      </span>
+                    </div>
+                    <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-800 divide-y divide-slate-800 bg-slate-950/70">
+                      {splitTargetBatch.compositionAllocations.map((alloc: any) => {
+                        const it = items.find((x: any) => String(x.id) === String(alloc.quotationItemId));
+                        if (!it) return null;
+                        const avail = Number(alloc.quantity || 0);
+                        const chosen = Number(splitSelectedQtyByItem[String(alloc.quotationItemId)] || 0);
+                        const isUnit = avail === 1;
+                        return (
+                          <div key={alloc.quotationItemId} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                            <div className="min-w-0 flex-1">
+                              <span className="font-semibold text-white">
+                                {it.isCustomModel && it.customModelName ? it.customModelName : it.productModel}
+                              </span>
+                              <span className="ml-1.5 text-slate-400">
+                                {it.gender} · <strong className="font-mono text-slate-200">{it.size}</strong>
+                              </span>
+                              {(it.customName || it.customNumber) && (
+                                <span className="ml-2 rounded bg-sky-500/15 border border-sky-500/30 px-1.5 py-0.5 text-[10px] font-mono font-bold text-sky-300">
+                                  {it.customName || "—"} {it.customNumber ? `#${it.customNumber}` : ""}
+                                </span>
+                              )}
+                              {!isUnit && <span className="ml-2 text-[10px] text-slate-400">(disp.: {avail})</span>}
+                            </div>
+                            {isUnit ? (
+                              <input
+                                type="checkbox"
+                                checked={chosen === 1}
+                                onChange={(e) =>
+                                  setSplitSelectedQtyByItem((prev) => ({
+                                    ...prev,
+                                    [String(alloc.quotationItemId)]: e.target.checked ? 1 : 0,
+                                  }))
+                                }
+                                className="h-4 w-4 accent-purple-500"
+                              />
+                            ) : (
+                              <input
+                                type="number"
+                                min={0}
+                                max={avail}
+                                value={chosen}
+                                onChange={(e) => {
+                                  const val = Math.max(0, Math.min(avail, parseInt(e.target.value, 10) || 0));
+                                  setSplitSelectedQtyByItem((prev) => ({
+                                    ...prev,
+                                    [String(alloc.quotationItemId)]: val,
+                                  }));
+                                }}
+                                className="w-16 rounded bg-slate-900 border border-slate-700 px-2 py-1 text-right font-mono text-white"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <p className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-300">
+                      Este lote antigo possui apenas quantidade total registrada, sem identificação individual de peças.
+                    </p>
+                    <label className="text-xs font-medium text-slate-300 block">
+                      Quantidade para o novo sublote *
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={Number(splitTargetBatch.quantity) - 1}
+                      value={splitLegacyQty}
+                      onChange={(e) => setSplitLegacyQty(parseInt(e.target.value, 10) || 1)}
+                      className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="text-xs text-slate-300 font-medium">PIN de Assinatura (opcional)</label>
+                  <input
+                    type="password"
+                    maxLength={8}
+                    value={splitPin}
+                    onChange={(e) => setSplitPin(e.target.value)}
+                    placeholder="Seu PIN de 4 a 8 dígitos"
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white font-mono tracking-widest text-center"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs text-slate-300 font-medium">Observações (opcional)</label>
+                  <input
+                    type="text"
+                    value={splitNotes}
+                    onChange={(e) => setSplitNotes(e.target.value)}
+                    placeholder="Motivo do fracionamento..."
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-3 pt-3 border-t border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setSplitTargetBatch(null)}
+                    className="rounded-lg bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700 transition"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSplittingBatch}
+                    className="rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white transition"
+                  >
+                    {isSplittingBatch ? "Fracionando..." : "Confirmar Fracionamento"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
         {/* MODAL DE ZOOM DE IMAGEM */}
         {selectedImage && (
           <div
@@ -1181,11 +1603,14 @@ export function UniversalOrderSheetModal({
             {canPrintOp && (
               <button
                 type="button"
-                onClick={() => setIsPrintModalOpen(true)}
+                onClick={() => {
+                  setPrintBatchId(batchId || sheet?.resolvedBatchId || null);
+                  setIsPrintModalOpen(true);
+                }}
                 className="flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3.5 py-2 font-semibold text-white transition"
               >
                 <Printer className="h-3.5 w-3.5" />
-                Imprimir Ficha da OP
+                {resolvedOpId ? "Imprimir Ficha da OP" : "Imprimir Orçamento"}
               </button>
             )}
             <button
@@ -1198,11 +1623,17 @@ export function UniversalOrderSheetModal({
         </div>
       </div>
 
-      {/* MODAL DE IMPRESSÃO A4 DA FICHA DA OP */}
+      {/* MODAL DE IMPRESSÃO A4 DA FICHA (ORÇAMENTO OU PEDIDO APROVADO) */}
       <OpPrintSheetModal
         isOpen={isPrintModalOpen}
-        onClose={() => setIsPrintModalOpen(false)}
+        onClose={() => {
+          setIsPrintModalOpen(false);
+          setPrintBatchId(null);
+        }}
         opId={resolvedOpId}
+        quotationId={resolvedOpId ? undefined : resolvedQuotationId}
+        batchId={printBatchId}
+        currentUser={currentUser}
       />
     </div>
   );

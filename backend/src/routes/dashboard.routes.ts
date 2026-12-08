@@ -4,8 +4,8 @@ import { authenticateToken, requireRole, AuthenticatedRequest } from "../middlew
 import {
   canGestorAccessProductionOrder,
   canUserAccessSector,
-  canUserPrintOpSheet,
   getAllowedNormalizedSectorCodes,
+  getOpPrintEligibility,
   isBatchInAuthorizedSector,
   isRestrictedGestor,
   normalizeSectorCode,
@@ -137,6 +137,16 @@ dashboardRouter.get("/overview", async (req: AuthenticatedRequest, res: Response
             },
       include: {
         customer: { select: { id: true, companyName: true, contactName: true, phone: true } },
+        sacReviewedBy: {
+          select: {
+            id: true,
+            name: true,
+            role: true,
+            sector: { select: { code: true } },
+            userSectors: { select: { sector: { select: { code: true } } } },
+          },
+        },
+        quotation: { select: { sellerId: true } },
         batches: {
           include: {
             currentSector: { select: { id: true, code: true, name: true, sequenceOrder: true } },
@@ -387,6 +397,29 @@ dashboardRouter.get("/overview", async (req: AuthenticatedRequest, res: Response
         daysRemaining,
         deadlineStatus,
         hasRework,
+        sacApprovalStatus: order.sacApprovalStatus,
+        sacReviewedById: order.sacReviewedById || null,
+        sacReviewedAt: order.sacReviewedAt || null,
+        canPrintSheet: getOpPrintEligibility(user, {
+          id: order.id,
+          status: order.status,
+          sacApprovalStatus: order.sacApprovalStatus,
+          sacReviewedById: order.sacReviewedById,
+          sacReviewedAt: order.sacReviewedAt,
+          sacReviewedBy: order.sacReviewedBy,
+          quotation: { sellerId: order.quotation?.sellerId },
+          batches: order.batches,
+        }).allowed,
+        printDocumentStatus: getOpPrintEligibility(user, {
+          id: order.id,
+          status: order.status,
+          sacApprovalStatus: order.sacApprovalStatus,
+          sacReviewedById: order.sacReviewedById,
+          sacReviewedAt: order.sacReviewedAt,
+          sacReviewedBy: order.sacReviewedBy,
+          quotation: { sellerId: order.quotation?.sellerId },
+          batches: order.batches,
+        }).documentStatus,
         currentSectors: Array.from(sectorsInvolvedSet),
         batches: order.batches.map((b) => ({
           id: b.id,
@@ -536,6 +569,17 @@ dashboardRouter.get("/tracking", async (req: AuthenticatedRequest, res: Response
         priority: true,
         status: true,
         sacApprovalStatus: true,
+        sacReviewedById: true,
+        sacReviewedAt: true,
+        sacReviewedBy: {
+          select: {
+            id: true,
+            name: true,
+            role: true,
+            sector: { select: { code: true } },
+            userSectors: { select: { sector: { select: { code: true } } } },
+          },
+        },
         totalQuantityOrdered: true,
         totalQuantityDelivered: true,
         promisedDeliveryDate: true,
@@ -768,10 +812,17 @@ dashboardRouter.get("/tracking", async (req: AuthenticatedRequest, res: Response
       }
 
       const canOpenFullSheet = canGestorAccessProductionOrder(user, op.batches);
-      const canPrintSheet = canUserPrintOpSheet(user, {
+      const printEligibility = getOpPrintEligibility(user, {
+        id: op.id,
+        status: op.status,
+        sacApprovalStatus: op.sacApprovalStatus,
+        sacReviewedById: op.sacReviewedById,
+        sacReviewedAt: op.sacReviewedAt,
+        sacReviewedBy: op.sacReviewedBy,
         quotation: { sellerId: op.quotation?.sellerId },
         batches: op.batches,
       });
+      const canPrintSheet = printEligibility.allowed;
 
       return {
         id: op.id,
@@ -804,6 +855,10 @@ dashboardRouter.get("/tracking", async (req: AuthenticatedRequest, res: Response
           : null,
         canOpenFullSheet,
         canPrintSheet,
+        isSacReviewed: printEligibility.isReviewed,
+        printDocumentStatus: printEligibility.documentStatus,
+        printBlockedCode: printEligibility.code || null,
+        printBlockedReason: printEligibility.reason || null,
         history: historyEvents,
         batches: canonicalBatches.map((b) => ({
           id: b.id,

@@ -89,12 +89,15 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
   const [printTarget, setPrintTarget] = useState<{ opId?: string; quotationId?: string } | null>(null);
 
   const canPrintConvertedQuotation = (q: any): boolean => {
-    const hasOp = Boolean(q?.productionOrder?.id || q?.status === "CONVERTIDA_VENDA");
-    if (!hasOp || !currentUser) return false;
+    if (!q || !currentUser) return false;
+    if (q?.productionOrder?.status === "CANCELLED") return false;
     if (currentUser.role === "ADMIN" || currentUser.role === "GESTOR") return true;
     if (currentUser.role === "VENDEDOR") {
       const sellerId = q.sellerId || q.seller?.id;
       return !sellerId || sellerId === currentUser.id;
+    }
+    if (currentUser.role === "DESIGNER") {
+      return true;
     }
     if (currentUser.role === "OPERADOR") {
       const code = (currentUser.sectorCode || currentUser.sector?.code || "").toUpperCase();
@@ -115,6 +118,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
   const [customerName, setCustomerName] = useState("");
   const [contactName, setContactName] = useState("");
   const [phone, setPhone] = useState("");
+  const [customerEmail, setCustomerEmail] = useState("");
   const [teamName, setTeamName] = useState("");
   const [productsSummary, setProductsSummary] = useState("");
   const nextModelUid = useRef(0);
@@ -371,6 +375,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     setCustomerName("");
     setContactName("");
     setPhone("");
+    setCustomerEmail("");
     setTeamName("");
     setProductsSummary("");
     setModels([createDefaultModelagem(allocModelUid(), allocGradeKey(), catalogProducts)]);
@@ -399,6 +404,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     setCustomerName(quotation.customer?.companyName || "");
     setContactName(quotation.customer?.contactName || "");
     setPhone(quotation.customer?.phone || "");
+    setCustomerEmail(quotation.customer?.email || "");
     setTeamName(quotation.teamName || "");
     setProductsSummary(quotation.productsSummary || "");
     setBudgetAmount(Number(quotation.budgetAmount || 0).toFixed(2));
@@ -488,6 +494,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
             companyName: customerName,
             contactName,
             phone,
+            email: customerEmail.trim() || null,
           },
           teamName,
           productsSummary: resolvedSummary,
@@ -515,6 +522,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
             companyName: customerName,
             contactName,
             phone,
+            email: customerEmail.trim() || undefined,
           },
           teamName,
           productsSummary: resolvedSummary,
@@ -827,7 +835,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="text-xs text-slate-300 font-medium">Telefone / WhatsApp *</label>
                   <input
@@ -837,6 +845,16 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                     onChange={(e) => setPhone(e.target.value)}
                     className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
                     placeholder="(11) 98888-7777"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-slate-300 font-medium">E-mail do Cliente</label>
+                  <input
+                    type="email"
+                    value={customerEmail}
+                    onChange={(e) => setCustomerEmail(e.target.value)}
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                    placeholder="cliente@empresa.com.br"
                   />
                 </div>
                 <div>
@@ -1211,10 +1229,10 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                     onClick={() => openOpPrintModal(selectedQuotation)}
                     data-testid="btn-print-op-prevenda"
                     className="flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-bold text-white shadow-lg shadow-emerald-600/25 transition"
-                    title="Imprimir Ficha Completa da Ordem de Produção (A4 / PDF)"
+                    title="Imprimir Ficha (A4 / PDF)"
                   >
                     <Printer className="h-3.5 w-3.5" />
-                    Imprimir Ficha da OP
+                    {selectedQuotation.productionOrder?.id ? "Imprimir Ficha da OP" : "Imprimir Orçamento"}
                   </button>
                 )}
 
@@ -2244,6 +2262,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
         }}
         opId={printTarget?.opId}
         quotationId={printTarget?.quotationId}
+        currentUser={currentUser}
       />
     </div>
   );

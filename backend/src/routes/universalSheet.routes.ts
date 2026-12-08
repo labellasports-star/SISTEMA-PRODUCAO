@@ -4,15 +4,22 @@ import { authenticateToken, AuthenticatedRequest } from "../middleware/auth.js";
 import {
   canGestorAccessProductionOrder,
   canGestorAccessQuotation,
-  canUserPrintOpSheet,
+  canUserAccessProductionOrderSheet,
+  canUserAccessQuotationSheet,
+  canUserViewOrderValues,
+  getOpPrintEligibility,
+  getQuotationPrintEligibility,
   isBatchInAuthorizedSector,
+  isOpReviewedByAuthorizedUser,
   isRestrictedGestor,
+  normalizeSectorCode,
   SectorScopedUser,
 } from "../utils/sectorAccess.js";
 import {
   applyCanonicalBatchNumberingInMemory,
   resolveOpBatchByIdentifier,
 } from "../utils/batchNumbering.js";
+import { resolveBatchCompositionForDisplay } from "../utils/batchComposition.js";
 
 export const universalSheetRouter = Router();
 
@@ -347,44 +354,54 @@ function buildProductionGuidelines(op: any): Array<{ source: string; text: strin
   return guidelines;
 }
 
-// Helper para sanitizar dados sensíveis/financeiros conforme o RBAC do usuário
-function applyRbacSanitization(sheetData: any, userRole: string): any {
-  const sanitized = JSON.parse(JSON.stringify(sheetData));
+// Remove todos os campos financeiros da ficha (quando sem valor ou para perfis sem permissão de valores)
+function stripFinancialFields(target: any): any {
+  if (!target || typeof target !== "object") return target;
+  delete target.budgetAmount;
+  delete target.finalValue;
+  delete target.financialSummary;
 
-  // Operadores de chão de fábrica não devem visualizar dados financeiros/comerciais sigilosos
-  if (userRole === "OPERADOR") {
-    delete sanitized.budgetAmount;
-    if (Array.isArray(sanitized.items)) {
-      sanitized.items.forEach((item: any) => {
+  if (Array.isArray(target.items)) {
+    target.items.forEach((item: any) => {
+      delete item.unitPrice;
+      delete item.subtotal;
+    });
+  }
+  if (target.quotation) {
+    delete target.quotation.budgetAmount;
+    if (Array.isArray(target.quotation.items)) {
+      target.quotation.items.forEach((item: any) => {
         delete item.unitPrice;
         delete item.subtotal;
       });
     }
-    if (sanitized.quotation) {
-      delete sanitized.quotation.budgetAmount;
-      if (Array.isArray(sanitized.quotation.items)) {
-        sanitized.quotation.items.forEach((item: any) => {
-          delete item.unitPrice;
-          delete item.subtotal;
+  }
+  if (Array.isArray(target.modelGroups)) {
+    target.modelGroups.forEach((group: any) => {
+      delete group.unitPrice;
+      delete group.subtotalAmount;
+      if (Array.isArray(group.lineItems)) {
+        group.lineItems.forEach((li: any) => {
+          delete li.unitPrice;
+          delete li.subtotal;
         });
       }
-    }
-    if (Array.isArray(sanitized.modelGroups)) {
-      sanitized.modelGroups.forEach((group: any) => {
-        delete group.unitPrice;
-        delete group.subtotalAmount;
-        if (Array.isArray(group.lineItems)) {
-          group.lineItems.forEach((li: any) => {
-            delete li.unitPrice;
-            delete li.subtotal;
-          });
-        }
-      });
-    }
-    if (sanitized.financialSummary) {
-      delete sanitized.financialSummary;
-    }
-    // Ocultar dados pessoais de contato sensíveis se necessário
+    });
+  }
+  if (target.printSheet?.order) {
+    delete target.printSheet.order.finalValue;
+    target.printSheet.order.valueIncluded = false;
+  }
+  return target;
+}
+
+// Helper para sanitizar dados sensíveis/financeiros conforme o RBAC do usuário
+function applyRbacSanitization(sheetData: any, userRole: string): any {
+  const sanitized = JSON.parse(JSON.stringify(sheetData));
+
+  // Operadores e designers não devem visualizar dados financeiros/comerciais sigilosos
+  if (!canUserViewOrderValues({ id: "", role: userRole })) {
+    stripFinancialFields(sanitized);
     if (sanitized.customer) {
       delete sanitized.customer.notes;
     }
@@ -393,15 +410,552 @@ function applyRbacSanitization(sheetData: any, userRole: string): any {
   return sanitized;
 }
 
+function formatPrintItemsAndPersonalizations(modelGroups: any[], fallbackProduct?: string, fallbackQty?: number) {
+  const modelNameCounts = new Map<string, number>();
+  for (const g of modelGroups) {
+    const base = (g.modelName || "Modelo Padrão").trim();
+    modelNameCounts.set(base, (modelNameCounts.get(base) || 0) + 1);
+  }
+
+  const printItems =
+    modelGroups.length > 0
+      ? modelGroups.map((g, idx) => {
+          const base = (g.modelName || "Modelo Padrão").trim();
+          const hasDuplicateName = (modelNameCounts.get(base) || 0) > 1;
+          const differentiatorParts = [g.fabricName, g.collarName].filter(
+            (v) => v && v !== "Padrão" && v !== "Padrão do Modelo"
+          );
+          const displayName =
+            hasDuplicateName && differentiatorParts.length > 0
+              ? `${base} (${differentiatorParts.join(" · ")})`
+              : base;
+          return {
+            index: idx + 1,
+            name: displayName,
+            modelName: base,
+            quantity: Number(g.totalQuantity || 0),
+          };
+        })
+      : fallbackProduct
+      ? [
+          {
+            index: 1,
+            name: fallbackProduct,
+            modelName: fallbackProduct,
+            quantity: Number(fallbackQty || 0),
+          },
+        ]
+      : [];
+
+  const personalizationsByModel = modelGroups
+    .map((g, idx) => {
+      const base = (g.modelName || "Modelo Padrão").trim();
+      const hasDuplicateName = (modelNameCounts.get(base) || 0) > 1;
+      const differentiatorParts = [g.fabricName, g.collarName].filter(
+        (v) => v && v !== "Padrão" && v !== "Padrão do Modelo"
+      );
+      const displayName =
+        hasDuplicateName && differentiatorParts.length > 0
+          ? `${base} (${differentiatorParts.join(" · ")})`
+          : base;
+
+      const entries = (g.personalizations || []).map((p: any) => ({
+        id: p.id,
+        gender: p.gender,
+        size: p.size,
+        quantity: p.quantity,
+        customName: p.customName,
+        customNumber:
+          p.customNumber !== null && p.customNumber !== undefined ? String(p.customNumber) : null,
+      }));
+
+      return {
+        modelIndex: idx + 1,
+        modelName: displayName,
+        entries,
+      };
+    })
+    .filter((m) => m.entries.length > 0);
+
+  return { printItems, personalizationsByModel };
+}
+
+function buildPrintSheetStructure(params: {
+  op: any;
+  canonicalBatches: any[];
+  modelGroups: any[];
+  totalItemsQuantity: number;
+  approvedArtwork: any;
+  latestArtwork: any;
+  isReviewed: boolean;
+  canIncludeValue: boolean;
+  includeValue: boolean;
+  selectedBatchId?: string | null;
+}) {
+  const {
+    op,
+    canonicalBatches,
+    modelGroups,
+    totalItemsQuantity,
+    approvedArtwork,
+    latestArtwork,
+    isReviewed,
+    canIncludeValue,
+    includeValue,
+    selectedBatchId,
+  } = params;
+
+  const selectedBatch = selectedBatchId
+    ? canonicalBatches.find(
+        (b) => b.id === selectedBatchId || b.batchNumber === selectedBatchId
+      ) || null
+    : null;
+
+  const batchSequences = canonicalBatches
+    .map((b) => (b.subdivisionCode || "").trim())
+    .filter(Boolean);
+
+  const hasSplit = canonicalBatches.length > 1;
+  const displayOrderNumber =
+    selectedBatch && hasSplit && selectedBatch.subdivisionCode
+      ? `${op.opNumber} — ${selectedBatch.subdivisionCode}`
+      : op.opNumber;
+
+  const batchesSummaryLabel =
+    selectedBatch && hasSplit && selectedBatch.subdivisionCode
+      ? `Lote selecionado: ${selectedBatch.subdivisionCode} (${selectedBatch.quantity} peças)`
+      : hasSplit
+      ? `Lotes: ${batchSequences.join(", ")}`
+      : batchSequences[0]
+      ? `Lote único (${batchSequences[0]})`
+      : "Lote único (1/1)";
+
+  const documentStatusLabel: "PEDIDO APROVADO" | "ORÇAMENTO" = isReviewed
+    ? "PEDIDO APROVADO"
+    : "ORÇAMENTO";
+
+  const timeline: any[] = op.quotation?.timeline || [];
+  const allVersions: any[] = op.quotation?.designBrief?.versions || [];
+
+  // 1) Etapa Vendedor: quem efetivamente concluiu a conversão/aprovação comercial
+  const conversionEntry = timeline.find((t) => t.toStatus === "CONVERTIDA_VENDA");
+  const clientApprovalEntry = timeline.find((t) => t.toStatus === "ORCAMENTO_APROVADO");
+  const vendasToSacMovement = canonicalBatches
+    .flatMap((b) => b.movements || [])
+    .find(
+      (m: any) =>
+        m.fromSector?.code === "VENDAS" && m.toSector?.code === "SAC_INTERNO" && m.operator?.name
+    );
+
+  const sellerStageDone = Boolean(
+    op.id ||
+      op.quotation?.status === "CONVERTIDA_VENDA" ||
+      op.quotation?.status === "ORCAMENTO_APROVADO"
+  );
+  const sellerStageActorName =
+    conversionEntry?.user?.name ||
+    vendasToSacMovement?.operator?.name ||
+    clientApprovalEntry?.user?.name ||
+    op.quotation?.seller?.name ||
+    null;
+
+  // 2) Etapa Arte-finalista: quem efetivamente desenvolveu/entregou (ou aprovou) a arte
+  const artDeliveryEntry = timeline.find((t) => t.toStatus === "AGUARDANDO_APROVACAO_ARTE");
+  const artFinalistUser =
+    approvedArtwork?.designer ||
+    latestArtwork?.designer ||
+    artDeliveryEntry?.user ||
+    op.quotation?.designer ||
+    null;
+  const artFinalistName = artFinalistUser?.name || op.quotation?.designer?.name || null;
+  const hasDeliveredArt = Boolean(
+    approvedArtwork || latestArtwork || allVersions.length > 0 || (op.artworkUrl && String(op.artworkUrl).trim())
+  );
+  const artFinalistApprovedStage = Boolean(
+    hasDeliveredArt &&
+      clientApprovalEntry?.user &&
+      ((artFinalistUser?.id && clientApprovalEntry.user.id === artFinalistUser.id) ||
+        clientApprovalEntry.user.role === "DESIGNER")
+  );
+
+  let artStageStatus: "Aprovado" | "Arte entregue" | "Pendente" = "Pendente";
+  let artStageActorName: string | null = null;
+  if (hasDeliveredArt) {
+    artStageStatus = artFinalistApprovedStage ? "Aprovado" : "Arte entregue";
+    artStageActorName = artFinalistName;
+  }
+
+  // 3) Etapa SAC Interno: revisão persistida com autoria e data (preservada mesmo se revisor mudou de setor/perfil ou foi desativado)
+  const sacStageDone = isReviewed && Boolean(op.sacReviewedBy?.name);
+  const sacStageActorName = sacStageDone ? op.sacReviewedBy.name : null;
+
+  // 4) Composição dos itens e personalizações (OP inteira vs lote específico)
+  let effectiveModelGroups = modelGroups;
+  let effectiveTotalPieces = totalItemsQuantity || Number(op.totalQuantityOrdered || 0);
+  let batchComposition: {
+    status: "COMPLETE" | "INCOMPLETE";
+    scope: "WHOLE_OP" | "BATCH";
+    batchId: string | null;
+    subdivisionCode: string | null;
+    quantity: number;
+    message: string | null;
+    canPrintWholeOp: boolean;
+    wholeOpNumber: string;
+  } = {
+    status: "COMPLETE",
+    scope: selectedBatch && hasSplit ? "BATCH" : "WHOLE_OP",
+    batchId: selectedBatch?.id || null,
+    subdivisionCode: selectedBatch?.subdivisionCode || null,
+    quantity: effectiveTotalPieces,
+    message: null,
+    canPrintWholeOp: true,
+    wholeOpNumber: op.opNumber,
+  };
+
+  let printItems: Array<{ index: number; name: string; modelName: string; quantity: number }> = [];
+  let personalizationsByModel: Array<{
+    modelIndex: number;
+    modelName: string;
+    entries: Array<{
+      id: string;
+      gender: string;
+      size: string;
+      quantity: number;
+      customName: string | null;
+      customNumber: string | null;
+    }>;
+  }> = [];
+
+  if (selectedBatch && hasSplit) {
+    const resolution = resolveBatchCompositionForDisplay(
+      selectedBatch,
+      canonicalBatches,
+      op.quotation?.items || []
+    );
+
+    if (resolution.status === "COMPLETE") {
+      const batchBuilt = buildModelGroupsAndPersonalizations(resolution.items);
+      effectiveModelGroups = batchBuilt.modelGroups;
+      effectiveTotalPieces = Number(selectedBatch.quantity || batchBuilt.totalItemsQuantity || 0);
+      const formatted = formatPrintItemsAndPersonalizations(effectiveModelGroups);
+      printItems = formatted.printItems;
+      personalizationsByModel = formatted.personalizationsByModel;
+      batchComposition = {
+        status: "COMPLETE",
+        scope: "BATCH",
+        batchId: selectedBatch.id,
+        subdivisionCode: selectedBatch.subdivisionCode || null,
+        quantity: effectiveTotalPieces,
+        message: null,
+        canPrintWholeOp: true,
+        wholeOpNumber: op.opNumber,
+      };
+    } else {
+      // Lote antigo ou sem vínculos de peças: NUNCA imprime conteúdo da OP inteira sob cabeçalho do lote nem estima distribuição
+      effectiveTotalPieces = Number(selectedBatch.quantity || 0);
+      printItems = [];
+      personalizationsByModel = [];
+      batchComposition = {
+        status: "INCOMPLETE",
+        scope: "BATCH",
+        batchId: selectedBatch.id,
+        subdivisionCode: selectedBatch.subdivisionCode || null,
+        quantity: effectiveTotalPieces,
+        message:
+          resolution.reason ||
+          "A composição detalhada deste lote está incompleta. Utilize a impressão da OP inteira, claramente identificada.",
+        canPrintWholeOp: true,
+        wholeOpNumber: op.opNumber,
+      };
+    }
+  } else {
+    const formatted = formatPrintItemsAndPersonalizations(
+      effectiveModelGroups,
+      op.productType || op.title || "Item do Pedido",
+      Number(op.totalQuantityOrdered || 0)
+    );
+    printItems = formatted.printItems;
+    personalizationsByModel = formatted.personalizationsByModel;
+  }
+
+  // Observações gerais registradas no pedido (sem duplicação)
+  const generalObservations: string[] = [];
+  const seenObs = new Set<string>();
+  const pushUniqueObs = (raw?: string | null) => {
+    const clean = (raw || "").trim();
+    if (!clean) return;
+    const norm = clean.toLowerCase();
+    if (seenObs.has(norm)) return;
+    seenObs.add(norm);
+    generalObservations.push(clean);
+  };
+  pushUniqueObs(op.quotation?.observations);
+  pushUniqueObs(op.technicalNotes);
+  pushUniqueObs(op.quotation?.artworkApprovalNotes);
+
+  // Mostra APENAS a arte oficial aprovada, quando existir
+  const approvedArtworkPreviewUrl =
+    approvedArtwork?.previewUrl ||
+    (op.quotation?.isArtworkApproved && op.artworkUrl ? op.artworkUrl : null) ||
+    null;
+
+  const orderBlock: any = {
+    statusLabel: documentStatusLabel,
+    documentTitle: documentStatusLabel,
+    isSacReviewed: isReviewed,
+    sacReviewedAt: sacStageDone ? op.sacReviewedAt : null,
+    stages: [
+      {
+        key: "VENDEDOR",
+        label: "Vendedor",
+        statusLabel: sellerStageDone ? "Aprovado" : "Pendente",
+        actorName: sellerStageDone ? sellerStageActorName : null,
+      },
+      {
+        key: "ARTE_FINALISTA",
+        label: "Arte-finalista",
+        statusLabel: artStageStatus,
+        actorName: artStageActorName,
+      },
+      {
+        key: "SAC_INTERNO",
+        label: "SAC Interno",
+        statusLabel: sacStageDone ? "Aprovado" : "Pendente",
+        actorName: sacStageActorName,
+        reviewedAt: sacStageDone ? op.sacReviewedAt : null,
+      },
+    ],
+    approvedArtworkUrl: approvedArtworkPreviewUrl,
+    approvedArtworkVersion: approvedArtwork?.versionNumber || null,
+    canIncludeValue,
+    valueIncluded: includeValue,
+  };
+
+  if (includeValue && canIncludeValue) {
+    const rawAmount = op.quotation?.budgetAmount;
+    if (rawAmount !== null && rawAmount !== undefined) {
+      orderBlock.finalValue = Number(rawAmount);
+    }
+  }
+
+  return {
+    documentTitle: documentStatusLabel,
+    orderInfo: {
+      documentTitle: documentStatusLabel,
+      isConvertedToOp: true,
+      opNumber: op.opNumber,
+      quotationNumber: op.quotation?.quotationNumber || null,
+      displayOrderNumber,
+      selectedBatchId: selectedBatch?.id || null,
+      selectedBatchSequence: selectedBatch?.subdivisionCode || null,
+      totalBatches: canonicalBatches.length,
+      batchSequences,
+      batchesSummaryLabel,
+      branch: "CORPORATIVA MATRIZ",
+      issuedAt: op.createdAt,
+      estimatedDeliveryDate: op.promisedDeliveryDate || op.quotation?.desiredDeadline || null,
+      customerName: op.customer?.companyName || op.customer?.contactName || "Não informado",
+      customerContactName: op.customer?.contactName || null,
+      teamName: op.quotation?.teamName || op.title || "—",
+      customerPhone: op.customer?.phone || "—",
+      customerEmail: op.customer?.email || "—",
+      artFinalistName: artFinalistName || "Não informado",
+      sellerName: op.quotation?.seller?.name || "Não informado",
+    },
+    order: orderBlock,
+    items: printItems,
+    totalPieces: effectiveTotalPieces,
+    batchComposition,
+    observations: {
+      personalizationsByModel,
+      generalObservations,
+    },
+  };
+}
+
+function buildQuotationPrintSheetStructure(params: {
+  quotation: any;
+  modelGroups: any[];
+  totalItemsQuantity: number;
+  approvedArtwork: any;
+  latestArtwork: any;
+  canIncludeValue: boolean;
+  includeValue: boolean;
+}) {
+  const {
+    quotation,
+    modelGroups,
+    totalItemsQuantity,
+    approvedArtwork,
+    latestArtwork,
+    canIncludeValue,
+    includeValue,
+  } = params;
+
+  const documentStatusLabel: "ORÇAMENTO" = "ORÇAMENTO";
+  const timeline: any[] = quotation.timeline || [];
+  const allVersions: any[] = quotation.designBrief?.versions || [];
+
+  const clientApprovalEntry = timeline.find((t) => t.toStatus === "ORCAMENTO_APROVADO");
+  const sellerStageDone = Boolean(
+    quotation.status === "ORCAMENTO_APROVADO" || quotation.status === "CONVERTIDA_VENDA"
+  );
+  const sellerStageActorName =
+    clientApprovalEntry?.user?.name || quotation.seller?.name || null;
+
+  const artDeliveryEntry = timeline.find((t) => t.toStatus === "AGUARDANDO_APROVACAO_ARTE");
+  const artFinalistUser =
+    approvedArtwork?.designer ||
+    latestArtwork?.designer ||
+    artDeliveryEntry?.user ||
+    quotation.designer ||
+    null;
+  const artFinalistName = artFinalistUser?.name || quotation.designer?.name || null;
+  const hasDeliveredArt = Boolean(approvedArtwork || latestArtwork || allVersions.length > 0);
+  const artFinalistApprovedStage = Boolean(
+    hasDeliveredArt &&
+      clientApprovalEntry?.user &&
+      ((artFinalistUser?.id && clientApprovalEntry.user.id === artFinalistUser.id) ||
+        clientApprovalEntry.user.role === "DESIGNER")
+  );
+
+  let artStageStatus: "Aprovado" | "Arte entregue" | "Pendente" = "Pendente";
+  let artStageActorName: string | null = null;
+  if (hasDeliveredArt) {
+    artStageStatus = artFinalistApprovedStage ? "Aprovado" : "Arte entregue";
+    artStageActorName = artFinalistName;
+  }
+
+  const { printItems, personalizationsByModel } = formatPrintItemsAndPersonalizations(
+    modelGroups,
+    quotation.productsSummary || quotation.teamName || "Item do Orçamento",
+    Number(quotation.totalQuantity || 0)
+  );
+
+  const generalObservations: string[] = [];
+  const seenObs = new Set<string>();
+  const pushUniqueObs = (raw?: string | null) => {
+    const clean = (raw || "").trim();
+    if (!clean) return;
+    const norm = clean.toLowerCase();
+    if (seenObs.has(norm)) return;
+    seenObs.add(norm);
+    generalObservations.push(clean);
+  };
+  pushUniqueObs(quotation.observations);
+  pushUniqueObs(quotation.artworkApprovalNotes);
+
+  // Apenas a arte oficial aprovada (quando existir)
+  const approvedArtworkPreviewUrl = approvedArtwork?.previewUrl || null;
+
+  const orderBlock: any = {
+    statusLabel: documentStatusLabel,
+    documentTitle: documentStatusLabel,
+    isSacReviewed: false,
+    sacReviewedAt: null,
+    stages: [
+      {
+        key: "VENDEDOR",
+        label: "Vendedor",
+        statusLabel: sellerStageDone ? "Aprovado" : "Pendente",
+        actorName: sellerStageDone ? sellerStageActorName : null,
+      },
+      {
+        key: "ARTE_FINALISTA",
+        label: "Arte-finalista",
+        statusLabel: artStageStatus,
+        actorName: artStageActorName,
+      },
+      {
+        key: "SAC_INTERNO",
+        label: "SAC Interno",
+        statusLabel: "Pendente",
+        actorName: null,
+        reviewedAt: null,
+      },
+    ],
+    approvedArtworkUrl: approvedArtworkPreviewUrl,
+    approvedArtworkVersion: approvedArtwork?.versionNumber || null,
+    canIncludeValue,
+    valueIncluded: includeValue,
+  };
+
+  if (includeValue && canIncludeValue) {
+    const rawAmount = quotation.budgetAmount;
+    if (rawAmount !== null && rawAmount !== undefined) {
+      orderBlock.finalValue = Number(rawAmount);
+    }
+  }
+
+  const totalPieces = totalItemsQuantity || Number(quotation.totalQuantity || 0);
+
+  return {
+    documentTitle: documentStatusLabel,
+    orderInfo: {
+      documentTitle: documentStatusLabel,
+      isConvertedToOp: false,
+      opNumber: null,
+      quotationNumber: quotation.quotationNumber,
+      displayOrderNumber: quotation.quotationNumber,
+      selectedBatchId: null,
+      selectedBatchSequence: null,
+      totalBatches: 0,
+      batchSequences: [],
+      batchesSummaryLabel: "Orçamento (sem OP gerada)",
+      branch: "CORPORATIVA MATRIZ",
+      issuedAt: quotation.createdAt,
+      estimatedDeliveryDate: quotation.desiredDeadline || null,
+      customerName: quotation.customer?.companyName || quotation.customer?.contactName || "Não informado",
+      customerContactName: quotation.customer?.contactName || null,
+      teamName: quotation.teamName || "—",
+      customerPhone: quotation.customer?.phone || "—",
+      customerEmail: quotation.customer?.email || "—",
+      artFinalistName: artFinalistName || "Não informado",
+      sellerName: quotation.seller?.name || "Não informado",
+    },
+    order: orderBlock,
+    items: printItems,
+    totalPieces,
+    batchComposition: {
+      status: "COMPLETE" as const,
+      scope: "QUOTATION" as const,
+      batchId: null,
+      subdivisionCode: null,
+      quantity: totalPieces,
+      message: null,
+      canPrintWholeOp: false,
+      wholeOpNumber: quotation.quotationNumber,
+    },
+    observations: {
+      personalizationsByModel,
+      generalObservations,
+    },
+  };
+}
+
 // Helper compartilhado para montagem da ficha da OP
-async function fetchOpSheetPayload(opIdOrNumber: string, user: SectorScopedUser) {
+async function fetchOpSheetPayload(
+  opIdOrNumber: string,
+  user: SectorScopedUser,
+  options?: { includeValue?: boolean; selectedBatchId?: string | null }
+) {
   const op = await prisma.productionOrder.findFirst({
     where: {
       OR: [{ id: opIdOrNumber }, { opNumber: opIdOrNumber }],
     },
     include: {
       customer: true,
-      sacReviewedBy: { select: { id: true, name: true, avatarUrl: true } },
+      sacReviewedBy: {
+        select: {
+          id: true,
+          name: true,
+          role: true,
+          avatarUrl: true,
+          deletedAt: true,
+          sector: { select: { code: true } },
+          userSectors: { select: { sector: { select: { code: true } } } },
+        },
+      },
       quotation: {
         include: {
           seller: { select: { id: true, name: true, email: true, phone: true, avatarUrl: true } },
@@ -418,14 +972,14 @@ async function fetchOpSheetPayload(opIdOrNumber: string, user: SectorScopedUser)
               versions: {
                 orderBy: { versionNumber: "desc" },
                 include: {
-                  designer: { select: { id: true, name: true, avatarUrl: true } },
+                  designer: { select: { id: true, name: true, role: true, avatarUrl: true } },
                 },
               },
             },
           },
           timeline: {
             orderBy: { createdAt: "desc" },
-            include: { user: { select: { id: true, name: true, avatarUrl: true, deletedAt: true } } },
+            include: { user: { select: { id: true, name: true, role: true, avatarUrl: true, deletedAt: true } } },
           },
         },
       },
@@ -485,16 +1039,54 @@ async function fetchOpSheetPayload(opIdOrNumber: string, user: SectorScopedUser)
     null;
 
   const canonicalBatches = applyCanonicalBatchNumberingInMemory(op.opNumber, op.batches);
-  const enrichedBatches = canonicalBatches.map((b) => ({
-    ...b,
-    lastMovementAt: b.movements[0]?.createdAt || b.updatedAt,
-    lastMovementNotes: b.movements[0]?.notes || null,
-    sewingPartnerName: b.dispatchManifests[0]?.sewingPartner?.name || null,
-  }));
+  const enrichedBatches = canonicalBatches.map((b) => {
+    const comp = resolveBatchCompositionForDisplay(b, canonicalBatches, op.quotation?.items || []);
+    return {
+      ...b,
+      compositionStatus: comp.status,
+      compositionReason: comp.reason,
+      compositionAllocations: comp.allocations,
+      lastMovementAt: b.movements[0]?.createdAt || b.updatedAt,
+      lastMovementNotes: b.movements[0]?.notes || null,
+      sewingPartnerName: b.dispatchManifests[0]?.sewingPartner?.name || null,
+    };
+  });
 
-  const canPrint = canUserPrintOpSheet(user, {
-    quotation: { sellerId: op.quotation?.sellerId },
+  const accessInput = {
+    id: op.id,
+    status: op.status,
+    sacApprovalStatus: op.sacApprovalStatus,
+    sacReviewedById: op.sacReviewedById,
+    sacReviewedAt: op.sacReviewedAt,
+    sacReviewedBy: op.sacReviewedBy,
+    quotation: op.quotation
+      ? {
+          sellerId: op.quotation.sellerId,
+          designerId: op.quotation.designerId,
+          status: op.quotation.status,
+        }
+      : null,
     batches: canonicalBatches,
+  };
+
+  const canAccessSheet = canUserAccessProductionOrderSheet(user, accessInput);
+  const printEligibility = getOpPrintEligibility(user, accessInput);
+  const canPrint = printEligibility.allowed;
+  const canViewValues = canUserViewOrderValues(user);
+  const effectiveIncludeValue =
+    canViewValues && (options?.includeValue === undefined ? true : Boolean(options.includeValue));
+
+  const printSheet = buildPrintSheetStructure({
+    op,
+    canonicalBatches,
+    modelGroups,
+    totalItemsQuantity,
+    approvedArtwork,
+    latestArtwork,
+    isReviewed: printEligibility.isReviewed,
+    canIncludeValue: canViewValues,
+    includeValue: effectiveIncludeValue,
+    selectedBatchId: options?.selectedBatchId || null,
   });
 
   const productionGuidelines = buildProductionGuidelines({
@@ -517,13 +1109,28 @@ async function fetchOpSheetPayload(opIdOrNumber: string, user: SectorScopedUser)
     sacApprovalStatus: op.sacApprovalStatus,
     sacRejectionReason: op.sacRejectionReason,
     sacReviewedAt: op.sacReviewedAt,
-    sacReviewedBy: op.sacReviewedBy || null,
+    sacReviewedById: op.sacReviewedById || null,
+    sacReviewedBy: op.sacReviewedBy
+      ? {
+          id: op.sacReviewedBy.id,
+          name: op.sacReviewedBy.name,
+          role: op.sacReviewedBy.role,
+          avatarUrl: op.sacReviewedBy.avatarUrl || null,
+        }
+      : null,
     promisedDeliveryDate: op.promisedDeliveryDate,
     technicalNotes: op.technicalNotes,
     artworkUrl: resolvedArtworkUrl,
     createdAt: op.createdAt,
     updatedAt: op.updatedAt,
+    canAccessSheet,
     canPrint,
+    canViewValues,
+    isSacReviewed: printEligibility.isReviewed,
+    printDocumentStatus: printEligibility.documentStatus,
+    printBlockedCode: printEligibility.code || null,
+    printBlockedReason: printEligibility.reason || null,
+    printSheet,
     customer: op.customer,
     seller: op.quotation?.seller || null,
     designer: op.quotation?.designer || null,
@@ -570,7 +1177,11 @@ async function fetchOpSheetPayload(opIdOrNumber: string, user: SectorScopedUser)
     timeline: op.quotation?.timeline || [],
   };
 
-  return applyRbacSanitization(payload, user.role);
+  const sanitized = applyRbacSanitization(payload, user.role);
+  if (!effectiveIncludeValue) {
+    return stripFinancialFields(sanitized);
+  }
+  return sanitized;
 }
 
 // 1. GET /api/universal-sheet/orders/:opId - Consulta unificada por ID da Ordem de Produção
@@ -584,18 +1195,12 @@ universalSheetRouter.get(["/orders/:opId", "/order/:opId"], async (req: Authenti
       return res.status(404).json({ error: "Ordem de Produção não encontrada." });
     }
 
-    if (user.role === "VENDEDOR") {
-      if (!sheet.seller || sheet.seller.id !== user.id) {
-        return res.status(403).json({
-          error: "Acesso negado: Vendedores só possuem permissão para consultar suas próprias Ordens de Produção.",
-        });
-      }
-    } else if (user.role === "GESTOR" && isRestrictedGestor(user)) {
-      if (!canGestorAccessProductionOrder(user, sheet.batches || [])) {
-        return res.status(403).json({
-          error: "Acesso negado: Esta Ordem de Produção não está posicionada em nenhum dos setores vinculados ao seu perfil de Gestor.",
-        });
-      }
+    if (!sheet.canAccessSheet) {
+      return res.status(403).json({
+        error:
+          sheet.printBlockedReason ||
+          "Acesso negado: Esta Ordem de Produção está fora do escopo de setores da sua conta.",
+      });
     }
 
     return res.json(sheet);
@@ -605,12 +1210,30 @@ universalSheetRouter.get(["/orders/:opId", "/order/:opId"], async (req: Authenti
   }
 });
 
+function parseIncludeValueQuery(raw: unknown): boolean {
+  if (raw === undefined || raw === null || raw === "") return true;
+  const normalized = String(raw).trim().toLowerCase();
+  if (normalized === "false" || normalized === "0" || normalized === "no" || normalized === "nao") {
+    return false;
+  }
+  return true;
+}
+
 // 1.1 GET /api/universal-sheet/orders/:opId/print - Dados estruturados A4 para impressão da Ficha da OP (com validação estrita no backend)
 universalSheetRouter.get(["/orders/:opId/print", "/order/:opId/print"], async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { opId } = req.params;
     const user = req.user!;
-    const sheet = await fetchOpSheetPayload(opId, user);
+    const includeValue = parseIncludeValueQuery(req.query.includeValue);
+    const selectedBatchId =
+      typeof req.query.batchId === "string" && req.query.batchId.trim()
+        ? req.query.batchId.trim()
+        : null;
+
+    const sheet = await fetchOpSheetPayload(opId, user, {
+      includeValue,
+      selectedBatchId,
+    });
 
     if (!sheet) {
       return res.status(404).json({ error: "Ordem de Produção não encontrada." });
@@ -618,7 +1241,16 @@ universalSheetRouter.get(["/orders/:opId/print", "/order/:opId/print"], async (r
 
     if (!sheet.canPrint) {
       return res.status(403).json({
-        error: "Acesso negado: Você não possui permissão para imprimir a Ficha desta Ordem de Produção.",
+        error:
+          sheet.printBlockedReason ||
+          "Acesso negado: Você não possui permissão para imprimir a Ficha desta Ordem de Produção.",
+        code: sheet.printBlockedCode || "FORBIDDEN_PRINT",
+      });
+    }
+
+    if (selectedBatchId && !sheet.printSheet?.orderInfo?.selectedBatchId) {
+      return res.status(404).json({
+        error: "Lote selecionado não encontrado nesta Ordem de Produção.",
       });
     }
 
@@ -661,9 +1293,11 @@ universalSheetRouter.get("/by-batch/:batchId", async (req: AuthenticatedRequest,
       return res.status(404).json({ error: "Ordem de Produção vinculada não encontrada." });
     }
 
-    if (user.role === "VENDEDOR" && (!sheet.seller || sheet.seller.id !== user.id)) {
+    if (!sheet.canAccessSheet) {
       return res.status(403).json({
-        error: "Acesso negado: Vendedores só possuem permissão para consultar seus próprios pedidos.",
+        error:
+          sheet.printBlockedReason ||
+          "Acesso negado: Este lote está fora do escopo de setores da sua conta.",
       });
     }
 
@@ -677,15 +1311,190 @@ universalSheetRouter.get("/by-batch/:batchId", async (req: AuthenticatedRequest,
   }
 });
 
-// 3.1 GET /api/universal-sheet/quotations/:quotationId/print - Impressão da OP a partir da ficha convertida
+async function fetchQuotationSheetPayload(
+  quotationId: string,
+  user: SectorScopedUser,
+  options?: { includeValue?: boolean }
+) {
+  const quotation = await prisma.quotation.findUnique({
+    where: { id: quotationId },
+    include: {
+      customer: true,
+      seller: { select: { id: true, name: true, email: true, phone: true, avatarUrl: true } },
+      designer: { select: { id: true, name: true, email: true, avatarUrl: true } },
+      items: { orderBy: { createdAt: "asc" } },
+      attachments: {
+        include: {
+          uploadedBy: { select: { id: true, name: true, role: true, avatarUrl: true } },
+        },
+        orderBy: { createdAt: "desc" },
+      },
+      designBrief: {
+        include: {
+          versions: {
+            orderBy: { versionNumber: "desc" },
+            include: {
+              designer: { select: { id: true, name: true, role: true, avatarUrl: true } },
+            },
+          },
+        },
+      },
+      timeline: {
+        orderBy: { createdAt: "desc" },
+        include: {
+          user: { select: { id: true, name: true, role: true, avatarUrl: true, deletedAt: true } },
+        },
+      },
+      productionOrder: {
+        include: {
+          sacReviewedBy: {
+            select: {
+              id: true,
+              name: true,
+              role: true,
+              avatarUrl: true,
+              deletedAt: true,
+              sector: { select: { code: true } },
+              userSectors: { select: { sector: { select: { code: true } } } },
+            },
+          },
+          batches: {
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+            include: {
+              currentSector: true,
+              assignedOperator: { select: { id: true, name: true, role: true, avatarUrl: true } },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  if (!quotation) return null;
+
+  const canAccessSheet = canUserAccessQuotationSheet(user, quotation);
+  const printEligibility = getQuotationPrintEligibility(user, quotation);
+  const canViewValues = canUserViewOrderValues(user);
+  const effectiveIncludeValue =
+    canViewValues && (options?.includeValue === undefined ? true : Boolean(options.includeValue));
+
+  const consolidatedSizeGrid: Record<string, number> = {};
+  for (const item of quotation.items) {
+    consolidatedSizeGrid[item.size] = (consolidatedSizeGrid[item.size] || 0) + item.quantity;
+  }
+
+  const { modelGroups, allPersonalizations, totalItemsQuantity } =
+    buildModelGroupsAndPersonalizations(quotation.items || []);
+
+  const allAttachments = quotation.attachments || [];
+  const artworkVersions = quotation.designBrief?.versions || [];
+  const approvedArtwork = artworkVersions.find((v) => v.status === "APPROVED") || null;
+  const latestArtwork = artworkVersions[0] || null;
+
+  const printSheet = buildQuotationPrintSheetStructure({
+    quotation,
+    modelGroups,
+    totalItemsQuantity,
+    approvedArtwork,
+    latestArtwork,
+    canIncludeValue: canViewValues,
+    includeValue: effectiveIncludeValue,
+  });
+
+  const payload = {
+    quotationId: quotation.id,
+    quotationNumber: quotation.quotationNumber,
+    teamName: quotation.teamName,
+    status: quotation.status,
+    productsSummary: quotation.productsSummary,
+    totalQuantity: quotation.totalQuantity,
+    budgetAmount: quotation.budgetAmount,
+    desiredDeadline: quotation.desiredDeadline,
+    observations: quotation.observations,
+    isArtworkApproved: quotation.isArtworkApproved,
+    artworkApprovalDate: quotation.artworkApprovalDate,
+    artworkApprovedBy: quotation.artworkApprovedBy,
+    canAccessSheet,
+    canPrint: printEligibility.allowed,
+    canViewValues,
+    isSacReviewed: printEligibility.isReviewed,
+    printDocumentStatus: printEligibility.documentStatus,
+    printBlockedCode: printEligibility.code || null,
+    printBlockedReason: printEligibility.reason || null,
+    printSheet,
+    customer: quotation.customer,
+    seller: quotation.seller,
+    designer: quotation.designer,
+    items: quotation.items,
+    attachments: allAttachments,
+    consolidatedSizeGrid,
+    modelGroups,
+    allPersonalizations,
+    briefing: quotation.designBrief
+      ? {
+          briefingText: quotation.designBrief.briefingText,
+          predominantColors: quotation.designBrief.predominantColors,
+          printType: quotation.designBrief.printType,
+          status: quotation.designBrief.status,
+        }
+      : null,
+    references: allAttachments,
+    artwork: {
+      approvedVersion: approvedArtwork,
+      latestVersion: latestArtwork,
+      allVersions: artworkVersions,
+    },
+    productionOrder: quotation.productionOrder
+      ? {
+          id: quotation.productionOrder.id,
+          opNumber: quotation.productionOrder.opNumber,
+          title: quotation.productionOrder.title,
+          status: quotation.productionOrder.status,
+          sacApprovalStatus: quotation.productionOrder.sacApprovalStatus,
+          sacReviewedById: quotation.productionOrder.sacReviewedById || null,
+          sacReviewedAt: quotation.productionOrder.sacReviewedAt || null,
+          batches: applyCanonicalBatchNumberingInMemory(
+            quotation.productionOrder.opNumber,
+            quotation.productionOrder.batches
+          ).map((b: any) => {
+            const comp = resolveBatchCompositionForDisplay(
+              b,
+              quotation.productionOrder!.batches,
+              quotation.items || []
+            );
+            return {
+              ...b,
+              compositionStatus: comp.status,
+              compositionReason: comp.reason,
+              compositionAllocations: comp.allocations,
+            };
+          }),
+        }
+      : null,
+    timeline: quotation.timeline,
+  };
+
+  const sanitized = applyRbacSanitization(payload, user.role);
+  if (!effectiveIncludeValue) {
+    return stripFinancialFields(sanitized);
+  }
+  return sanitized;
+}
+
+// 3.1 GET /api/universal-sheet/quotations/:quotationId/print - Impressão da Ficha (orçamento pré-OP ou OP vinculada)
 universalSheetRouter.get(
   ["/quotations/:quotationId/print", "/quotation/:quotationId/print"],
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const { quotationId } = req.params;
       const user = req.user!;
+      const includeValue = parseIncludeValueQuery(req.query.includeValue);
+      const selectedBatchId =
+        typeof req.query.batchId === "string" && req.query.batchId.trim()
+          ? req.query.batchId.trim()
+          : null;
 
-      const quotation = await prisma.quotation.findUnique({
+      const quotationLookup = await prisma.quotation.findUnique({
         where: { id: quotationId },
         select: {
           id: true,
@@ -696,29 +1505,64 @@ universalSheetRouter.get(
             select: {
               id: true,
               opNumber: true,
+              status: true,
             },
           },
         },
       });
 
-      if (!quotation) {
+      if (!quotationLookup) {
         return res.status(404).json({ error: "Orçamento / Pré-Venda não encontrado." });
       }
 
-      if (!quotation.productionOrder) {
-        return res.status(400).json({
-          error: "Esta pré-venda ainda não possui uma Ordem de Produção (OP) vinculada para impressão.",
+      // Se já existe OP ativa vinculada, gera ficha oficial pela OP (ORÇAMENTO antes do SAC / PEDIDO APROVADO após SAC)
+      if (quotationLookup.productionOrder && quotationLookup.productionOrder.status !== "CANCELLED") {
+        const sheet = await fetchOpSheetPayload(quotationLookup.productionOrder.id, user, {
+          includeValue,
+          selectedBatchId,
+        });
+        if (!sheet) {
+          return res.status(404).json({ error: "Ordem de Produção vinculada não encontrada." });
+        }
+
+        if (!sheet.canPrint) {
+          return res.status(403).json({
+            error:
+              sheet.printBlockedReason ||
+              "Acesso negado: Você não possui permissão para imprimir a Ficha desta Ordem de Produção.",
+            code: sheet.printBlockedCode || "FORBIDDEN_PRINT",
+          });
+        }
+
+        if (selectedBatchId && !sheet.printSheet?.orderInfo?.selectedBatchId) {
+          return res.status(404).json({
+            error: "Lote selecionado não encontrado nesta Ordem de Produção.",
+          });
+        }
+
+        return res.json({
+          ...sheet,
+          generatedAt: new Date().toISOString(),
+          printedBy: {
+            id: user.id,
+            name: user.name,
+            role: user.role,
+          },
         });
       }
 
-      const sheet = await fetchOpSheetPayload(quotation.productionOrder.id, user);
+      // Antes de virar OP: libera impressão identificada como "ORÇAMENTO" para contas dentro do escopo
+      const sheet = await fetchQuotationSheetPayload(quotationId, user, { includeValue });
       if (!sheet) {
-        return res.status(404).json({ error: "Ordem de Produção vinculada não encontrada." });
+        return res.status(404).json({ error: "Orçamento / Pré-Venda não encontrado." });
       }
 
       if (!sheet.canPrint) {
         return res.status(403).json({
-          error: "Acesso negado: Você não possui permissão para imprimir a Ficha desta Ordem de Produção.",
+          error:
+            sheet.printBlockedReason ||
+            "Acesso negado: Você não possui permissão para imprimir este orçamento.",
+          code: sheet.printBlockedCode || "FORBIDDEN_PRINT",
         });
       }
 
@@ -732,179 +1576,32 @@ universalSheetRouter.get(
         },
       });
     } catch (err: any) {
-      console.error("Erro ao gerar impressão da OP via pré-venda:", err);
-      return res.status(500).json({ error: "Erro interno ao preparar Ficha de Impressão da OP." });
+      console.error("Erro ao gerar impressão da ficha via pré-venda:", err);
+      return res.status(500).json({ error: "Erro interno ao preparar Ficha de Impressão." });
     }
   }
 );
 
-// 3. GET /api/universal-sheet/quotations/:quotationId - Consulta pré-OP (para Pré-Venda e Designer)
+// 3. GET /api/universal-sheet/quotations/:quotationId - Consulta pré-OP (ou convertida) dentro do escopo da conta
 universalSheetRouter.get(["/quotations/:quotationId", "/quotation/:quotationId"], async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { quotationId } = req.params;
     const user = req.user!;
 
-    const quotation = await prisma.quotation.findUnique({
-      where: { id: quotationId },
-      include: {
-        customer: true,
-        seller: { select: { id: true, name: true, email: true, phone: true, avatarUrl: true } },
-        designer: { select: { id: true, name: true, email: true, avatarUrl: true } },
-        items: { orderBy: { createdAt: "asc" } },
-        attachments: {
-          include: {
-            uploadedBy: { select: { id: true, name: true, role: true, avatarUrl: true } },
-          },
-          orderBy: { createdAt: "desc" },
-        },
-        designBrief: {
-          include: {
-            versions: {
-              orderBy: { versionNumber: "desc" },
-              include: {
-                designer: { select: { id: true, name: true, avatarUrl: true } },
-              },
-            },
-          },
-        },
-        timeline: {
-          orderBy: { createdAt: "desc" },
-          include: { user: { select: { id: true, name: true, avatarUrl: true, deletedAt: true } } },
-        },
-        productionOrder: {
-          include: {
-            batches: {
-              include: {
-                currentSector: true,
-                assignedOperator: { select: { id: true, name: true, role: true, avatarUrl: true } },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!quotation) {
+    const sheet = await fetchQuotationSheetPayload(quotationId, user);
+    if (!sheet) {
       return res.status(404).json({ error: "Orçamento / Oportunidade não encontrada." });
     }
 
-    // Validação de acesso RBAC e isolamento de contas
-    if (user.role === "VENDEDOR") {
-      if (quotation.sellerId !== user.id) {
-        return res.status(403).json({
-          error: "Acesso negado: Vendedores só possuem permissão para acessar a ficha de suas próprias cotações.",
-        });
-      }
-    } else if (user.role === "DESIGNER") {
-      const designStatuses = [
-        "SOLICITACAO_ARTE",
-        "DESENVOLVIMENTO_ARTE",
-        "AGUARDANDO_APROVACAO_ARTE",
-        "ARTE_EM_ALTERACAO",
-        "ORCAMENTO_APROVADO",
-        "CONVERTIDA_VENDA",
-      ];
-      if (!designStatuses.includes(quotation.status) && quotation.designerId !== user.id) {
-        return res.status(403).json({
-          error: "Acesso negado: Este orçamento ainda não foi encaminhado para o setor de Design.",
-        });
-      }
-    } else if (user.role === "GESTOR" && isRestrictedGestor(user)) {
-      if (!canGestorAccessQuotation(user, quotation)) {
-        return res.status(403).json({
-          error: "Acesso negado: Esta ficha não está vinculada a nenhum dos setores atribuídos ao seu perfil de Gestor.",
-        });
-      }
-    } else if (user.role === "OPERADOR") {
-      if (
-        user.sectorCode !== "SAC_INTERNO" &&
-        user.sectorCode !== "PRE_VENDA" &&
-        user.sectorCode !== "VENDAS"
-      ) {
-        const hasBatch = quotation.productionOrder?.batches.some(
-          (b: any) => b.currentSectorId === user.sectorId || b.assignedOperatorId === user.id
-        );
-        if (!hasBatch) {
-          return res.status(403).json({
-            error: "Acesso negado: Operadores só possuem acesso a pedidos encaminhados ao seu setor de produção.",
-          });
-        }
-      }
+    if (!sheet.canAccessSheet) {
+      return res.status(403).json({
+        error:
+          sheet.printBlockedReason ||
+          "Acesso negado: Esta ficha está fora do escopo de acesso da sua conta.",
+      });
     }
 
-    const consolidatedSizeGrid: Record<string, number> = {};
-    for (const item of quotation.items) {
-      consolidatedSizeGrid[item.size] = (consolidatedSizeGrid[item.size] || 0) + item.quantity;
-    }
-
-    const { modelGroups, allPersonalizations } = buildModelGroupsAndPersonalizations(quotation.items || []);
-
-    const allAttachments = quotation.attachments || [];
-    const referenceAttachments = allAttachments;
-    const artworkVersions = quotation.designBrief?.versions || [];
-    const approvedArtwork = artworkVersions.find((v) => v.status === "APPROVED") || null;
-
-    const canPrint = Boolean(
-      quotation.productionOrder &&
-        canUserPrintOpSheet(user, {
-          quotation: { sellerId: quotation.sellerId },
-          batches: quotation.productionOrder.batches,
-        })
-    );
-
-    const payload = {
-      quotationId: quotation.id,
-      quotationNumber: quotation.quotationNumber,
-      teamName: quotation.teamName,
-      status: quotation.status,
-      productsSummary: quotation.productsSummary,
-      totalQuantity: quotation.totalQuantity,
-      budgetAmount: quotation.budgetAmount,
-      desiredDeadline: quotation.desiredDeadline,
-      observations: quotation.observations,
-      isArtworkApproved: quotation.isArtworkApproved,
-      artworkApprovalDate: quotation.artworkApprovalDate,
-      artworkApprovedBy: quotation.artworkApprovedBy,
-      canPrint,
-      customer: quotation.customer,
-      seller: quotation.seller,
-      designer: quotation.designer,
-      items: quotation.items,
-      attachments: allAttachments,
-      consolidatedSizeGrid,
-      modelGroups,
-      allPersonalizations,
-      briefing: quotation.designBrief
-        ? {
-            briefingText: quotation.designBrief.briefingText,
-            predominantColors: quotation.designBrief.predominantColors,
-            printType: quotation.designBrief.printType,
-            status: quotation.designBrief.status,
-          }
-        : null,
-      references: referenceAttachments,
-      artwork: {
-        approvedVersion: approvedArtwork,
-        latestVersion: artworkVersions[0] || null,
-        allVersions: artworkVersions,
-      },
-      productionOrder: quotation.productionOrder
-        ? {
-            id: quotation.productionOrder.id,
-            opNumber: quotation.productionOrder.opNumber,
-            title: quotation.productionOrder.title,
-            status: quotation.productionOrder.status,
-            sacApprovalStatus: quotation.productionOrder.sacApprovalStatus,
-            batches: applyCanonicalBatchNumberingInMemory(
-              quotation.productionOrder.opNumber,
-              quotation.productionOrder.batches
-            ),
-          }
-        : null,
-      timeline: quotation.timeline,
-    };
-
-    return res.json(applyRbacSanitization(payload, user.role));
+    return res.json(sheet);
   } catch (err: any) {
     console.error("Erro ao carregar Ficha da Cotação:", err);
     return res.status(500).json({ error: "Erro interno ao carregar Ficha da Oportunidade." });

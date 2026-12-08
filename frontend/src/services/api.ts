@@ -881,7 +881,15 @@ export const api = {
   getBatchHistory: (batchId: string) =>
     request<any>(`/production/batches/${batchId}/history`),
 
-  splitProductionBatch: (batchId: string, data: { splitQuantity: number; pin?: string; notes?: string }) =>
+  splitProductionBatch: (
+    batchId: string,
+    data: {
+      splitQuantity: number;
+      pin?: string;
+      notes?: string;
+      allocations?: Array<{ quotationItemId: string; quantity: number }>;
+    }
+  ) =>
     request<any>(`/batches/${batchId}/split`, {
       method: "POST",
       body: JSON.stringify(data),
@@ -951,11 +959,39 @@ export const api = {
     request<any>(`/batches/resolve/${encodeURIComponent(identifier)}`),
 
   // Ficha de Impressão Completa da Ordem de Produção (validada no backend)
-  getOpPrintSheet: (opId: string) =>
-    request<any>(`/universal-sheet/orders/${encodeURIComponent(opId)}/print`),
+  getOpPrintSheet: (
+    opId: string,
+    options?: { includeValue?: boolean; batchId?: string | null }
+  ) => {
+    const qs = new URLSearchParams();
+    if (options?.includeValue !== undefined) {
+      qs.set("includeValue", options.includeValue ? "true" : "false");
+    }
+    if (options?.batchId) {
+      qs.set("batchId", options.batchId);
+    }
+    const query = qs.toString();
+    return request<any>(
+      `/universal-sheet/orders/${encodeURIComponent(opId)}/print${query ? `?${query}` : ""}`
+    );
+  },
 
-  getOpPrintSheetByQuotation: (quotationId: string) =>
-    request<any>(`/universal-sheet/quotations/${encodeURIComponent(quotationId)}/print`),
+  getOpPrintSheetByQuotation: (
+    quotationId: string,
+    options?: { includeValue?: boolean; batchId?: string | null }
+  ) => {
+    const qs = new URLSearchParams();
+    if (options?.includeValue !== undefined) {
+      qs.set("includeValue", options.includeValue ? "true" : "false");
+    }
+    if (options?.batchId) {
+      qs.set("batchId", options.batchId);
+    }
+    const query = qs.toString();
+    return request<any>(
+      `/universal-sheet/quotations/${encodeURIComponent(quotationId)}/print${query ? `?${query}` : ""}`
+    );
+  },
 
   // Dashboard & Riscos (Administrador Geral e Gestor)
   getDashboardOverview: (period: "days" | "weeks" | "months" | "years" = "days") =>
@@ -1013,6 +1049,7 @@ export const api = {
         quantity: number;
         notes?: string;
         sizeGrid?: Record<string, number>;
+        allocations?: Array<{ quotationItemId: string; quantity: number }>;
       }>;
       pin: string;
       notes?: string;

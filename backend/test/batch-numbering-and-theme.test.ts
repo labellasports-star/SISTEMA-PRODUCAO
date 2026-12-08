@@ -215,6 +215,8 @@ async function runTests() {
         totalQuantityOrdered: 30,
         status: "ACTIVE",
         sacApprovalStatus: "APPROVED",
+        sacReviewedById: adminUser.id,
+        sacReviewedAt: new Date(),
       },
     });
 
@@ -463,6 +465,8 @@ async function runTests() {
         totalQuantityOrdered: 17,
         status: "ACTIVE",
         sacApprovalStatus: "APPROVED",
+        sacReviewedById: adminUser.id,
+        sacReviewedAt: new Date(),
       },
     });
 
@@ -577,6 +581,8 @@ async function runTests() {
         totalQuantityOrdered: 50,
         status: "ACTIVE",
         sacApprovalStatus: "APPROVED",
+        sacReviewedById: adminUser.id,
+        sacReviewedAt: new Date(),
       },
     });
 

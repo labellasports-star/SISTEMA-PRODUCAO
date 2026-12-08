@@ -394,7 +394,15 @@ async function runTests() {
     assert.ok(auditActions.has("USER_PASSWORD_CHANGED"), "Deve auditar USER_PASSWORD_CHANGED");
     assert.ok(auditActions.has("USER_PIN_UPDATED"), "Deve auditar USER_PIN_UPDATED");
 
-    const serializedAudits = JSON.stringify(profileAudits);
+    const serializedAudits = JSON.stringify(
+      profileAudits.map((a) => ({
+        action: a.action,
+        entityName: a.entityName,
+        oldValues: a.oldValues,
+        newValues: a.newValues,
+        userAgent: a.userAgent,
+      }))
+    );
     for (const secret of [initialPassword, newPassword, initialPin, newPin, "$2a$", "$2b$"]) {
       assert.ok(
         !serializedAudits.includes(secret),

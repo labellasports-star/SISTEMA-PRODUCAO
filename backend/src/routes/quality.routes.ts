@@ -14,6 +14,10 @@ import {
   runWithSqliteRetry,
   withOpBatchLock,
 } from "../utils/batchNumbering.js";
+import {
+  resolveBatchCompositionForDisplay,
+  validateSplitAllocations,
+} from "../utils/batchComposition.js";
 import { io } from "../server.js";
 import { getSectorSequenceIndex } from "./production.routes.js";
 
@@ -23,9 +27,11 @@ qualityRouter.use(authenticateToken);
 
 class QualityHttpError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -176,6 +182,11 @@ const defectItemSchema = z.object({
   quantity: z.number().int().min(1, "Quantidade do defeito deve ser maior que zero."),
 });
 
+const defectiveAllocationSchema = z.object({
+  quotationItemId: z.string().min(1, "Identificador da peça/item é obrigatório."),
+  quantity: z.number().int().min(1, "Quantidade reprovada do item deve ser maior que zero."),
+});
+
 const qualityInspectionSchema = z.object({
   pin: z.string().min(4, "PIN de assinatura digital é obrigatório."),
   result: z.enum(["APPROVED_TOTAL", "APPROVED_PARTIAL", "REJECTED_TOTAL"], {
@@ -187,6 +198,7 @@ const qualityInspectionSchema = z.object({
   reworkReason: z.string().optional(),
   notes: z.string().optional(),
   defects: z.array(defectItemSchema).optional(),
+  defectiveAllocations: z.array(defectiveAllocationSchema).optional(),
 });
 
 // POST /api/production/batches/:batchId/quality-inspection
@@ -219,6 +231,7 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
       reworkReason,
       notes,
       defects = [],
+      defectiveAllocations,
     } = parseResult.data;
 
     // 2. Localizar o productionOrderId para serialização por OP antes das validações transacionais
@@ -280,7 +293,16 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
             include: {
               currentSector: true,
               productionOrder: {
-                include: { batches: true },
+                include: {
+                  batches: true,
+                  quotation: {
+                    include: {
+                      items: {
+                        orderBy: { createdAt: "asc" },
+                      },
+                    },
+                  },
+                },
               },
             },
           });
@@ -516,6 +538,65 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
           include: { currentSector: true, productionOrder: true },
         });
       } else if (result === "APPROVED_PARTIAL") {
+        // Verifica dentro da transação se o lote possui composição real registrada.
+        // Quando existir composição real (COMPLETE), a seleção das peças reprovadas é OBRIGATÓRIA
+        // também no backend para nunca descartar vínculos por falha de leitura ou chamada incompleta.
+        const quotationItems = batch.productionOrder.quotation?.items || [];
+        const sourceResolution = resolveBatchCompositionForDisplay(
+          batch,
+          batch.productionOrder.batches,
+          quotationItems
+        );
+
+        let approvedCompositionJson: string | null = null;
+        let defectiveCompositionJson: string | null = null;
+
+        if (sourceResolution.status === "COMPLETE") {
+          if (!Array.isArray(defectiveAllocations) || defectiveAllocations.length === 0) {
+            throw new QualityHttpError(
+              400,
+              "Este lote possui composição detalhada por peça. Selecione exatamente quais peças foram reprovadas (defectiveAllocations) para preservar os vínculos de Expedição e Retrabalho.",
+              "DEFECTIVE_ALLOCATIONS_REQUIRED"
+            );
+          }
+
+          const splitValidation = validateSplitAllocations({
+            sourceBatch: batch,
+            allBatches: batch.productionOrder.batches,
+            quotationItems,
+            splitQuantity: totalDefective,
+            requestedAllocations: defectiveAllocations,
+          });
+
+          if (!splitValidation.ok || !splitValidation.remainingJson || !splitValidation.movedJson) {
+            throw new QualityHttpError(
+              400,
+              splitValidation.error || "Composição das peças reprovadas inválida para este lote.",
+              "INVALID_DEFECTIVE_ALLOCATIONS"
+            );
+          }
+
+          approvedCompositionJson = splitValidation.remainingJson;
+          defectiveCompositionJson = splitValidation.movedJson;
+        } else if (defectiveAllocations !== undefined) {
+          // Lote legado sem composição detalhada: rejeita tentativa de enviar vínculos estimados/inexistentes
+          const splitValidation = validateSplitAllocations({
+            sourceBatch: batch,
+            allBatches: batch.productionOrder.batches,
+            quotationItems,
+            splitQuantity: totalDefective,
+            requestedAllocations: defectiveAllocations,
+          });
+          throw new QualityHttpError(
+            400,
+            splitValidation.error ||
+              "Este lote legado não possui composição detalhada por peça registrada. Não é possível vincular peças específicas sem estimativas.",
+            "LEGACY_BATCH_WITHOUT_COMPOSITION"
+          );
+        }
+
+        const totalOpQuantityBefore = batch.productionOrder.batches.reduce((sum, b) => sum + b.quantity, 0);
+
         // Aprovadas: lote principal avança para EXPEDICAO
         const sigApproved = generateDigitalSignature({
           batchId: batch.id,
@@ -544,6 +625,7 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
             notes: JSON.stringify({
               action: "QUALITY_APPROVED_PARTIAL_MAIN",
               quantityApproved: totalApproved,
+              hasDetailedComposition: Boolean(approvedCompositionJson && defectiveCompositionJson),
               notes,
             }),
           },
@@ -553,6 +635,7 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
           where: { id: batch.id },
           data: {
             quantity: totalApproved,
+            sizeGridJson: approvedCompositionJson,
             currentSectorId: expedicaoSector!.id,
             batchStatus: "PENDING",
             assignedOperatorId: null,
@@ -562,7 +645,7 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
           include: { currentSector: true, productionOrder: true },
         });
 
-        // Defeituosas: cria novo sublote para retrabalho e renumera todos os lotes da OP em posição/total
+        // Defeituosas: cria novo sublote para retrabalho com sua composição real e renumera todos os lotes da OP em posição/total
         const existingOpBatches = await tx.opBatch.findMany({
           where: { productionOrderId: batch.productionOrderId },
           select: { id: true, createdAt: true },
@@ -574,6 +657,7 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
             productionOrderId: batch.productionOrderId,
             parentBatchId: batch.id,
             quantity: totalDefective,
+            sizeGridJson: defectiveCompositionJson,
             currentSectorId: reworkSector.id,
             batchStatus: "WAITING",
             isUnderRework: true,
@@ -585,6 +669,15 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
         });
 
         const renumberedBatches = await renumberOpBatchesInTx(tx, batch.productionOrderId);
+
+        const totalOpQuantityAfter = renumberedBatches.reduce((sum, b) => sum + b.quantity, 0);
+        if (totalOpQuantityAfter !== totalOpQuantityBefore) {
+          throw new QualityHttpError(
+            409,
+            `Inconsistência na conservação de peças durante aprovação parcial: esperado ${totalOpQuantityBefore} pcs, obtido ${totalOpQuantityAfter} pcs.`
+          );
+        }
+
         updatedMainBatch =
           (await tx.opBatch.findUnique({
             where: { id: batch.id },
@@ -722,7 +815,10 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
     });
   } catch (err: any) {
     if (err instanceof QualityHttpError) {
-      return res.status(err.status).json({ error: err.message });
+      return res.status(err.status).json({
+        ...(err.code ? { code: err.code } : {}),
+        error: err.message,
+      });
     }
     console.error("Erro ao registrar inspeção de qualidade:", err);
     return res.status(500).json({ error: "Erro interno ao processar inspeção de qualidade." });

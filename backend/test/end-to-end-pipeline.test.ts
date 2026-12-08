@@ -388,6 +388,29 @@ export async function runEndToEndPipelineTests() {
     const defectType = (await prisma.defectType.findFirst({ where: { code: "COSTURA_TORTA" } })) || (await prisma.defectType.findFirst());
     if (!defectType) throw new Error("Nenhum DefectType encontrado no banco.");
 
+    const quotationItemsE2E = await prisma.quotationItem.findMany({ where: { quotationId: quotation.id } });
+    assertTest(quotationItemsE2E.length === 1, "13.0 Item real da cotação localizado para composição da Qualidade");
+
+    // 13.0b Backend DEVE exigir seleção das peças reprovadas quando o lote possui composição real
+    const resInspSemComposicao = await fetch(`${baseUrl}/api/production/batches/${currentBatchId}/quality-inspection`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenQualidade}` },
+      body: JSON.stringify({
+        result: "APPROVED_PARTIAL",
+        totalApproved: 80,
+        totalDefective: 20,
+        reworkReason: "Tentativa sem informar peças reprovadas",
+        pin,
+        defects: [{ defectTypeId: defectType.id, size: "G", quantity: 20 }],
+      }),
+    });
+    const semCompBody = (await resInspSemComposicao.json()) as any;
+    assertTest(
+      resInspSemComposicao.status === 400 && semCompBody.code === "DEFECTIVE_ALLOCATIONS_REQUIRED",
+      "13.0b Backend rejeita APPROVED_PARTIAL sem defectiveAllocations quando composição real existe",
+      JSON.stringify(semCompBody)
+    );
+
     const resInspParcial = await fetch(`${baseUrl}/api/production/batches/${currentBatchId}/quality-inspection`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenQualidade}` },
@@ -400,6 +423,9 @@ export async function runEndToEndPipelineTests() {
         notes: "80 peças perfeitas e 20 com costura desalinhada",
         defects: [
           { defectTypeId: defectType.id, size: "G", quantity: 20 },
+        ],
+        defectiveAllocations: [
+          { quotationItemId: quotationItemsE2E[0].id, quantity: 20 },
         ],
       }),
     });
