@@ -56,15 +56,14 @@ schtasks /query /tn "PCPIndustrial_ServidorCentral" /fo LIST /v >> "%LOG_FILE%" 
 schtasks /query /tn "PCPIndustrial_ServidorCentral" /fo LIST /v
 
 echo.
-echo [3/3] Removendo atalho legado da pasta Inicializar (shell:startup) se existente...
-set STARTUP_SHORTCUT=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\PCP-Industrial-Servidor.lnk
-if exist "!STARTUP_SHORTCUT!" (
-    del /f /q "!STARTUP_SHORTCUT!"
-    echo [OK] Atalho legado de pos-login removido para evitar execucao duplicada.
-    echo [OK] Atalho legado de pos-login removido. >> "%LOG_FILE%"
-) else (
-    echo [OK] Nenhum atalho legado encontrado na pasta Startup do usuario.
-    echo [OK] Nenhum atalho legado encontrado na pasta Startup do usuario. >> "%LOG_FILE%"
+echo [3/3] Removendo atalhos legados da pasta Inicializar (shell:startup) se existentes...
+for %%F in ("PCP-Industrial-Servidor.lnk" "Iniciar Servidor Central PCP Industrial.lnk") do (
+    set "STARTUP_SHORTCUT=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\%%~F"
+    if exist "!STARTUP_SHORTCUT!" (
+        del /f /q "!STARTUP_SHORTCUT!"
+        echo [OK] Atalho legado de pos-login removido: %%~F
+        echo [OK] Atalho legado de pos-login removido: %%~F >> "%LOG_FILE%"
+    )
 )
 
 echo.

@@ -61,3 +61,20 @@ if (process.env.NODE_ENV === "production") {
 export const prisma = new PrismaClient({
   datasources: databaseUrl ? { db: { url: databaseUrl } } : undefined,
 });
+
+/**
+ * Configura PRAGMAs de resiliência e concorrência no SQLite (WAL + busy_timeout).
+ * Em produção é sempre aplicado; em desenvolvimento também pode ser ativado sem alterar dados.
+ */
+export async function ensureSqliteWalMode(client: PrismaClient = prisma): Promise<{
+  journalMode: string;
+  busyTimeoutMs: number;
+}> {
+  const busyTimeoutMs = Number(process.env.SQLITE_BUSY_TIMEOUT_MS) || 5000;
+  await client.$queryRawUnsafe(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
+  const walRaw: any[] = await client.$queryRawUnsafe("PRAGMA journal_mode = WAL;");
+  await client.$queryRawUnsafe("PRAGMA synchronous = NORMAL;");
+  await client.$queryRawUnsafe("PRAGMA foreign_keys = ON;");
+  const journalMode = String(walRaw?.[0]?.journal_mode || "wal").toLowerCase();
+  return { journalMode, busyTimeoutMs };
+}

@@ -14,8 +14,10 @@
     "prisma:seed": "tsx prisma/seed.ts",
     "db:init:prod": "tsx scripts/init-production-db.ts",
     "backup": "tsx scripts/backup.ts",
+    "backup:drive": "node dist/cli/backupDriveCli.js",
     "backup:verify": "tsx scripts/verify-backup.ts",
     "backup:restore": "tsx scripts/restore.ts",
+    "backup:restore-encrypted": "node dist/cli/restoreEncryptedCli.js",
     "test": "tsx test/run-all-tests.ts"
   },
   "keywords": [

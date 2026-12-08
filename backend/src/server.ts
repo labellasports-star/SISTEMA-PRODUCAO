@@ -39,7 +39,7 @@ import {
 } from "./utils/sectorAccess.js";
 import { TRACKING_SOCKET_ROOM } from "./utils/trackingEvents.js";
 import { normalizeAllLegacyOpBatches } from "./utils/batchNumbering.js";
-import { prisma } from "./prisma.js";
+import { ensureSqliteWalMode, prisma } from "./prisma.js";
 
 dotenv.config();
 
@@ -252,17 +252,22 @@ app.use(cors());
 app.use(express.json());
 
 // Middleware de Restrição à Sub-rede Interna Autorizada da Fábrica (Defesa em Profundidade)
-const ALLOWED_IP_PREFIXES = [
-  "127.0.0.1",
-  "::1",
-  "::ffff:127.0.0.1",
-  "192.168.15.",
-  "::ffff:192.168.15.",
-  "10.",
-  "::ffff:10.",
-  "172.16.",
-  "192.168.",
-];
+// Em produção, restringe estritamente à sub-rede 192.168.15.0/24 e loopback (ou lista explícita em ALLOWED_SUBNET_PREFIXES)
+const ALLOWED_IP_PREFIXES: string[] = process.env.ALLOWED_SUBNET_PREFIXES
+  ? process.env.ALLOWED_SUBNET_PREFIXES.split(",").map((s) => s.trim()).filter(Boolean)
+  : process.env.NODE_ENV === "production"
+  ? ["127.0.0.1", "::1", "::ffff:127.0.0.1", "192.168.15.", "::ffff:192.168.15."]
+  : [
+      "127.0.0.1",
+      "::1",
+      "::ffff:127.0.0.1",
+      "192.168.15.",
+      "::ffff:192.168.15.",
+      "10.",
+      "::ffff:10.",
+      "172.16.",
+      "192.168.",
+    ];
 
 app.use((req, res, next) => {
   const remoteIp = req.socket.remoteAddress || req.ip || "";
@@ -301,9 +306,10 @@ if (frontendDistPath) {
   );
 }
 
-// Request logger simples
+// Request logger simples (mascarando tokens JWT de query string para não vazar credenciais em logs)
 app.use((req, _res, next) => {
-  console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
+  const safeUrl = (req.url || "").replace(/([?&]token=)[^&]+/gi, "$1***");
+  console.log(`[${new Date().toISOString()}] ${req.method} ${safeUrl}`);
   next();
 });
 
@@ -486,6 +492,15 @@ export { app, server };
 
 export function startServer(port = PORT, host = HOST) {
   if (process.env.NODE_ENV !== "test") {
+    ensureSqliteWalMode(prisma)
+      .then((walInfo) => {
+        console.log(
+          `[SQLite] Modo de journal confirmado: ${walInfo.journalMode.toUpperCase()} (busy_timeout=${walInfo.busyTimeoutMs}ms)`
+        );
+      })
+      .catch((err) => {
+        console.error("[SQLite] Aviso ao configurar modo WAL no boot:", err);
+      });
     normalizeAllLegacyOpBatches()
       .then((stats) => {
         if (stats.updatedOrders > 0) {

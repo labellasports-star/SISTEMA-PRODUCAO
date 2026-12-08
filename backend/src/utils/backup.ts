@@ -13,7 +13,7 @@ const BACKUP_ROOT = path.resolve(BASE_DIR, "backups");
 const LOG_FILE = path.join(BACKUP_ROOT, "backup-history.log");
 
 export interface BackupFileInfo {
-  category: "references" | "artwork" | "database";
+  category: "references" | "artwork" | "avatars" | "database" | string;
   fileName: string;
   relativePath: string;
   sizeBytes: number;
@@ -50,8 +50,48 @@ export interface BackupManifest {
 }
 
 export function calculateFileSha256(filePath: string): string {
+  const stat = fs.statSync(filePath);
+  // Para arquivos grandes (>= 128 MB), usa leitura em blocos para evitar pico de memória e o limite de 2 GiB de Buffer do Node.js
+  if (stat.size >= 128 * 1024 * 1024) {
+    const hash = crypto.createHash("sha256");
+    const fd = fs.openSync(filePath, "r");
+    const chunk = Buffer.allocUnsafe(4 * 1024 * 1024);
+    try {
+      let bytesRead = 0;
+      while ((bytesRead = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+        hash.update(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    return hash.digest("hex");
+  }
   const buffer = fs.readFileSync(filePath);
   return crypto.createHash("sha256").update(buffer).digest("hex");
+}
+
+export async function calculateFileSha256Stream(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    const stream = fs.createReadStream(filePath, { highWaterMark: 4 * 1024 * 1024 });
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+function collectFilesRecursively(baseDir: string, currentDir: string, out: string[] = []): string[] {
+  if (!fs.existsSync(currentDir)) return out;
+  const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(currentDir, entry.name);
+    if (entry.isDirectory()) {
+      collectFilesRecursively(baseDir, full, out);
+    } else if (entry.isFile()) {
+      out.push(path.relative(baseDir, full));
+    }
+  }
+  return out;
 }
 
 export function ensureDirectoryExists(dir: string): void {
@@ -255,7 +295,7 @@ export async function createFullSystemBackup(params?: {
       await isolatedClient.$disconnect();
     }
 
-    // 3. Backup de arquivos de uploads
+    // 3. Backup recursivo completo de TODOS os arquivos de uploads (references, artwork, avatars e demais anexos)
     const manifestFiles: BackupFileInfo[] = [
       {
         category: "database",
@@ -267,35 +307,36 @@ export async function createFullSystemBackup(params?: {
     ];
     let totalSizeBytes = dbStat.size;
 
-    const categories: ("references" | "artwork")[] = ["references", "artwork"];
-    for (const cat of categories) {
-      const sourceCatDir = path.join(getUploadRoot(), cat);
-      const targetCatDir = path.join(stagingPath, "uploads", cat);
-      ensureDirectoryExists(targetCatDir);
+    const uploadRoot = getUploadRoot();
+    const categoriesSet = new Set<string>(["database", "references", "artwork", "avatars"]);
+    for (const defaultCat of ["references", "artwork", "avatars"]) {
+      ensureDirectoryExists(path.join(stagingPath, "uploads", defaultCat));
+    }
 
-      if (fs.existsSync(sourceCatDir)) {
-        const fileNames = fs.readdirSync(sourceCatDir);
-        for (const fileName of fileNames) {
-          const sourceFilePath = path.join(sourceCatDir, fileName);
-          const stat = fs.statSync(sourceFilePath);
+    const allUploadRelFiles = collectFilesRecursively(uploadRoot, uploadRoot);
+    for (const rel of allUploadRelFiles) {
+      const normalizedRel = rel.replace(/\\/g, "/");
+      const firstSegment = normalizedRel.includes("/") ? normalizedRel.split("/")[0] : "other";
+      categoriesSet.add(firstSegment);
 
-          if (stat.isFile()) {
-            const targetFilePath = path.join(targetCatDir, fileName);
-            fs.copyFileSync(sourceFilePath, targetFilePath);
+      const sourceFilePath = path.join(uploadRoot, rel);
+      const stat = fs.statSync(sourceFilePath);
+      if (!stat.isFile()) continue;
 
-            const sha256 = calculateFileSha256(targetFilePath);
-            totalSizeBytes += stat.size;
+      const targetFilePath = path.join(stagingPath, "uploads", rel);
+      ensureDirectoryExists(path.dirname(targetFilePath));
+      fs.copyFileSync(sourceFilePath, targetFilePath);
 
-            manifestFiles.push({
-              category: cat,
-              fileName,
-              relativePath: path.join("uploads", cat, fileName).replace(/\\/g, "/"),
-              sizeBytes: stat.size,
-              sha256,
-            });
-          }
-        }
-      }
+      const sha256 = await calculateFileSha256Stream(targetFilePath);
+      totalSizeBytes += stat.size;
+
+      manifestFiles.push({
+        category: firstSegment,
+        fileName: path.basename(rel),
+        relativePath: path.join("uploads", normalizedRel).replace(/\\/g, "/"),
+        sizeBytes: stat.size,
+        sha256,
+      });
     }
 
     const manifest: BackupManifest = {
@@ -305,7 +346,7 @@ export async function createFullSystemBackup(params?: {
       status: "SUCCESS",
       totalFiles: manifestFiles.length,
       totalSizeBytes,
-      categories: ["database", "references", "artwork"],
+      categories: Array.from(categoriesSet),
       files: manifestFiles,
       database: {
         fileName: "database.db",
@@ -315,7 +356,7 @@ export async function createFullSystemBackup(params?: {
         integrityCheck: integrityResult,
         recordsCount,
       },
-      system: "PCP Industrial - Complete System Backup Manager (SQLite + Uploads)",
+      system: "PCP Industrial - Complete System Backup Manager (SQLite + Uploads + Avatars)",
       requestedBy: params?.requestedBy || "SYSTEM_BACKUP_SERVICE",
     };
 
@@ -414,14 +455,14 @@ export async function restoreBackupToIsolatedDirectory(
 
   let verifiedCount = 0;
 
-  // 1. Restaurar e validar cada arquivo constante no manifesto
+  // 1. Restaurar e validar cada arquivo constante no manifesto (streaming SHA-256 para suportar arquivos grandes)
   for (const item of manifest.files) {
     const backupFilePath = path.join(sourceBackupDir, item.relativePath);
     if (!fs.existsSync(backupFilePath)) {
       throw new Error(`Arquivo não encontrado no backup de origem: ${item.relativePath}`);
     }
 
-    const checkSha = calculateFileSha256(backupFilePath);
+    const checkSha = await calculateFileSha256Stream(backupFilePath);
     if (checkSha !== item.sha256) {
       throw new Error(`Checksum SHA-256 não confere para ${item.relativePath}`);
     }

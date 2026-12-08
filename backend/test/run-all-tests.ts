@@ -68,6 +68,7 @@ async function run() {
     "test/multi-modelagem-quotation.test.ts",
     "test/batch-numbering-and-theme.test.ts",
     "test/profile-authorship-and-quality-concurrency.test.ts",
+    "test/production-readiness-backup-and-rotation.test.ts",
     "test/end-to-end-pipeline.test.ts",
   ];
 

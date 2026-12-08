@@ -128,6 +128,31 @@ export function verifyToken(token: string): any {
 }
 
 
+function getLegacyHmacSecrets(): string[] {
+  const raw =
+    process.env.HMAC_LEGACY_SECRETS ||
+    process.env.HMAC_PREVIOUS_SECRETS ||
+    "";
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && s !== HMAC_SIGNATURE_SECRET);
+}
+
+export function generateDigitalSignatureWithSecret(
+  params: {
+    batchId: string;
+    operatorId: string;
+    fromSectorId: string;
+    toSectorId: string;
+    timestamp: string;
+  },
+  secret: string
+): string {
+  const payload = `${params.batchId}|${params.operatorId}|${params.fromSectorId}|${params.toSectorId}|${params.timestamp}`;
+  return crypto.createHmac("sha256", secret).update(payload).digest("hex");
+}
+
 export function generateDigitalSignature(params: {
   batchId: string;
   operatorId: string;
@@ -135,8 +160,7 @@ export function generateDigitalSignature(params: {
   toSectorId: string;
   timestamp: string;
 }): string {
-  const payload = `${params.batchId}|${params.operatorId}|${params.fromSectorId}|${params.toSectorId}|${params.timestamp}`;
-  return crypto.createHmac("sha256", HMAC_SIGNATURE_SECRET).update(payload).digest("hex");
+  return generateDigitalSignatureWithSecret(params, HMAC_SIGNATURE_SECRET);
 }
 
 export function verifyDigitalSignature(
@@ -150,23 +174,36 @@ export function verifyDigitalSignature(
   }
 ): boolean {
   try {
-    // 1. Tentar validação estrita com HMAC-SHA-256 (padrão oficial)
-    const currentHmac = generateDigitalSignature(params);
     const bufExpected = Buffer.from(expectedSignature, "hex");
-    const bufCurrent = Buffer.from(currentHmac, "hex");
 
+    // 1. Validação estrita com HMAC-SHA-256 usando a chave ativa atual
+    const currentHmac = generateDigitalSignature(params);
+    const bufCurrent = Buffer.from(currentHmac, "hex");
     if (bufExpected.length === bufCurrent.length && crypto.timingSafeEqual(bufExpected, bufCurrent)) {
       return true;
     }
 
-    // 2. Fallback de compatibilidade para assinaturas geradas no formato legado (SHA-256 simples com salt concatenado)
-    const legacySalt = process.env.SIGNATURE_SALT || HMAC_SIGNATURE_SECRET;
-    const legacyData = `${params.batchId}|${params.operatorId}|${params.fromSectorId}|${params.toSectorId}|${params.timestamp}|${legacySalt}`;
-    const legacyHash = crypto.createHash("sha256").update(legacyData).digest("hex");
-    const bufLegacy = Buffer.from(legacyHash, "hex");
+    // 2. Suporte somente-verificação para chaves HMAC anteriores após rotação em produção (HMAC_LEGACY_SECRETS)
+    for (const legacySecret of getLegacyHmacSecrets()) {
+      const legacyHmac = generateDigitalSignatureWithSecret(params, legacySecret);
+      const bufLegacyHmac = Buffer.from(legacyHmac, "hex");
+      if (bufExpected.length === bufLegacyHmac.length && crypto.timingSafeEqual(bufExpected, bufLegacyHmac)) {
+        return true;
+      }
+    }
 
-    if (bufExpected.length === bufLegacy.length && crypto.timingSafeEqual(bufExpected, bufLegacy)) {
-      return true;
+    // 3. Fallback de compatibilidade para assinaturas geradas no formato legado (SHA-256 simples com salt concatenado)
+    const legacySalts = [
+      process.env.SIGNATURE_SALT || HMAC_SIGNATURE_SECRET,
+      ...getLegacyHmacSecrets(),
+    ];
+    for (const salt of legacySalts) {
+      const legacyData = `${params.batchId}|${params.operatorId}|${params.fromSectorId}|${params.toSectorId}|${params.timestamp}|${salt}`;
+      const legacyHash = crypto.createHash("sha256").update(legacyData).digest("hex");
+      const bufLegacy = Buffer.from(legacyHash, "hex");
+      if (bufExpected.length === bufLegacy.length && crypto.timingSafeEqual(bufExpected, bufLegacy)) {
+        return true;
+      }
     }
 
     return false;

@@ -3,7 +3,7 @@ import fs from "fs";
 import { PrismaClient } from "@prisma/client";
 import {
   listAvailableBackups,
-  calculateFileSha256,
+  calculateFileSha256Stream,
   BackupManifest,
 } from "../src/utils/backup.js";
 
@@ -49,7 +49,7 @@ async function main() {
       continue;
     }
 
-    const calculatedSha = calculateFileSha256(filePath);
+    const calculatedSha = await calculateFileSha256Stream(filePath);
     if (calculatedSha !== f.sha256) {
       console.error(`❌ Checksum SHA-256 divergente em: ${f.relativePath}`);
       errorCount++;
