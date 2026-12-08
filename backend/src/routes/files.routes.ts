@@ -332,6 +332,72 @@ async function verifyFileAccess(
     return false;
   }
 
+  // 3.1 Verificar se o arquivo pertence a uma arte multi-arquivo (QuotationArtworkFile)
+  const multiArtFile = await prisma.quotationArtworkFile.findFirst({
+    where: {
+      OR: [
+        { fileUrl: { contains: filename } },
+        { fileName: filename },
+      ],
+    },
+    include: {
+      artworkVersion: {
+        include: {
+          artwork: {
+            include: {
+              quotation: {
+                include: {
+                  productionOrder: {
+                    include: {
+                      batches: {
+                        include: { currentSector: true },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  if (multiArtFile) {
+    const q = multiArtFile.artworkVersion.artwork.quotation;
+
+    if (user.role === "GESTOR") {
+      if (multiArtFile.uploadedById === user.id) return true;
+      return canGestorAccessQuotation(user, q);
+    }
+
+    if (user.role === "VENDEDOR") {
+      return q.sellerId === user.id;
+    }
+
+    if (user.role === "DESIGNER") {
+      return true;
+    }
+
+    if (user.role === "OPERADOR") {
+      if (user.sectorCode === "SAC_INTERNO" || user.sectorCode === "PRE_VENDA" || user.sectorCode === "VENDAS") {
+        return true;
+      }
+      if (!q.productionOrder) {
+        return false;
+      }
+      const artSectors = ["SAC_INTERNO", "PRE_DIAGRAMACAO", "DIAGRAMACAO", "IMPRESSAO"];
+      if (user.sectorCode && artSectors.includes(user.sectorCode)) {
+        return true;
+      }
+      return q.productionOrder.batches.some(
+        (b) => b.currentSectorId === user.sectorId || b.assignedOperatorId === user.id
+      );
+    }
+
+    return false;
+  }
+
   // 4. Verificar se é a arte aprovada na Ordem de Produção (ProductionOrder.artworkUrl)
   const prodOrder = await prisma.productionOrder.findFirst({
     where: { artworkUrl: { contains: filename } },
@@ -427,6 +493,20 @@ async function resolveDownloadFileName(filename: string): Promise<string> {
 
   if (attachment) {
     return attachment.originalName || attachment.fileName;
+  }
+
+  const artFile = await prisma.quotationArtworkFile.findFirst({
+    where: {
+      OR: [
+        { fileUrl: { contains: filename } },
+        { fileName: filename },
+      ],
+    },
+    select: { originalName: true, fileName: true },
+  });
+
+  if (artFile) {
+    return artFile.originalName || artFile.fileName;
   }
 
   const uploadLog = await prisma.auditLog.findFirst({

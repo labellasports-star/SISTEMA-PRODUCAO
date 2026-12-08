@@ -66,9 +66,12 @@ model User {
   minQtyAuthorizations    Quotation[]           @relation("MinQtyAuthorizations")
   minQtyRequests          Quotation[]           @relation("MinQtyRequests")
   customersSold           Customer[]            @relation("CustomerSeller")
-  uploadedAttachments     QuotationAttachment[] @relation("UserUploadedAttachments")
-  createdArtworkVersions  ArtworkVersion[]      @relation("UserCreatedArtworkVersions")
-  timelineActions         QuotationTimeline[]   @relation("UserTimelineActions")
+  uploadedAttachments           QuotationAttachment[]     @relation("UserUploadedAttachments")
+  createdArtworkVersions        ArtworkVersion[]          @relation("UserCreatedArtworkVersions")
+  createdQuotationArtworks      QuotationArtwork[]        @relation("UserCreatedQuotationArtworks")
+  createdQuotationArtVersions   QuotationArtworkVersion[] @relation("UserCreatedQuotationArtworkVersions")
+  uploadedArtworkFiles          QuotationArtworkFile[]    @relation("UserUploadedArtworkFiles")
+  timelineActions               QuotationTimeline[]       @relation("UserTimelineActions")
   sacReviewedOrders       ProductionOrder[]     @relation("SacReviewerUsers")
 
   // Relações do Setor 11 (Despache para Oficina)
@@ -179,6 +182,12 @@ model Quotation {
   designerId            String?
   designer              User?                 @relation("DesignerQuotations", fields: [designerId], references: [id])
 
+  // Aceite comercial (termos e data de entrega) antes da solicitação de arte
+  commercialTermsAccepted   Boolean               @default(false)
+  commercialTermsAcceptedAt DateTime?
+  commercialTermsAcceptedBy String?
+  commercialTermsNotes      String?
+
   // Aprovação da Arte pelo Cliente
   isArtworkApproved     Boolean               @default(false)
   artworkApprovalDate   DateTime?
@@ -196,6 +205,9 @@ model Quotation {
   createdAt             DateTime              @default(now())
   updatedAt             DateTime              @updatedAt
 
+  modelRequirements     QuotationModelRequirement[]
+  artworks              QuotationArtwork[]
+  productionGroups      QuotationProductionGroup[]
   items                 QuotationItem[]
   attachments           QuotationAttachment[]
   timeline              QuotationTimeline[]
@@ -204,31 +216,174 @@ model Quotation {
 }
 
 // -------------------------------------------------------------
+// 4.1.1 MODELAGENS NEGOCIADAS NA PRÉ-VENDA SIMPLIFICADA
+// -------------------------------------------------------------
+model QuotationModelRequirement {
+  id                 String                     @id @default(uuid())
+  quotationId        String
+  quotation          Quotation                  @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  sequenceOrder      Int                        @default(1)
+  catalogProductId   String?
+  productModel       String
+  isCustomModel      Boolean                    @default(false)
+  customModelName    String?
+  negotiatedQuantity Int
+  unitPrice          Float                      @default(0.0)
+  subtotal           Float                      @default(0.0)
+  notes              String?
+  createdAt          DateTime                   @default(now())
+  updatedAt          DateTime                   @updatedAt
+
+  productionGroups   QuotationProductionGroup[]
+
+  @@index([quotationId])
+}
+
+// -------------------------------------------------------------
+// 4.1.2 MÚLTIPLAS ARTES POR FICHA, VERSÕES E ARQUIVOS VINCULADOS
+// -------------------------------------------------------------
+model QuotationArtwork {
+  id                     String                    @id @default(uuid())
+  quotationId            String
+  quotation              Quotation                 @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  sequenceOrder          Int                       @default(1)
+  code                   String                    // Ex: "Arte 01"
+  name                   String                    // Ex: "Arte 01 — Azul"
+  colorHint              String?                   // Ex: "Azul-marinho"
+  notes                  String?
+  status                 String                    @default("SUBMITTED") // DRAFT, SUBMITTED, APPROVED, REVISION_REQUESTED
+  currentVersionNumber   Int                       @default(1)
+  approvedVersionNumber  Int?
+  approvedVersionId      String?
+  approvedAt             DateTime?
+  approvedBy             String?
+  approvalNotes          String?
+  revisionNotes          String?
+  createdById            String
+  createdBy              User                      @relation("UserCreatedQuotationArtworks", fields: [createdById], references: [id])
+  createdAt              DateTime                  @default(now())
+  updatedAt              DateTime                  @updatedAt
+
+  versions               QuotationArtworkVersion[]
+  productionGroups       QuotationProductionGroup[]
+
+  @@index([quotationId])
+}
+
+model QuotationArtworkVersion {
+  id             String                 @id @default(uuid())
+  artworkId      String
+  artwork        QuotationArtwork       @relation(fields: [artworkId], references: [id], onDelete: Cascade)
+  versionNumber  Int                    // 1, 2, 3...
+  changeNotes    String?
+  status         String                 @default("SUBMITTED") // SUBMITTED, APPROVED, REVISION_REQUESTED
+  designerId     String
+  designer       User                   @relation("UserCreatedQuotationArtworkVersions", fields: [designerId], references: [id])
+  createdAt      DateTime               @default(now())
+
+  files          QuotationArtworkFile[]
+
+  @@index([artworkId])
+}
+
+model QuotationArtworkFile {
+  id               String                  @id @default(uuid())
+  artworkVersionId String
+  artworkVersion   QuotationArtworkVersion @relation(fields: [artworkVersionId], references: [id], onDelete: Cascade)
+  fileRole         String                  @default("PREVIEW") // PREVIEW, PRODUCTION, DETAIL
+  viewLabel        String?                 // Ex: "Frente", "Costas", "Manga/Detalhe", "Vetor CDR"
+  fileName         String
+  originalName     String?
+  fileExtension    String                  // PNG, JPG, JPEG, PDF, CDR, PSD, AI
+  fileSize         Int?
+  fileUrl          String
+  uploadedById     String
+  uploadedBy       User                    @relation("UserUploadedArtworkFiles", fields: [uploadedById], references: [id])
+  createdAt        DateTime                @default(now())
+
+  @@index([artworkVersionId])
+}
+
+// -------------------------------------------------------------
+// 4.1.3 GRUPOS DE PRODUÇÃO (MODELAGEM + COR + ARTE APROVADA)
+// -------------------------------------------------------------
+model QuotationProductionGroup {
+  id                     String                     @id @default(uuid())
+  quotationId            String
+  quotation              Quotation                  @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  sequenceOrder          Int                        @default(1)
+  modelRequirementId     String?
+  modelRequirement       QuotationModelRequirement? @relation(fields: [modelRequirementId], references: [id], onDelete: SetNull)
+  catalogProductId       String?
+  productModel           String
+  isCustomModel          Boolean                    @default(false)
+  customModelName        String?
+  colorName              String                     // Ex: "Azul-marinho", "Preta"
+  artworkId              String?
+  artwork                QuotationArtwork?          @relation(fields: [artworkId], references: [id], onDelete: SetNull)
+  artworkVersionId       String?
+  artworkCodeSnapshot    String?                    // Ex: "Arte 03"
+  artworkNameSnapshot    String?                    // Ex: "Arte 03 — Azul-marinho"
+  artworkVersionSnapshot Int?                       // Ex: 1, 2
+  fabricType             String?
+  isCustomFabric         Boolean                    @default(false)
+  customFabricName       String?
+  collarType             String?
+  isCustomCollar         Boolean                    @default(false)
+  customCollarName       String?
+  printPosition          String?                    // Ex: "Frente e Costas" (conta a peça 1 única vez)
+  optionals              String?                    // Ex: "Escudo TPU 3D (+R$ 15)"
+  observations           String?
+  unitPrice              Float                      @default(0.0)
+  totalQuantity          Int                        @default(0)
+  createdAt              DateTime                   @default(now())
+  updatedAt              DateTime                   @updatedAt
+
+  items                  QuotationItem[]
+
+  @@index([quotationId])
+  @@index([modelRequirementId])
+  @@index([artworkId])
+}
+
+// -------------------------------------------------------------
 // 4.2 ITENS E GRADE DO PEDIDO (PRODUTOS, TAMANHOS, PERSONALIZAÇÃO)
 // -------------------------------------------------------------
 model QuotationItem {
-  id                  String     @id @default(uuid())
-  quotationId         String
-  quotation           Quotation  @relation(fields: [quotationId], references: [id], onDelete: Cascade)
-  productModel        String     // Ex: Camisa Polo DryFit, Calção, Jaqueta
-  catalogProductId    String?    // ID do produto no catálogo oficial
-  gender              String     @default("UNISSEX") // MASCULINO, FEMININO, INFANTIL, UNISSEX
-  size                String     // PP, P, M, G, GG, XG, 2, 4, 6...
-  quantity            Int
-  unitPrice           Float      @default(0.0) // Preço unitário aplicado
-  subtotal            Float      @default(0.0) // Subtotal = quantity * unitPrice
-  customName          String?    // Ex: "SILVA"
-  customNumber        String?    // Ex: "10"
-  fabricType          String?    // Ex: "Cacharrel Dry 100% Poliéster"
-  collarType          String?    // Ex: "Gola Polo", "Gola V", "Gola Redonda"
-  customizationNotes  String?    // Ex: "Aplicação TPU 3D", "Patrocínio frontal"
-  isCustomModel       Boolean    @default(false)
-  customModelName     String?
-  isCustomFabric      Boolean    @default(false)
-  customFabricName    String?
-  isCustomCollar      Boolean    @default(false)
-  customCollarName    String?
-  createdAt           DateTime   @default(now())
+  id                   String                    @id @default(uuid())
+  quotationId          String
+  quotation            Quotation                 @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  productionGroupId    String?
+  productionGroup      QuotationProductionGroup? @relation(fields: [productionGroupId], references: [id], onDelete: Cascade)
+  productModel         String                    // Ex: Camisa Polo DryFit, Calção, Jaqueta
+  catalogProductId     String?                   // ID do produto no catálogo oficial
+  colorName            String?                   // Cor vinculada pelo grupo de produção (ex: "Azul-marinho")
+  artworkId            String?                   // Arte aprovada vinculada
+  artworkVersionId     String?                   // Versão exata aprovada da arte
+  artworkCode          String?                   // Snapshot do código da arte (ex: "Arte 03")
+  artworkName          String?                   // Snapshot do nome da arte (ex: "Arte 03 — Azul-marinho")
+  artworkVersionNumber Int?                      // Snapshot da versão aprovada (ex: 1, 2)
+  printPosition        String?                   // Posição da estampa (ex: "Frente e Costas")
+  groupObservations    String?                   // Observações técnicas do grupo
+  gender               String                    @default("UNISSEX") // MASCULINO, FEMININO, INFANTIL, UNISSEX
+  size                 String                    // PP, P, M, G, GG, XG, 2, 4, 6...
+  quantity             Int
+  unitPrice            Float                     @default(0.0) // Preço unitário aplicado
+  subtotal             Float                     @default(0.0) // Subtotal = quantity * unitPrice
+  customName           String?                   // Ex: "RAFAEL"
+  customNumber         String?                   // Ex: "07" (sempre texto, preserva zeros à esquerda)
+  fabricType           String?                   // Ex: "Cacharrel Dry 100% Poliéster"
+  collarType           String?                   // Ex: "Gola Polo", "Gola V", "Gola Redonda"
+  customizationNotes   String?                   // Ex: "Aplicação TPU 3D", "Patrocínio frontal"
+  isCustomModel        Boolean                   @default(false)
+  customModelName      String?
+  isCustomFabric       Boolean                   @default(false)
+  customFabricName     String?
+  isCustomCollar       Boolean                   @default(false)
+  customCollarName     String?
+  createdAt            DateTime                  @default(now())
+
+  @@index([productionGroupId])
 }
 
 // -------------------------------------------------------------

@@ -8,6 +8,7 @@ import { logAudit } from "../utils/audit.js";
 import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
 import { buildProductsSummaryFromItems } from "./quotations.routes.js";
 import { buildFullOpAllocations, serializeBatchComposition } from "../utils/batchComposition.js";
+import { computeModelRequirementBalances, resolveArtworkVersionFiles } from "../utils/multiArtWorkflow.js";
 import { io } from "../server.js";
 
 export const conversionRouter = Router();
@@ -68,6 +69,20 @@ conversionRouter.post(
         where: { id },
         include: {
           customer: true,
+          modelRequirements: { orderBy: { sequenceOrder: "asc" } },
+          artworks: {
+            orderBy: { sequenceOrder: "asc" },
+            include: {
+              versions: {
+                orderBy: { versionNumber: "desc" },
+                include: { files: { orderBy: { createdAt: "asc" } } },
+              },
+            },
+          },
+          productionGroups: {
+            orderBy: { sequenceOrder: "asc" },
+            include: { items: { orderBy: { createdAt: "asc" } } },
+          },
           items: { orderBy: { createdAt: "asc" } },
           designBrief: {
             include: { versions: { orderBy: { versionNumber: "desc" } } },
@@ -121,9 +136,84 @@ conversionRouter.post(
         }
       }
 
+      // REGRA DE NEGÓCIO 4 (FLUXO MULTI-ARTE / GRUPOS DE PRODUÇÃO):
+      // Validar que os grupos de produção batem exatamente com as modelagens negociadas e que cada personalização pertence ao grupo correto
+      const modelReqs: any[] = Array.isArray(quotation.modelRequirements) ? quotation.modelRequirements : [];
+      const prodGroups: any[] = Array.isArray(quotation.productionGroups) ? quotation.productionGroups : [];
+      const multiArts: any[] = Array.isArray(quotation.artworks) ? quotation.artworks : [];
+
+      if (modelReqs.length > 0 || prodGroups.length > 0) {
+        const approvedMultiArts = multiArts.filter((a) => a.status === "APPROVED");
+        if (multiArts.length > 0 && approvedMultiArts.length === 0) {
+          res.status(400).json({
+            error: "Conversão bloqueada: Nenhuma arte foi aprovada pelo cliente nesta ficha.",
+          });
+          return;
+        }
+
+        if (prodGroups.length === 0 || !Array.isArray(quotation.items) || quotation.items.length === 0) {
+          res.status(400).json({
+            error:
+              "Conversão bloqueada: Monte os grupos de produção (modelagem, cor, arte aprovada, grade e personalizações) antes de converter em OP.",
+          });
+          return;
+        }
+
+        const balances = computeModelRequirementBalances(modelReqs, prodGroups);
+        if (modelReqs.length > 0 && !balances.allBalanced) {
+          res.status(400).json({
+            error: `Conversão bloqueada: A distribuição dos grupos de produção não bate com as quantidades negociadas. ${balances.issues.join(" ")}`,
+          });
+          return;
+        }
+
+        const validGroupIds = new Set(prodGroups.map((g) => g.id));
+        const approvedArtIds = new Set(approvedMultiArts.map((a) => a.id));
+        let sumItemsQty = 0;
+
+        for (const g of prodGroups) {
+          if (!g.colorName || !String(g.colorName).trim()) {
+            res.status(400).json({
+              error: `Conversão bloqueada: O grupo "${g.productModel}" está sem cor definida.`,
+            });
+            return;
+          }
+          if (multiArts.length > 0 && (!g.artworkId || !approvedArtIds.has(g.artworkId))) {
+            res.status(400).json({
+              error: `Conversão bloqueada: O grupo "${g.productModel} · ${g.colorName}" precisa estar vinculado a uma arte aprovada.`,
+            });
+            return;
+          }
+        }
+
+        for (const it of quotation.items) {
+          sumItemsQty += Number(it.quantity || 0);
+          if (!it.productionGroupId || !validGroupIds.has(it.productionGroupId)) {
+            res.status(400).json({
+              error: `Conversão bloqueada: Existe peça/personalização (${it.productModel} ${it.size}${
+                it.customName ? ` - ${it.customName}` : ""
+              }) fora de um grupo de produção válido.`,
+            });
+            return;
+          }
+        }
+
+        if (modelReqs.length > 0 && sumItemsQty !== balances.totalNegotiated) {
+          res.status(400).json({
+            error: `Conversão bloqueada: A soma das peças na grade (${sumItemsQty}) difere da quantidade total negociada (${balances.totalNegotiated}).`,
+          });
+          return;
+        }
+      }
+
+      const firstApprovedMultiArt = multiArts.find((a) => a.status === "APPROVED") || null;
+      const firstApprovedMultiArtPreview = firstApprovedMultiArt
+        ? resolveArtworkVersionFiles(firstApprovedMultiArt).primaryPreviewUrl
+        : null;
       const allVersions = quotation.designBrief?.versions || [];
       const approvedVersion = allVersions.find((v: any) => v.status === "APPROVED") || allVersions[0];
-      const approvedArtworkUrl = approvedVersion?.previewUrl || approvedVersion?.vectorUrl || "";
+      const approvedArtworkUrl =
+        firstApprovedMultiArtPreview || approvedVersion?.previewUrl || approvedVersion?.vectorUrl || "";
       const resolvedProductType =
         (quotation.productsSummary && String(quotation.productsSummary).trim()) ||
         buildProductsSummaryFromItems(quotation.items || []) ||

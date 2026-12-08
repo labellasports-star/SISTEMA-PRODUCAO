@@ -701,6 +701,30 @@ export const api = {
     request<any>(`/quotations/${id}/attachments/${attachmentId}`, {
       method: "DELETE",
     }),
+  acceptAndRequestArt: (
+    id: string,
+    data: {
+      desiredDeadline: string;
+      acceptedBy?: string;
+      notes?: string;
+      requestArt?: boolean;
+      managerPin?: string;
+      managerId?: string;
+    }
+  ) =>
+    request<any>(`/quotations/${id}/accept-and-request-art`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  getProductionGroups: (id: string) => request<any>(`/quotations/${id}/production-groups`),
+  saveProductionGroups: (
+    id: string,
+    data: { groups: any[]; notes?: string; managerPin?: string; managerId?: string }
+  ) =>
+    request<any>(`/quotations/${id}/production-groups`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
 
   // Design
   getDesignQueue: () => request<any[]>("/design/queue"),
@@ -712,6 +736,62 @@ export const api = {
     request<any>(`/design/${quotationId}/versions`, {
       method: "POST",
       body: JSON.stringify(versionData),
+    }),
+  getQuotationArtworks: (quotationId: string) =>
+    request<any[]>(`/design/${quotationId}/artworks`),
+  createQuotationArtwork: (
+    quotationId: string,
+    data: {
+      code?: string;
+      name: string;
+      colorHint?: string;
+      notes?: string;
+      changeNotes?: string;
+      files: Array<{
+        fileRole: "PREVIEW" | "PRODUCTION" | "DETAIL";
+        viewLabel?: string;
+        fileName: string;
+        originalName?: string;
+        fileExtension?: string;
+        fileSize?: number;
+        fileUrl: string;
+      }>;
+      sendForApproval?: boolean;
+    }
+  ) =>
+    request<any>(`/design/${quotationId}/artworks`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  addQuotationArtworkVersion: (
+    quotationId: string,
+    artworkId: string,
+    data: {
+      changeNotes?: string;
+      files: Array<{
+        fileRole: "PREVIEW" | "PRODUCTION" | "DETAIL";
+        viewLabel?: string;
+        fileName: string;
+        originalName?: string;
+        fileExtension?: string;
+        fileSize?: number;
+        fileUrl: string;
+      }>;
+      sendForApproval?: boolean;
+    }
+  ) =>
+    request<any>(`/design/${quotationId}/artworks/${artworkId}/versions`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  deleteQuotationArtwork: (quotationId: string, artworkId: string) =>
+    request<any>(`/design/${quotationId}/artworks/${artworkId}`, {
+      method: "DELETE",
+    }),
+  submitArtworksForApproval: (quotationId: string, notes?: string) =>
+    request<any>(`/design/${quotationId}/submit-for-approval`, {
+      method: "POST",
+      body: JSON.stringify({ notes }),
     }),
 
   // Uploads Seguros com FormData e suporte a progresso
@@ -784,6 +864,57 @@ export const api = {
     return data;
   },
 
+  uploadArtworkFileWithProgress: (
+    file: File,
+    onProgress?: (progressPercent: number) => void
+  ): Promise<any> => {
+    return new Promise((resolve, reject) => {
+      const token = getToken();
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const xhr = new XMLHttpRequest();
+      const apiBase = getEffectiveApiUrl();
+      xhr.open("POST", `${apiBase}/files/upload/artwork`);
+      xhr.setRequestHeader("X-PCP-Launch-Id", CURRENT_LAUNCH_ID);
+
+      if (token) {
+        xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+      }
+
+      if (xhr.upload && onProgress) {
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable) {
+            const percent = Math.round((event.loaded / event.total) * 100);
+            onProgress(percent);
+          }
+        };
+      }
+
+      xhr.onload = () => {
+        try {
+          const response = JSON.parse(xhr.responseText || "{}");
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(response);
+          } else {
+            if (xhr.status === 401) {
+              notifySessionUnauthorized(response.error);
+            }
+            reject(new Error(response.error || `Erro ${xhr.status} no upload da arte.`));
+          }
+        } catch {
+          reject(new Error("Resposta inválida do servidor durante upload de arte."));
+        }
+      };
+
+      xhr.onerror = () => {
+        reject(new Error("Erro de conexão ao enviar arquivo de arte. Verifique sua rede."));
+      };
+
+      xhr.send(formData);
+    });
+  },
+
   uploadArtworkFile: async (file: File) => {
     const token = getToken();
     const formData = new FormData();
@@ -802,8 +933,17 @@ export const api = {
     return data;
   },
 
-  // Client Approval
-  submitClientApproval: (quotationId: string, data: { decision: "APPROVED" | "REVISION_REQUESTED"; approvedByPerson?: string; feedbackNotes: string }) =>
+  // Client Approval (suporta fluxo legado e aprovação multi-arte lado a lado com versão exata)
+  submitClientApproval: (
+    quotationId: string,
+    data: {
+      decision?: "APPROVED" | "REVISION_REQUESTED";
+      approvedByPerson?: string;
+      feedbackNotes: string;
+      approvedArtworks?: Array<{ artworkId: string; versionId?: string; notes?: string }>;
+      revisionArtworks?: Array<{ artworkId: string; notes: string }>;
+    }
+  ) =>
     request<any>(`/quotations/${quotationId}/client-approval`, {
       method: "POST",
       body: JSON.stringify(data),

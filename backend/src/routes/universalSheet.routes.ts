@@ -20,6 +20,11 @@ import {
   resolveOpBatchByIdentifier,
 } from "../utils/batchNumbering.js";
 import { resolveBatchCompositionForDisplay } from "../utils/batchComposition.js";
+import {
+  buildHierarchicalPrintGroups,
+  computeModelRequirementBalances,
+  resolveArtworkVersionFiles,
+} from "../utils/multiArtWorkflow.js";
 
 export const universalSheetRouter = Router();
 
@@ -388,6 +393,28 @@ function stripFinancialFields(target: any): any {
       }
     });
   }
+  if (Array.isArray(target.modelRequirements)) {
+    target.modelRequirements.forEach((mr: any) => {
+      delete mr.unitPrice;
+      delete mr.subtotal;
+    });
+  }
+  if (Array.isArray(target.productionGroups)) {
+    target.productionGroups.forEach((pg: any) => {
+      delete pg.unitPrice;
+      if (Array.isArray(pg.items)) {
+        pg.items.forEach((it: any) => {
+          delete it.unitPrice;
+          delete it.subtotal;
+        });
+      }
+    });
+  }
+  if (target.modelBalances?.entries) {
+    target.modelBalances.entries.forEach((e: any) => {
+      delete e.unitPrice;
+    });
+  }
   if (target.printSheet?.order) {
     delete target.printSheet.order.finalValue;
     target.printSheet.order.valueIncluded = false;
@@ -560,16 +587,29 @@ function buildPrintSheetStructure(params: {
     null;
 
   // 2) Etapa Arte-finalista: quem efetivamente desenvolveu/entregou (ou aprovou) a arte
+  const multiArtworks: any[] = Array.isArray(op.quotation?.artworks) ? op.quotation.artworks : [];
+  const approvedMultiArtworks = multiArtworks.filter((a) => a.status === "APPROVED");
+  const firstMultiArtDesigner =
+    approvedMultiArtworks[0]?.versions?.[0]?.designer ||
+    multiArtworks[0]?.versions?.[0]?.designer ||
+    multiArtworks[0]?.createdBy ||
+    null;
+
   const artDeliveryEntry = timeline.find((t) => t.toStatus === "AGUARDANDO_APROVACAO_ARTE");
   const artFinalistUser =
     approvedArtwork?.designer ||
+    firstMultiArtDesigner ||
     latestArtwork?.designer ||
     artDeliveryEntry?.user ||
     op.quotation?.designer ||
     null;
   const artFinalistName = artFinalistUser?.name || op.quotation?.designer?.name || null;
   const hasDeliveredArt = Boolean(
-    approvedArtwork || latestArtwork || allVersions.length > 0 || (op.artworkUrl && String(op.artworkUrl).trim())
+    approvedArtwork ||
+      latestArtwork ||
+      allVersions.length > 0 ||
+      multiArtworks.length > 0 ||
+      (op.artworkUrl && String(op.artworkUrl).trim())
   );
   const artFinalistApprovedStage = Boolean(
     hasDeliveredArt &&
@@ -626,6 +666,8 @@ function buildPrintSheetStructure(params: {
     }>;
   }> = [];
 
+  let scopedItemsForHierarchy: any[] = op.quotation?.items || [];
+
   if (selectedBatch && hasSplit) {
     const resolution = resolveBatchCompositionForDisplay(
       selectedBatch,
@@ -634,6 +676,7 @@ function buildPrintSheetStructure(params: {
     );
 
     if (resolution.status === "COMPLETE") {
+      scopedItemsForHierarchy = resolution.items;
       const batchBuilt = buildModelGroupsAndPersonalizations(resolution.items);
       effectiveModelGroups = batchBuilt.modelGroups;
       effectiveTotalPieces = Number(selectedBatch.quantity || batchBuilt.totalItemsQuantity || 0);
@@ -652,6 +695,7 @@ function buildPrintSheetStructure(params: {
       };
     } else {
       // Lote antigo ou sem vínculos de peças: NUNCA imprime conteúdo da OP inteira sob cabeçalho do lote nem estima distribuição
+      scopedItemsForHierarchy = [];
       effectiveTotalPieces = Number(selectedBatch.quantity || 0);
       printItems = [];
       personalizationsByModel = [];
@@ -678,6 +722,26 @@ function buildPrintSheetStructure(params: {
     personalizationsByModel = formatted.personalizationsByModel;
   }
 
+  const hierarchicalPrint = buildHierarchicalPrintGroups({
+    items: scopedItemsForHierarchy,
+    productionGroups: op.quotation?.productionGroups || [],
+    artworks: multiArtworks,
+  });
+
+  const approvedArtworksSummary = approvedMultiArtworks.map((a: any) => {
+    const rf = resolveArtworkVersionFiles(a, a.approvedVersionId);
+    return {
+      id: a.id,
+      code: a.code,
+      name: a.name,
+      colorHint: a.colorHint || null,
+      approvedVersionNumber: a.approvedVersionNumber ?? rf.versionNumber,
+      primaryPreviewUrl: rf.primaryPreviewUrl,
+      previewCount: rf.previewFiles.length,
+      productionFilesCount: rf.productionFiles.length,
+    };
+  });
+
   // Observações gerais registradas no pedido (sem duplicação)
   const generalObservations: string[] = [];
   const seenObs = new Set<string>();
@@ -695,6 +759,7 @@ function buildPrintSheetStructure(params: {
 
   // Mostra APENAS a arte oficial aprovada, quando existir
   const approvedArtworkPreviewUrl =
+    approvedArtworksSummary[0]?.primaryPreviewUrl ||
     approvedArtwork?.previewUrl ||
     (op.quotation?.isArtworkApproved && op.artworkUrl ? op.artworkUrl : null) ||
     null;
@@ -726,7 +791,8 @@ function buildPrintSheetStructure(params: {
       },
     ],
     approvedArtworkUrl: approvedArtworkPreviewUrl,
-    approvedArtworkVersion: approvedArtwork?.versionNumber || null,
+    approvedArtworkVersion: approvedArtworksSummary[0]?.approvedVersionNumber || approvedArtwork?.versionNumber || null,
+    approvedArtworksSummary,
     canIncludeValue,
     valueIncluded: includeValue,
   };
@@ -766,6 +832,10 @@ function buildPrintSheetStructure(params: {
     items: printItems,
     totalPieces: effectiveTotalPieces,
     batchComposition,
+    hasStructuredGroups: hierarchicalPrint.hasStructuredGroups,
+    modelSections: hierarchicalPrint.modelSections,
+    flatGroups: hierarchicalPrint.flatGroups,
+    legacyLinkAudit: hierarchicalPrint.legacyLinkAudit,
     observations: {
       personalizationsByModel,
       generalObservations,
@@ -803,15 +873,24 @@ function buildQuotationPrintSheetStructure(params: {
   const sellerStageActorName =
     clientApprovalEntry?.user?.name || quotation.seller?.name || null;
 
+  const multiArtworks: any[] = Array.isArray(quotation.artworks) ? quotation.artworks : [];
+  const approvedMultiArtworks = multiArtworks.filter((a) => a.status === "APPROVED");
+  const firstMultiArtDesigner =
+    approvedMultiArtworks[0]?.versions?.[0]?.designer ||
+    multiArtworks[0]?.versions?.[0]?.designer ||
+    multiArtworks[0]?.createdBy ||
+    null;
+
   const artDeliveryEntry = timeline.find((t) => t.toStatus === "AGUARDANDO_APROVACAO_ARTE");
   const artFinalistUser =
     approvedArtwork?.designer ||
+    firstMultiArtDesigner ||
     latestArtwork?.designer ||
     artDeliveryEntry?.user ||
     quotation.designer ||
     null;
   const artFinalistName = artFinalistUser?.name || quotation.designer?.name || null;
-  const hasDeliveredArt = Boolean(approvedArtwork || latestArtwork || allVersions.length > 0);
+  const hasDeliveredArt = Boolean(approvedArtwork || latestArtwork || allVersions.length > 0 || multiArtworks.length > 0);
   const artFinalistApprovedStage = Boolean(
     hasDeliveredArt &&
       clientApprovalEntry?.user &&
@@ -832,6 +911,39 @@ function buildQuotationPrintSheetStructure(params: {
     Number(quotation.totalQuantity || 0)
   );
 
+  // Se ainda não existem items/grupos (pré-venda simplificada), montar itens de resumo a partir de modelRequirements
+  const effectivePrintItems =
+    printItems.length > 0 && (quotation.items || []).length > 0
+      ? printItems
+      : Array.isArray(quotation.modelRequirements) && quotation.modelRequirements.length > 0
+      ? quotation.modelRequirements.map((mr: any, idx: number) => ({
+          index: idx + 1,
+          name: mr.isCustomModel && mr.customModelName ? mr.customModelName : mr.productModel,
+          modelName: mr.isCustomModel && mr.customModelName ? mr.customModelName : mr.productModel,
+          quantity: Number(mr.negotiatedQuantity || 0),
+        }))
+      : printItems;
+
+  const hierarchicalPrint = buildHierarchicalPrintGroups({
+    items: quotation.items || [],
+    productionGroups: quotation.productionGroups || [],
+    artworks: multiArtworks,
+  });
+
+  const approvedArtworksSummary = approvedMultiArtworks.map((a: any) => {
+    const rf = resolveArtworkVersionFiles(a, a.approvedVersionId);
+    return {
+      id: a.id,
+      code: a.code,
+      name: a.name,
+      colorHint: a.colorHint || null,
+      approvedVersionNumber: a.approvedVersionNumber ?? rf.versionNumber,
+      primaryPreviewUrl: rf.primaryPreviewUrl,
+      previewCount: rf.previewFiles.length,
+      productionFilesCount: rf.productionFiles.length,
+    };
+  });
+
   const generalObservations: string[] = [];
   const seenObs = new Set<string>();
   const pushUniqueObs = (raw?: string | null) => {
@@ -846,7 +958,8 @@ function buildQuotationPrintSheetStructure(params: {
   pushUniqueObs(quotation.artworkApprovalNotes);
 
   // Apenas a arte oficial aprovada (quando existir)
-  const approvedArtworkPreviewUrl = approvedArtwork?.previewUrl || null;
+  const approvedArtworkPreviewUrl =
+    approvedArtworksSummary[0]?.primaryPreviewUrl || approvedArtwork?.previewUrl || null;
 
   const orderBlock: any = {
     statusLabel: documentStatusLabel,
@@ -875,7 +988,8 @@ function buildQuotationPrintSheetStructure(params: {
       },
     ],
     approvedArtworkUrl: approvedArtworkPreviewUrl,
-    approvedArtworkVersion: approvedArtwork?.versionNumber || null,
+    approvedArtworkVersion: approvedArtworksSummary[0]?.approvedVersionNumber || approvedArtwork?.versionNumber || null,
+    approvedArtworksSummary,
     canIncludeValue,
     valueIncluded: includeValue,
   };
@@ -914,7 +1028,7 @@ function buildQuotationPrintSheetStructure(params: {
       sellerName: quotation.seller?.name || "Não informado",
     },
     order: orderBlock,
-    items: printItems,
+    items: effectivePrintItems,
     totalPieces,
     batchComposition: {
       status: "COMPLETE" as const,
@@ -926,6 +1040,10 @@ function buildQuotationPrintSheetStructure(params: {
       canPrintWholeOp: false,
       wholeOpNumber: quotation.quotationNumber,
     },
+    hasStructuredGroups: hierarchicalPrint.hasStructuredGroups,
+    modelSections: hierarchicalPrint.modelSections,
+    flatGroups: hierarchicalPrint.flatGroups,
+    legacyLinkAudit: hierarchicalPrint.legacyLinkAudit,
     observations: {
       personalizationsByModel,
       generalObservations,
@@ -960,6 +1078,24 @@ async function fetchOpSheetPayload(
         include: {
           seller: { select: { id: true, name: true, email: true, phone: true, avatarUrl: true } },
           designer: { select: { id: true, name: true, email: true, avatarUrl: true } },
+          modelRequirements: { orderBy: { sequenceOrder: "asc" } },
+          artworks: {
+            orderBy: [{ sequenceOrder: "asc" }, { createdAt: "asc" }],
+            include: {
+              createdBy: { select: { id: true, name: true, avatarUrl: true } },
+              versions: {
+                orderBy: { versionNumber: "desc" },
+                include: {
+                  designer: { select: { id: true, name: true, role: true, avatarUrl: true } },
+                  files: { orderBy: { createdAt: "asc" } },
+                },
+              },
+            },
+          },
+          productionGroups: {
+            orderBy: { sequenceOrder: "asc" },
+            include: { items: { orderBy: { createdAt: "asc" } } },
+          },
           items: { orderBy: { createdAt: "asc" } },
           attachments: {
             include: {
@@ -1155,6 +1291,14 @@ async function fetchOpSheetPayload(
       : null,
     consolidatedSizeGrid,
     modelGroups,
+    modelRequirements: op.quotation?.modelRequirements || [],
+    artworks: op.quotation?.artworks || [],
+    productionGroups: op.quotation?.productionGroups || [],
+    modelBalances: computeModelRequirementBalances(
+      op.quotation?.modelRequirements || [],
+      op.quotation?.productionGroups || []
+    ),
+    legacyLinkAudit: printSheet.legacyLinkAudit,
     allPersonalizations,
     productionGuidelines,
     briefing: op.quotation?.designBrief
@@ -1322,6 +1466,24 @@ async function fetchQuotationSheetPayload(
       customer: true,
       seller: { select: { id: true, name: true, email: true, phone: true, avatarUrl: true } },
       designer: { select: { id: true, name: true, email: true, avatarUrl: true } },
+      modelRequirements: { orderBy: { sequenceOrder: "asc" } },
+      artworks: {
+        orderBy: [{ sequenceOrder: "asc" }, { createdAt: "asc" }],
+        include: {
+          createdBy: { select: { id: true, name: true, avatarUrl: true } },
+          versions: {
+            orderBy: { versionNumber: "desc" },
+            include: {
+              designer: { select: { id: true, name: true, role: true, avatarUrl: true } },
+              files: { orderBy: { createdAt: "asc" } },
+            },
+          },
+        },
+      },
+      productionGroups: {
+        orderBy: { sequenceOrder: "asc" },
+        include: { items: { orderBy: { createdAt: "asc" } } },
+      },
       items: { orderBy: { createdAt: "asc" } },
       attachments: {
         include: {
@@ -1429,6 +1591,14 @@ async function fetchQuotationSheetPayload(
     attachments: allAttachments,
     consolidatedSizeGrid,
     modelGroups,
+    modelRequirements: quotation.modelRequirements || [],
+    artworks: quotation.artworks || [],
+    productionGroups: quotation.productionGroups || [],
+    modelBalances: computeModelRequirementBalances(
+      quotation.modelRequirements || [],
+      quotation.productionGroups || []
+    ),
+    legacyLinkAudit: printSheet.legacyLinkAudit,
     allPersonalizations,
     briefing: quotation.designBrief
       ? {

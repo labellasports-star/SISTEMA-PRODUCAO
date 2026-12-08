@@ -11,11 +11,15 @@ import {
   FileCheck,
   Eye,
   Printer,
+  Palette,
+  Layers,
 } from "lucide-react";
 import { api } from "../services/api.js";
 import { getSocket } from "../services/socket.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
 import { OpPrintSheetModal } from "./OpPrintSheetModal.js";
+import { MultiArtworkApprovalModal } from "./MultiArtworkApprovalModal.js";
+import { ProductionGroupsModal } from "./ProductionGroupsModal.js";
 
 export function VendasPanel({ currentUser }: { currentUser?: any }) {
   const [quotations, setQuotations] = useState<any[]>([]);
@@ -42,8 +46,10 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
     return false;
   };
 
-  // Modal aprovação de cliente
+  // Modal aprovação de cliente (legado e multi-arte)
   const [selectedForApproval, setSelectedForApproval] = useState<any | null>(null);
+  const [multiArtApprovalTarget, setMultiArtApprovalTarget] = useState<any | null>(null);
+  const [productionGroupsTargetId, setProductionGroupsTargetId] = useState<string | null>(null);
   const [decision, setDecision] = useState<"APPROVED" | "REVISION_REQUESTED">("APPROVED");
   const [approvedByPerson, setApprovedByPerson] = useState("");
   const [feedbackNotes, setFeedbackNotes] = useState("");
@@ -224,30 +230,65 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
                 {!isConverted && !isApproved && (
                   <button
                     onClick={() => {
-                      setSelectedForApproval(item);
-                      setApprovedByPerson(item.customer.contactName);
+                      if (Array.isArray(item.artworks) && item.artworks.length > 0) {
+                        setMultiArtApprovalTarget(item);
+                      } else {
+                        setSelectedForApproval(item);
+                        setApprovedByPerson(item.customer.contactName);
+                      }
                     }}
                     className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 py-2 text-xs font-semibold text-white hover:bg-indigo-500 transition shadow-lg shadow-indigo-600/30"
                   >
-                    <Send className="h-3.5 w-3.5" />
-                    Registrar Parecer do Cliente
+                    {Array.isArray(item.artworks) && item.artworks.length > 0 ? (
+                      <>
+                        <Palette className="h-3.5 w-3.5" />
+                        Avaliar Artes Lado a Lado ({item.artworks.length})
+                      </>
+                    ) : (
+                      <>
+                        <Send className="h-3.5 w-3.5" />
+                        Registrar Parecer do Cliente
+                      </>
+                    )}
                   </button>
                 )}
 
                 {!isConverted && isApproved && (
-                  <button
-                    onClick={() => {
-                      setSelectedForConversion(item);
-                      setFinalNegotiatedAmount(item.budgetAmount.toString());
-                      if (item.desiredDeadline) {
-                        setPromisedDeliveryDate(item.desiredDeadline.split("T")[0]);
-                      }
-                    }}
-                    className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-2 text-xs font-semibold text-white hover:bg-emerald-500 transition shadow-lg shadow-emerald-600/30"
-                  >
-                    <FileCheck className="h-4 w-4" />
-                    Converter em OP Oficial
-                  </button>
+                  <>
+                    {Array.isArray(item.artworks) && item.artworks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setMultiArtApprovalTarget(item)}
+                        className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/40 py-1.5 text-xs font-semibold transition"
+                      >
+                        <Palette className="h-3.5 w-3.5" />
+                        Gerenciar Artes ({item.artworks.filter((a: any) => a.status === "APPROVED").length}/{item.artworks.length} aprov.)
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setProductionGroupsTargetId(item.id)}
+                      className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 py-2 text-xs font-bold text-white transition shadow-md shadow-sky-600/25"
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      Grupos de Produção ({item.productionGroups?.length || 0})
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        setSelectedForConversion(item);
+                        setFinalNegotiatedAmount(item.budgetAmount.toString());
+                        if (item.desiredDeadline) {
+                          setPromisedDeliveryDate(item.desiredDeadline.split("T")[0]);
+                        }
+                      }}
+                      className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-2 text-xs font-semibold text-white hover:bg-emerald-500 transition shadow-lg shadow-emerald-600/30"
+                    >
+                      <FileCheck className="h-4 w-4" />
+                      Converter em OP Oficial
+                    </button>
+                  </>
                 )}
 
                 {canPrintConvertedQuotation(item) && (
@@ -480,6 +521,22 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
         }}
         quotationId={sheetQuotationId || undefined}
         currentUser={currentUser || { id: "", name: "Vendas", role: "VENDEDOR", hasPin: true }}
+      />
+
+      {/* MODAL APROVAÇÃO MULTI-ARTE LADO A LADO */}
+      <MultiArtworkApprovalModal
+        isOpen={Boolean(multiArtApprovalTarget)}
+        onClose={() => setMultiArtApprovalTarget(null)}
+        quotation={multiArtApprovalTarget}
+        onUpdated={loadData}
+      />
+
+      {/* MODAL GRUPOS DE PRODUÇÃO */}
+      <ProductionGroupsModal
+        isOpen={Boolean(productionGroupsTargetId)}
+        onClose={() => setProductionGroupsTargetId(null)}
+        quotationId={productionGroupsTargetId}
+        onSaved={loadData}
       />
 
       {/* MODAL DE IMPRESSÃO A4 DA FICHA DA OP */}

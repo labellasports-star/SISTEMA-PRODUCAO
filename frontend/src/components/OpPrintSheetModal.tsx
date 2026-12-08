@@ -24,10 +24,10 @@ interface OpPrintSheetModalProps {
 }
 
 const GENDER_SHORT_LABELS: Record<string, string> = {
-  MASCULINO: "Masc",
-  FEMININO: "Fem",
-  INFANTIL: "Inf",
-  UNISSEX: "Unis",
+  MASCULINO: "Masc.",
+  FEMININO: "Fem.",
+  INFANTIL: "Inf.",
+  UNISSEX: "Unis.",
 };
 
 function formatDateBR(dateValue?: string | null): string {
@@ -67,6 +67,7 @@ export function OpPrintSheetModal({
   const [error, setError] = useState("");
   const [sheet, setSheet] = useState<any | null>(null);
   const [artworkDataUrl, setArtworkDataUrl] = useState<string | null>(null);
+  const [groupArtworkDataUrls, setGroupArtworkDataUrls] = useState<Record<string, string>>({});
   const [artworkLoading, setArtworkLoading] = useState(false);
   const [artworkLoadFailed, setArtworkLoadFailed] = useState(false);
 
@@ -77,6 +78,7 @@ export function OpPrintSheetModal({
     setError("");
     setSheet(null);
     setArtworkDataUrl(null);
+    setGroupArtworkDataUrls({});
     setArtworkLoadFailed(false);
     if (userCanSeeValues) {
       setStep("choose");
@@ -115,7 +117,7 @@ export function OpPrintSheetModal({
     };
   }, [isOpen, sheet]);
 
-  // Carrega dados estruturados e validados no backend assim que estiver no passo "preview"
+  // Carrega dados estruturados e pré-carrega todas as imagens das artes aprovadas em Data URL (PDF/impressão confiável)
   useEffect(() => {
     if (!isOpen || step !== "preview") return;
     let cancelled = false;
@@ -124,6 +126,7 @@ export function OpPrintSheetModal({
       setLoading(true);
       setError("");
       setArtworkDataUrl(null);
+      setGroupArtworkDataUrls({});
       setArtworkLoadFailed(false);
 
       const effectiveIncludeValue = userCanSeeValues ? includeValue : false;
@@ -147,20 +150,43 @@ export function OpPrintSheetModal({
         if (cancelled) return;
         setSheet(data);
 
-        // Regra estrita: usa APENAS a arte oficialmente aprovada
+        // Coletar todas as URLs de prévia das artes aprovadas (legada + grupos de produção)
+        const urlsToLoad = new Set<string>();
         const approvedPreviewUrl =
           data?.printSheet?.order?.approvedArtworkUrl ||
           data?.artwork?.approvedVersion?.previewUrl ||
           null;
+        if (approvedPreviewUrl) urlsToLoad.add(approvedPreviewUrl);
 
-        if (approvedPreviewUrl) {
+        const flatGroups: any[] = data?.printSheet?.flatGroups || [];
+        for (const grp of flatGroups) {
+          if (grp.primaryPreviewUrl) urlsToLoad.add(grp.primaryPreviewUrl);
+          for (const pf of (grp.previewFiles || []).slice(0, 2)) {
+            if (pf?.fileUrl) urlsToLoad.add(pf.fileUrl);
+          }
+        }
+
+        if (urlsToLoad.size > 0) {
           setArtworkLoading(true);
-          const dataUrl = await api.fetchAuthenticatedImageDataUrl(approvedPreviewUrl);
+          const loadedEntries = await Promise.all(
+            Array.from(urlsToLoad).map(async (url) => {
+              const dataUrl = await api.fetchAuthenticatedImageDataUrl(url);
+              return [url, dataUrl] as const;
+            })
+          );
+
           if (!cancelled) {
-            if (dataUrl) {
-              setArtworkDataUrl(dataUrl);
-            } else {
-              setArtworkLoadFailed(true);
+            const urlMap: Record<string, string> = {};
+            for (const [url, dUrl] of loadedEntries) {
+              if (dUrl) urlMap[url] = dUrl;
+            }
+            setGroupArtworkDataUrls(urlMap);
+            if (approvedPreviewUrl) {
+              if (urlMap[approvedPreviewUrl]) {
+                setArtworkDataUrl(urlMap[approvedPreviewUrl]);
+              } else {
+                setArtworkLoadFailed(true);
+              }
             }
             setArtworkLoading(false);
           }
@@ -205,6 +231,14 @@ export function OpPrintSheetModal({
   const printItems: Array<{ index: number; name: string; modelName: string; quantity: number }> =
     ps?.items || [];
   const totalPieces: number = ps?.totalPieces ?? sheet?.totalQuantityOrdered ?? 0;
+
+  // Novo agrupamento estruturado: Modelagem → Cor → Arte Aprovada
+  const hasStructuredGroups = Boolean(ps?.hasStructuredGroups && Array.isArray(ps?.modelSections) && ps.modelSections.length > 0);
+  const modelSections: any[] = ps?.modelSections || [];
+  const flatGroups: any[] = ps?.flatGroups || [];
+  const legacyLinkAudit = ps?.legacyLinkAudit || sheet?.legacyLinkAudit || null;
+  const approvedArtworksSummary: any[] = orderBlock?.approvedArtworksSummary || [];
+
   const personalizationsByModel: Array<{
     modelIndex: number;
     modelName: string;
@@ -227,10 +261,9 @@ export function OpPrintSheetModal({
       orderBlock?.finalValue !== null
   );
 
-  const totalPersonalizationCount = personalizationsByModel.reduce(
-    (acc, group) => acc + group.entries.length,
-    0
-  );
+  const totalPersonalizationCount = hasStructuredGroups
+    ? flatGroups.reduce((acc, g) => acc + (g.personalizations?.length || 0), 0)
+    : personalizationsByModel.reduce((acc, group) => acc + group.entries.length, 0);
 
   // Passo 1: Diálogo de escolha sobre inclusão do valor antes de imprimir (somente para quem tem permissão de valor)
   if (step === "choose" && userCanSeeValues) {
@@ -336,6 +369,7 @@ export function OpPrintSheetModal({
             </h2>
             <p className="text-[11px] text-slate-400">
               Formato A4 (escala 100%) • {showOrderValue ? "Com valor do pedido" : "Sem valor do pedido"}
+              {hasStructuredGroups ? ` • ${modelSections.length} modelagem(ns) · ${flatGroups.length} grupo(s)` : ""}
             </p>
           </div>
         </div>
@@ -362,7 +396,7 @@ export function OpPrintSheetModal({
             </select>
           )}
 
-          {/* Alternância Com valor / Sem valor (apenas para quem tem permissão) */}
+          {/* Alternância Com valor / Sem valor */}
           {userCanSeeValues && (
             <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-[11px]">
               <button
@@ -370,9 +404,7 @@ export function OpPrintSheetModal({
                 data-testid="toggle-print-with-value"
                 onClick={() => setIncludeValue(true)}
                 className={`rounded-md px-2.5 py-1 font-semibold transition ${
-                  includeValue
-                    ? "bg-emerald-600 text-white"
-                    : "text-slate-400 hover:text-white"
+                  includeValue ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-white"
                 }`}
               >
                 Com valor
@@ -382,9 +414,7 @@ export function OpPrintSheetModal({
                 data-testid="toggle-print-without-value"
                 onClick={() => setIncludeValue(false)}
                 className={`rounded-md px-2.5 py-1 font-semibold transition ${
-                  !includeValue
-                    ? "bg-sky-600 text-white"
-                    : "text-slate-400 hover:text-white"
+                  !includeValue ? "bg-sky-600 text-white" : "text-slate-400 hover:text-white"
                 }`}
               >
                 Sem valor
@@ -399,12 +429,8 @@ export function OpPrintSheetModal({
             data-testid="btn-confirm-print-op"
             className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-lg shadow-emerald-600/30 hover:bg-emerald-500 transition disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {artworkLoading ? (
-              <RefreshCw className="h-4 w-4 animate-spin" />
-            ) : (
-              <Printer className="h-4 w-4" />
-            )}
-            {artworkLoading ? "Carregando Arte..." : "Imprimir / Salvar PDF"}
+            {artworkLoading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
+            {artworkLoading ? "Carregando Artes..." : "Imprimir / Salvar PDF"}
           </button>
 
           <button
@@ -442,7 +468,7 @@ export function OpPrintSheetModal({
         </div>
       )}
 
-      {/* AVISO DE COMPOSIÇÃO INCOMPLETA DE LOTE ANTIGO (NUNCA IMPRIME OP INTEIRA SOB CABEÇALHO DE LOTE) */}
+      {/* AVISO DE COMPOSIÇÃO INCOMPLETA DE LOTE ANTIGO */}
       {!loading && !error && sheet && ps && isIncompleteBatchComposition && (
         <div
           data-testid="print-batch-incomplete-notice"
@@ -485,10 +511,12 @@ export function OpPrintSheetModal({
         </div>
       )}
 
-      {/* DOCUMENTO A4 OFICIAL — EXATAMENTE 4 BLOCOS */}
+      {/* DOCUMENTO A4 OFICIAL — 4 BLOCOS PRESERVADOS (COMPACTO PARA ATÉ 2 PÁGINAS COM 3 MODELAGENS E 8 ARTES) */}
       {!loading && !error && sheet && ps && orderInfo && orderBlock && !isIncompleteBatchComposition && (
         <div
-          className="pcp-op-print-document mx-auto w-full max-w-[210mm] rounded-xl border border-slate-300 bg-white p-4 sm:p-5 text-slate-900 shadow-2xl space-y-3"
+          className={`pcp-op-print-document mx-auto w-full max-w-[210mm] rounded-xl border border-slate-300 bg-white text-slate-900 shadow-2xl ${
+            hasStructuredGroups ? "p-3 sm:p-4 space-y-2" : "p-4 sm:p-5 space-y-3"
+          }`}
           data-testid="op-print-document"
         >
           {/* ================================================================
@@ -498,14 +526,14 @@ export function OpPrintSheetModal({
             data-testid="print-block-order-info"
             className="pcp-print-avoid-break rounded-lg border border-slate-900 overflow-hidden"
           >
-            <div className="bg-slate-900 px-3 py-1.5 flex items-center justify-between gap-2">
+            <div className="bg-slate-900 px-2.5 py-1 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <h2 className="text-[11px] font-extrabold uppercase tracking-[0.12em] text-white">
+                <h2 className="text-[10.5px] font-extrabold uppercase tracking-[0.12em] text-white">
                   INFORMAÇÕES DO PEDIDO
                 </h2>
                 <span
                   data-testid="print-document-title"
-                  className={`rounded px-2 py-0.5 text-[10px] font-black uppercase tracking-wider ${
+                  className={`rounded px-2 py-0.2 text-[9.5px] font-black uppercase tracking-wider ${
                     isApprovedOrderDocument
                       ? "bg-emerald-500 text-slate-950"
                       : "bg-amber-400 text-slate-950"
@@ -516,37 +544,34 @@ export function OpPrintSheetModal({
               </div>
               <span
                 data-testid="print-branch-name"
-                className="text-[10px] font-bold uppercase tracking-wider text-slate-200"
+                className="text-[9.5px] font-bold uppercase tracking-wider text-slate-200"
               >
                 Filial: {orderInfo.branch}
               </span>
             </div>
 
             {/* Faixa Logo + Número Orçamento/OP/Lote + Emissão + Previsão */}
-            <div className="flex items-center justify-between gap-3 border-b border-slate-300 bg-slate-50 px-3 py-2">
-              <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-300 bg-slate-50 px-2.5 py-1.5">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <img
                   src="/logo-pcp-v2.png"
                   alt="Logo Labella Sports"
                   data-testid="print-system-logo"
-                  className="h-12 w-12 rounded-lg object-contain shrink-0"
+                  className="h-10 w-10 rounded-lg object-contain shrink-0"
                 />
                 <div className="min-w-0">
-                  <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                  <span className="block text-[8.5px] font-bold uppercase tracking-wider text-slate-500">
                     {orderInfo.isConvertedToOp === false ? "Número do Orçamento" : "Número do Pedido / OP"}
                   </span>
                   <div
                     data-testid="print-op-number"
-                    className="font-mono text-[18px] font-black text-slate-950 leading-tight"
+                    className="font-mono text-[16px] font-black text-slate-950 leading-tight"
                   >
                     {orderInfo.displayOrderNumber}
                   </div>
                   {orderInfo.batchesSummaryLabel && (
-                    <div className="mt-0.5 text-[10px] text-slate-700">
-                      <span
-                        data-testid="print-batches-summary"
-                        className="font-semibold text-slate-900"
-                      >
+                    <div className="text-[9.5px] text-slate-700">
+                      <span data-testid="print-batches-summary" className="font-semibold text-slate-900">
                         {orderInfo.batchesSummaryLabel}
                       </span>
                     </div>
@@ -554,20 +579,20 @@ export function OpPrintSheetModal({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 shrink-0 text-right">
-                <div className="rounded border border-slate-300 bg-white px-2.5 py-1.5">
-                  <span className="block text-[8.5px] font-bold uppercase tracking-wider text-slate-500">
+              <div className="grid grid-cols-2 gap-1.5 shrink-0 text-right">
+                <div className="rounded border border-slate-300 bg-white px-2 py-1">
+                  <span className="block text-[8px] font-bold uppercase tracking-wider text-slate-500">
                     Emissão do Pedido
                   </span>
-                  <span className="font-mono text-[11.5px] font-bold text-slate-950">
+                  <span className="font-mono text-[11px] font-bold text-slate-950">
                     {formatDateBR(orderInfo.issuedAt)}
                   </span>
                 </div>
-                <div className="rounded border-2 border-slate-900 bg-amber-50 px-2.5 py-1.5">
-                  <span className="block text-[8.5px] font-extrabold uppercase tracking-wider text-amber-900">
+                <div className="rounded border-2 border-slate-900 bg-amber-50 px-2 py-1">
+                  <span className="block text-[8px] font-extrabold uppercase tracking-wider text-amber-900">
                     Previsão de Entrega
                   </span>
-                  <span className="font-mono text-[12px] font-black text-slate-950">
+                  <span className="font-mono text-[11.5px] font-black text-slate-950">
                     {formatDateBR(orderInfo.estimatedDeliveryDate)}
                   </span>
                 </div>
@@ -575,41 +600,41 @@ export function OpPrintSheetModal({
             </div>
 
             {/* Grade compacta de Cliente, Equipe, Contato, Arte-finalista e Vendedor */}
-            <div className="grid grid-cols-12 divide-x divide-y divide-slate-200 bg-white text-[10.5px] leading-snug">
-              <div className="col-span-6 px-2.5 py-1.5">
-                <span className="block text-[8.5px] font-bold uppercase tracking-wider text-slate-500">
+            <div className="grid grid-cols-12 divide-x divide-y divide-slate-200 bg-white text-[9.5px] leading-tight">
+              <div className="col-span-6 px-2 py-1">
+                <span className="block text-[8px] font-bold uppercase tracking-wider text-slate-500">
                   Cliente
                 </span>
                 <p className="font-bold text-slate-950 break-words">{orderInfo.customerName}</p>
               </div>
 
-              <div className="col-span-6 px-2.5 py-1.5">
-                <span className="block text-[8.5px] font-bold uppercase tracking-wider text-slate-500">
+              <div className="col-span-6 px-2 py-1">
+                <span className="block text-[8px] font-bold uppercase tracking-wider text-slate-500">
                   Equipe
                 </span>
                 <p className="font-bold text-slate-950 break-words">{orderInfo.teamName}</p>
               </div>
 
-              <div className="col-span-2 px-2 py-1.5">
-                <span className="block text-[8.5px] font-bold uppercase tracking-wider text-slate-500">
+              <div className="col-span-2 px-2 py-1">
+                <span className="block text-[8px] font-bold uppercase tracking-wider text-slate-500">
                   Telefone
                 </span>
-                <p className="font-semibold text-slate-900 font-mono whitespace-nowrap text-[10px]">
+                <p className="font-semibold text-slate-900 font-mono whitespace-nowrap text-[9px]">
                   {orderInfo.customerPhone}
                 </p>
               </div>
 
-              <div className="col-span-4 px-2.5 py-1.5">
-                <span className="block text-[8.5px] font-bold uppercase tracking-wider text-slate-500">
+              <div className="col-span-4 px-2 py-1">
+                <span className="block text-[8px] font-bold uppercase tracking-wider text-slate-500">
                   E-mail do Cliente
                 </span>
-                <p className="font-semibold text-slate-900 break-words text-[10px]">
+                <p className="font-semibold text-slate-900 break-words text-[9px]">
                   {orderInfo.customerEmail}
                 </p>
               </div>
 
-              <div className="col-span-3 px-2.5 py-1.5">
-                <span className="block text-[8.5px] font-bold uppercase tracking-wider text-slate-500">
+              <div className="col-span-3 px-2 py-1">
+                <span className="block text-[8px] font-bold uppercase tracking-wider text-slate-500">
                   Arte-finalista
                 </span>
                 <p className="font-bold text-slate-950 break-words" data-testid="print-art-finalist">
@@ -617,8 +642,8 @@ export function OpPrintSheetModal({
                 </p>
               </div>
 
-              <div className="col-span-3 px-2.5 py-1.5">
-                <span className="block text-[8.5px] font-bold uppercase tracking-wider text-slate-500">
+              <div className="col-span-3 px-2 py-1">
+                <span className="block text-[8px] font-bold uppercase tracking-wider text-slate-500">
                   Vendedor
                 </span>
                 <p className="font-bold text-slate-950 break-words" data-testid="print-seller">
@@ -629,172 +654,507 @@ export function OpPrintSheetModal({
           </section>
 
           {/* ================================================================
-              BLOCO 2: PEDIDO
+              BLOCO 2: PEDIDO (COMPACTO NO MODO MULTI-ARTE; COMPLETO NO LEGADO)
               ================================================================ */}
           <section
             data-testid="print-block-order"
             className="pcp-print-avoid-break rounded-lg border border-slate-400 overflow-hidden"
           >
-            <div className="bg-slate-100 border-b border-slate-300 px-3 py-1.5 flex items-center justify-between gap-2">
-              <h2 className="text-[11px] font-extrabold uppercase tracking-[0.12em] text-slate-950">
-                PEDIDO
-              </h2>
-              <span
-                data-testid="print-order-status"
-                className={`rounded-full border px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider ${
-                  isApprovedOrderDocument
-                    ? "border-emerald-600 bg-emerald-50 text-emerald-900"
-                    : "border-amber-600 bg-amber-50 text-amber-900"
-                }`}
-              >
-                {orderBlock.statusLabel}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-12 divide-x divide-slate-200 bg-white">
-              {/* Coluna Esquerda: Etapas (Vendedor, Arte-finalista, SAC Interno) + Valor Final (opcional) */}
-              <div className="col-span-5 p-2.5 flex flex-col justify-between gap-2.5">
-                <div>
-                  <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-                    Status das Etapas
+            <div className="bg-slate-100 border-b border-slate-300 px-2.5 py-1 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="text-[10.5px] font-extrabold uppercase tracking-[0.12em] text-slate-950">
+                  PEDIDO
+                </h2>
+                {hasStructuredGroups && (
+                  <span className="text-[9px] font-semibold text-slate-600">
+                    ({approvedArtworksSummary.length || flatGroups.length} arte(s) vinculada(s) diretamente aos grupos abaixo)
                   </span>
-                  <div className="space-y-1.5" data-testid="print-stages-list">
-                    {(orderBlock.stages || []).map((st: any) => {
-                      const isApproved = st.statusLabel === "Aprovado";
-                      const isDelivered = st.statusLabel === "Arte entregue";
-                      return (
-                        <div
-                          key={st.key}
-                          data-testid={`print-stage-${st.key}`}
-                          className="rounded border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-[10px]"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-slate-900">{st.label}</span>
-                            <span
-                              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.2 text-[9.5px] font-bold uppercase ${
-                                isApproved
-                                  ? "bg-emerald-100 text-emerald-900 border border-emerald-300"
-                                  : isDelivered
-                                  ? "bg-sky-100 text-sky-900 border border-sky-300"
-                                  : "bg-amber-100 text-amber-900 border border-amber-300"
-                              }`}
-                            >
-                              {isApproved ? (
-                                <CheckCircle2 className="h-3 w-3" />
-                              ) : isDelivered ? (
-                                <Palette className="h-3 w-3" />
-                              ) : (
-                                <Clock className="h-3 w-3" />
-                              )}
-                              {st.statusLabel}
-                            </span>
-                          </div>
-                          {st.actorName && (
-                            <p className="mt-0.5 text-[9.5px] text-slate-700 font-medium truncate">
-                              Responsável: <strong className="text-slate-950">{st.actorName}</strong>
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Valor Final do Pedido — exibido SOMENTE se o usuário optou por incluí-lo */}
-                {showOrderValue && (
-                  <div
-                    data-testid="print-order-final-value"
-                    className="rounded-lg border-2 border-slate-900 bg-slate-50 px-3 py-2 flex items-center justify-between"
-                  >
-                    <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-slate-700">
-                      Valor Final do Pedido
-                    </span>
-                    <span className="font-mono text-[15px] font-black text-slate-950">
-                      {formatCurrencyBR(orderBlock.finalValue)}
-                    </span>
-                  </div>
                 )}
               </div>
-
-              {/* Coluna Direita: Imagem da Arte Aprovada */}
-              <div className="col-span-7 p-2.5 flex flex-col" data-testid="print-artwork-box">
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500">
-                    Arte Aprovada
+              <div className="flex items-center gap-2">
+                {hasStructuredGroups && showOrderValue && (
+                  <span
+                    data-testid="print-order-final-value"
+                    className="rounded border border-slate-900 bg-white px-2 py-0.5 font-mono text-[10.5px] font-black text-slate-950"
+                  >
+                    Valor Final: {formatCurrencyBR(orderBlock.finalValue)}
                   </span>
-                </div>
+                )}
+                <span
+                  data-testid="print-order-status"
+                  className={`rounded-full border px-2 py-0.2 text-[9.5px] font-extrabold uppercase tracking-wider ${
+                    isApprovedOrderDocument
+                      ? "border-emerald-600 bg-emerald-50 text-emerald-900"
+                      : "border-amber-600 bg-amber-50 text-amber-900"
+                  }`}
+                >
+                  {orderBlock.statusLabel}
+                </span>
+              </div>
+            </div>
 
-                <div className="flex-1 flex items-center justify-center rounded border border-slate-200 bg-slate-50 p-2 min-h-[175px]">
-                  {artworkLoading ? (
-                    <span className="text-[10.5px] text-slate-500">Carregando prévia da arte...</span>
-                  ) : hasApprovedArtworkRef && artworkDataUrl && !artworkLoadFailed ? (
-                    <img
-                      src={artworkDataUrl}
-                      alt="Arte oficial aprovada"
-                      data-testid="print-approved-artwork-img"
-                      className="max-h-[210px] w-auto max-w-full object-contain rounded"
-                    />
-                  ) : (
+            {hasStructuredGroups ? (
+              /* Faixa horizontal compacta das 3 etapas para liberar máximo espaço A4 aos grupos */
+              <div className="grid grid-cols-3 divide-x divide-slate-200 bg-white" data-testid="print-stages-list">
+                {(orderBlock.stages || []).map((st: any) => {
+                  const isApproved = st.statusLabel === "Aprovado";
+                  const isDelivered = st.statusLabel === "Arte entregue";
+                  return (
                     <div
-                      data-testid="print-artwork-unavailable"
-                      className="text-center px-3 py-4 text-[10.5px] text-slate-600"
+                      key={st.key}
+                      data-testid={`print-stage-${st.key}`}
+                      className="px-2.5 py-1.5 text-[9.5px]"
                     >
-                      <AlertTriangle className="h-5 w-5 text-amber-600 mx-auto mb-1" />
-                      <p className="font-semibold text-slate-800">
-                        Prévia da arte oficial indisponível.
-                      </p>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-bold text-slate-900">{st.label}</span>
+                        <span
+                          className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.2 text-[8.5px] font-bold uppercase ${
+                            isApproved
+                              ? "bg-emerald-100 text-emerald-900 border border-emerald-300"
+                              : isDelivered
+                              ? "bg-sky-100 text-sky-900 border border-sky-300"
+                              : "bg-amber-100 text-amber-900 border border-amber-300"
+                          }`}
+                        >
+                          {isApproved ? (
+                            <CheckCircle2 className="h-2.5 w-2.5" />
+                          ) : isDelivered ? (
+                            <Palette className="h-2.5 w-2.5" />
+                          ) : (
+                            <Clock className="h-2.5 w-2.5" />
+                          )}
+                          {st.statusLabel}
+                        </span>
+                      </div>
+                      {st.actorName && (
+                        <p className="mt-0.5 text-[8.5px] text-slate-700 font-medium truncate">
+                          Resp.: <strong className="text-slate-950">{st.actorName}</strong>
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              /* Layout clássico do Bloco 2 para fichas legadas (1 arte única) */
+              <div className="grid grid-cols-12 divide-x divide-slate-200 bg-white">
+                <div className="col-span-5 p-2.5 flex flex-col justify-between gap-2.5">
+                  <div>
+                    <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                      Status das Etapas
+                    </span>
+                    <div className="space-y-1.5" data-testid="print-stages-list">
+                      {(orderBlock.stages || []).map((st: any) => {
+                        const isApproved = st.statusLabel === "Aprovado";
+                        const isDelivered = st.statusLabel === "Arte entregue";
+                        return (
+                          <div
+                            key={st.key}
+                            data-testid={`print-stage-${st.key}`}
+                            className="rounded border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-[10px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-900">{st.label}</span>
+                              <span
+                                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.2 text-[9.5px] font-bold uppercase ${
+                                  isApproved
+                                    ? "bg-emerald-100 text-emerald-900 border border-emerald-300"
+                                    : isDelivered
+                                    ? "bg-sky-100 text-sky-900 border border-sky-300"
+                                    : "bg-amber-100 text-amber-900 border border-amber-300"
+                                }`}
+                              >
+                                {isApproved ? (
+                                  <CheckCircle2 className="h-3 w-3" />
+                                ) : isDelivered ? (
+                                  <Palette className="h-3 w-3" />
+                                ) : (
+                                  <Clock className="h-3 w-3" />
+                                )}
+                                {st.statusLabel}
+                              </span>
+                            </div>
+                            {st.actorName && (
+                              <p className="mt-0.5 text-[9.5px] text-slate-700 font-medium truncate">
+                                Responsável: <strong className="text-slate-950">{st.actorName}</strong>
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {showOrderValue && (
+                    <div
+                      data-testid="print-order-final-value"
+                      className="rounded-lg border-2 border-slate-900 bg-slate-50 px-3 py-2 flex items-center justify-between"
+                    >
+                      <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-slate-700">
+                        Valor Final do Pedido
+                      </span>
+                      <span className="font-mono text-[15px] font-black text-slate-950">
+                        {formatCurrencyBR(orderBlock.finalValue)}
+                      </span>
                     </div>
                   )}
                 </div>
+
+                <div className="col-span-7 p-2.5 flex flex-col" data-testid="print-artwork-box">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                      Arte Aprovada
+                    </span>
+                  </div>
+
+                  <div className="flex-1 flex items-center justify-center rounded border border-slate-200 bg-slate-50 p-2 min-h-[175px]">
+                    {artworkLoading ? (
+                      <span className="text-[10.5px] text-slate-500">Carregando prévia da arte...</span>
+                    ) : hasApprovedArtworkRef && artworkDataUrl && !artworkLoadFailed ? (
+                      <img
+                        src={artworkDataUrl}
+                        alt="Arte oficial aprovada"
+                        data-testid="print-approved-artwork-img"
+                        className="max-h-[210px] w-auto max-w-full object-contain rounded"
+                      />
+                    ) : (
+                      <div
+                        data-testid="print-artwork-unavailable"
+                        className="text-center px-3 py-4 text-[10.5px] text-slate-600"
+                      >
+                        <AlertTriangle className="h-5 w-5 text-amber-600 mx-auto mb-1" />
+                        <p className="font-semibold text-slate-800">
+                          Prévia da arte oficial indisponível.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
-            </div>
+            )}
           </section>
 
+          {/* AVISO EXPLÍCITO PARA FICHAS LEGADAS SEM VÍNCULO ENTRE COR, ARTE E PEÇA */}
+          {legacyLinkAudit?.hasUnlinkedItems && legacyLinkAudit?.warningMessage && (
+            <div
+              data-testid="print-legacy-missing-links-warning"
+              className="pcp-print-avoid-break rounded-lg border-2 border-amber-500 bg-amber-50 px-3 py-2 text-[9.5px] text-amber-950 flex items-start gap-2"
+            >
+              <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                <strong className="uppercase tracking-wider">Conferência Obrigatória — Ficha Legada sem Vínculo Cor/Arte/Peça:</strong>{" "}
+                <span>{legacyLinkAudit.warningMessage}</span>
+              </div>
+            </div>
+          )}
+
           {/* ================================================================
-              BLOCO 3: ITENS DO PEDIDO
+              BLOCO 3: ITENS DO PEDIDO (AGRUPADO POR MODELAGEM → COR → ARTE APROVADA)
               ================================================================ */}
           <section
             data-testid="print-block-items"
             className="rounded-lg border border-slate-400 overflow-hidden"
           >
-            <div className="pcp-print-keep-with-next bg-slate-100 border-b border-slate-300 px-3 py-1.5 flex items-center justify-between">
-              <h2 className="text-[11px] font-extrabold uppercase tracking-[0.12em] text-slate-950">
-                ITENS DO PEDIDO
+            <div className="pcp-print-keep-with-next bg-slate-100 border-b border-slate-300 px-2.5 py-1 flex items-center justify-between">
+              <h2 className="text-[10.5px] font-extrabold uppercase tracking-[0.12em] text-slate-950">
+                {hasStructuredGroups
+                  ? "ITENS DO PEDIDO — MODELAGEM → COR → ARTE APROVADA"
+                  : "ITENS DO PEDIDO"}
               </h2>
-              <span className="text-[10px] font-bold text-slate-700">
-                {printItems.length} modelagem(ns)
+              <span className="text-[9.5px] font-bold text-slate-700 font-mono">
+                {hasStructuredGroups
+                  ? `${modelSections.length} modelagem(ns) · ${flatGroups.length} grupo(s) · Total: ${totalPieces} pcs`
+                  : `${printItems.length} modelagem(ns)`}
               </span>
             </div>
 
-            <table className="w-full text-[11px]">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-300 text-[9.5px] uppercase tracking-wider text-slate-700">
-                  <th className="px-3 py-1.5 text-left font-bold">Modelagem</th>
-                  <th className="px-3 py-1.5 text-right font-bold w-[120px]">Quantidade</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 bg-white">
-                {printItems.map((it) => (
-                  <tr key={`${it.index}-${it.name}`} data-testid={`print-item-row-${it.index}`}>
-                    <td className="px-3 py-1.5 font-semibold text-slate-950">{it.name}</td>
-                    <td className="px-3 py-1.5 text-right font-mono font-bold text-slate-950">
-                      {it.quantity} {it.quantity === 1 ? "peça" : "peças"}
+            {hasStructuredGroups ? (
+              <div className="p-2 bg-white space-y-2" data-testid="print-hierarchical-groups">
+                {modelSections.map((sec: any) => {
+                  const secGroups: any[] = sec.groups || [];
+                  const useTwoCols = secGroups.length >= 2;
+                  return (
+                    <div
+                      key={`${sec.modelIndex}-${sec.modelName}`}
+                      data-testid={`print-model-section-${sec.modelIndex}`}
+                      className="space-y-1.5"
+                    >
+                      {/* Cabeçalho da Modelagem */}
+                      <div className="pcp-print-keep-with-next flex items-center justify-between rounded bg-slate-800 px-2.5 py-1 text-white">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wide">
+                          {sec.modelIndex}. {sec.modelName}
+                        </span>
+                        <span className="font-mono text-[10px] font-black">
+                          Subtotal: {sec.totalQuantity} {sec.totalQuantity === 1 ? "peça" : "peças"}
+                        </span>
+                      </div>
+
+                      {/* Grupos desta Modelagem (Cor + Arte Aprovada) */}
+                      <div className={`grid gap-1.5 ${useTwoCols ? "grid-cols-2" : "grid-cols-1"}`}>
+                        {secGroups.map((grp: any) => {
+                          const previewsToShow = (grp.previewFiles || []).slice(0, 2);
+                          const mainDataUrl = grp.primaryPreviewUrl
+                            ? groupArtworkDataUrls[grp.primaryPreviewUrl] || null
+                            : null;
+                          const persList: any[] = grp.personalizations || [];
+                          const specParts: string[] = [];
+                          if (grp.fabricName) specParts.push(`Tecido: ${grp.fabricName}`);
+                          if (grp.collarName) specParts.push(`Gola: ${grp.collarName}`);
+                          if (grp.printPosition) specParts.push(`Estampa: ${grp.printPosition}`);
+                          if (grp.optionals) specParts.push(`Opc.: ${grp.optionals}`);
+
+                          return (
+                            <div
+                              key={grp.id}
+                              data-testid={`print-prod-group-${grp.groupIndex}`}
+                              className="pcp-print-avoid-break rounded border border-slate-400 bg-white overflow-hidden flex flex-col"
+                            >
+                              {/* Cabeçalho do Grupo: Cor + Código/Versão da Arte + Quantidade */}
+                              <div className="bg-slate-100 border-b border-slate-300 px-2 py-1 flex items-center justify-between gap-1.5">
+                                <div className="min-w-0 flex items-center gap-1 flex-wrap">
+                                  <span className="rounded bg-slate-900 text-white px-1.5 py-0.2 text-[8.5px] font-extrabold uppercase">
+                                    {grp.colorName}
+                                  </span>
+                                  <span className="font-mono text-[9px] font-black text-slate-950">
+                                    {grp.artworkCode || "Arte"}
+                                    {grp.artworkVersionNumber ? ` v${grp.artworkVersionNumber}` : ""}
+                                  </span>
+                                  {grp.artworkName && grp.artworkName !== grp.artworkCode && (
+                                    <span className="text-[8.5px] font-semibold text-slate-700 truncate max-w-[160px]">
+                                      · {grp.artworkName.replace(new RegExp(`^${grp.artworkCode}\\s*[—–-]?\\s*`, "i"), "")}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="rounded bg-emerald-100 border border-emerald-400 px-1.5 py-0.2 font-mono text-[9.5px] font-black text-emerald-950 shrink-0">
+                                  {grp.totalQuantity} {grp.totalQuantity === 1 ? "pç" : "pçs"}
+                                </span>
+                              </div>
+
+                              {/* Miolo do Grupo: Prévia(s) + Especificações + Grade */}
+                              <div className="p-1.5 flex items-start gap-2">
+                                {/* Prévia visual da arte aprovada (até 2 vistas ex: Frente/Costas) */}
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {previewsToShow.length > 0 ? (
+                                    previewsToShow.map((pf: any, pIdx: number) => {
+                                      const imgUrl = groupArtworkDataUrls[pf.fileUrl] || null;
+                                      return (
+                                        <div
+                                          key={pf.id || pIdx}
+                                          className="flex flex-col items-center rounded border border-slate-300 bg-slate-50 p-0.5"
+                                        >
+                                          {imgUrl ? (
+                                            <img
+                                              src={imgUrl}
+                                              alt={`${grp.artworkLabel} ${pf.viewLabel || ""}`}
+                                              className={`${
+                                                previewsToShow.length > 1 ? "h-[46px] w-[46px]" : "h-[54px] w-[54px]"
+                                              } object-contain`}
+                                            />
+                                          ) : (
+                                            <div className="h-[46px] w-[46px] flex items-center justify-center text-[7.5px] text-slate-400">
+                                              Sem img
+                                            </div>
+                                          )}
+                                          {pf.viewLabel && (
+                                            <span className="text-[7px] font-bold uppercase text-slate-600 leading-none mt-0.5">
+                                              {pf.viewLabel}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })
+                                  ) : mainDataUrl ? (
+                                    <div className="rounded border border-slate-300 bg-slate-50 p-0.5">
+                                      <img
+                                        src={mainDataUrl}
+                                        alt={grp.artworkLabel}
+                                        className="h-[54px] w-[54px] object-contain"
+                                      />
+                                    </div>
+                                  ) : (
+                                    <div className="h-[52px] w-[52px] rounded border border-amber-300 bg-amber-50 flex items-center justify-center text-center text-[7.5px] font-bold text-amber-800 p-1">
+                                      Sem prévia
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Especificações + Grade Compacta */}
+                                <div className="flex-1 min-w-0 space-y-1 text-[8.5px] leading-tight">
+                                  {specParts.length > 0 && (
+                                    <p className="text-slate-800">
+                                      {specParts.join(" · ")}
+                                    </p>
+                                  )}
+                                  {grp.observations && (
+                                    <p className="text-slate-700 italic">
+                                      <strong>Obs.:</strong> {grp.observations}
+                                    </p>
+                                  )}
+
+                                  {/* Grade por gênero e tamanho */}
+                                  <div className="space-y-0.5 pt-0.5">
+                                    {(grp.gradeByGender || []).map((gRow: any) => {
+                                      const sizeChips = (grp.sizesOrder || [])
+                                        .filter((sz: string) => Number(gRow.quantities?.[sz] || 0) > 0)
+                                        .map((sz: string) => `${sz}:${gRow.quantities[sz]}`);
+                                      return (
+                                        <div key={gRow.gender} className="flex items-center flex-wrap gap-1">
+                                          <span className="font-bold text-slate-700 text-[8px] uppercase">
+                                            {GENDER_SHORT_LABELS[gRow.gender] || gRow.gender}
+                                          </span>
+                                          {sizeChips.map((chip: string) => (
+                                            <span
+                                              key={chip}
+                                              className="rounded border border-slate-300 bg-slate-50 px-1 py-0.2 font-mono text-[8.5px] font-bold text-slate-950"
+                                            >
+                                              {chip}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Tabela de Nomes e Números DIRETO dentro do grupo */}
+                              {persList.length > 0 && (
+                                <div className="border-t border-slate-300 bg-slate-50/40">
+                                  <table className="w-full text-[8.5px] leading-tight">
+                                    <thead>
+                                      <tr className="bg-slate-100 border-b border-slate-300 text-[7.5px] uppercase text-slate-700">
+                                        <th className="px-1.5 py-0.5 text-left border-r border-slate-200 w-[56px]">
+                                          Gên/Tam
+                                        </th>
+                                        <th className="px-1.5 py-0.5 text-left border-r border-slate-200">Nome</th>
+                                        <th className="px-1.5 py-0.5 text-center w-[34px]">Nº</th>
+                                        {persList.length >= 4 && (
+                                          <>
+                                            <th className="px-1.5 py-0.5 text-left border-l-2 border-slate-400 border-r border-slate-200 w-[56px]">
+                                              Gên/Tam
+                                            </th>
+                                            <th className="px-1.5 py-0.5 text-left border-r border-slate-200">Nome</th>
+                                            <th className="px-1.5 py-0.5 text-center w-[34px]">Nº</th>
+                                          </>
+                                        )}
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {persList.length >= 4
+                                        ? Array.from({ length: Math.ceil(persList.length / 2) }, (_, rIdx) => {
+                                            const left = persList[rIdx * 2];
+                                            const right = persList[rIdx * 2 + 1] || null;
+                                            return (
+                                              <tr
+                                                key={rIdx}
+                                                className={`border-b border-slate-200 ${
+                                                  rIdx % 2 === 1 ? "bg-slate-50" : "bg-white"
+                                                }`}
+                                              >
+                                                <td className="px-1.5 py-0.5 whitespace-nowrap border-r border-slate-200">
+                                                  {GENDER_SHORT_LABELS[left.gender] || left.gender}{" "}
+                                                  <strong className="font-mono">{left.size}</strong>
+                                                </td>
+                                                <td className="px-1.5 py-0.5 font-bold uppercase text-slate-950 border-r border-slate-200 truncate max-w-[95px]">
+                                                  {left.customName || "—"}
+                                                </td>
+                                                <td className="px-1.5 py-0.5 text-center font-mono font-black text-slate-950">
+                                                  {left.customNumber !== null ? String(left.customNumber) : "—"}
+                                                </td>
+                                                {right ? (
+                                                  <>
+                                                    <td className="px-1.5 py-0.5 whitespace-nowrap border-l-2 border-slate-400 border-r border-slate-200">
+                                                      {GENDER_SHORT_LABELS[right.gender] || right.gender}{" "}
+                                                      <strong className="font-mono">{right.size}</strong>
+                                                    </td>
+                                                    <td className="px-1.5 py-0.5 font-bold uppercase text-slate-950 border-r border-slate-200 truncate max-w-[95px]">
+                                                      {right.customName || "—"}
+                                                    </td>
+                                                    <td className="px-1.5 py-0.5 text-center font-mono font-black text-slate-950">
+                                                      {right.customNumber !== null ? String(right.customNumber) : "—"}
+                                                    </td>
+                                                  </>
+                                                ) : (
+                                                  <>
+                                                    <td className="border-l-2 border-slate-400 border-r border-slate-200" />
+                                                    <td className="border-r border-slate-200" />
+                                                    <td />
+                                                  </>
+                                                )}
+                                              </tr>
+                                            );
+                                          })
+                                        : persList.map((entry: any, eIdx: number) => (
+                                            <tr
+                                              key={entry.id || eIdx}
+                                              className={`border-b border-slate-200 ${
+                                                eIdx % 2 === 1 ? "bg-slate-50" : "bg-white"
+                                              }`}
+                                            >
+                                              <td className="px-1.5 py-0.5 whitespace-nowrap border-r border-slate-200">
+                                                {GENDER_SHORT_LABELS[entry.gender] || entry.gender}{" "}
+                                                <strong className="font-mono">{entry.size}</strong>
+                                              </td>
+                                              <td className="px-1.5 py-0.5 font-bold uppercase text-slate-950 border-r border-slate-200">
+                                                {entry.customName || "—"}
+                                              </td>
+                                              <td className="px-1.5 py-0.5 text-center font-mono font-black text-slate-950">
+                                                {entry.customNumber !== null ? String(entry.customNumber) : "—"}
+                                              </td>
+                                            </tr>
+                                          ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* Rodapé total consolidado */}
+                <div className="flex items-center justify-between rounded bg-slate-100 border-t-2 border-slate-500 px-2.5 py-1 text-slate-950">
+                  <span className="text-[10px] font-extrabold uppercase">Total de Peças</span>
+                  <span data-testid="print-total-pieces" className="font-mono text-[11.5px] font-black">
+                    {totalPieces} {totalPieces === 1 ? "peça" : "peças"}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              /* Tabela clássica do Bloco 3 para fichas legadas */
+              <table className="w-full text-[11px]">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-300 text-[9.5px] uppercase tracking-wider text-slate-700">
+                    <th className="px-3 py-1.5 text-left font-bold">Modelagem</th>
+                    <th className="px-3 py-1.5 text-right font-bold w-[120px]">Quantidade</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 bg-white">
+                  {printItems.map((it) => (
+                    <tr key={`${it.index}-${it.name}`} data-testid={`print-item-row-${it.index}`}>
+                      <td className="px-3 py-1.5 font-semibold text-slate-950">{it.name}</td>
+                      <td className="px-3 py-1.5 text-right font-mono font-bold text-slate-950">
+                        {it.quantity} {it.quantity === 1 ? "peça" : "peças"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-slate-100 border-t-2 border-slate-400 font-extrabold text-slate-950">
+                    <td className="px-3 py-1.5 text-left uppercase text-[10.5px]">Total de Peças</td>
+                    <td
+                      data-testid="print-total-pieces"
+                      className="px-3 py-1.5 text-right font-mono text-[12px] font-black"
+                    >
+                      {totalPieces} {totalPieces === 1 ? "peça" : "peças"}
                     </td>
                   </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="bg-slate-100 border-t-2 border-slate-400 font-extrabold text-slate-950">
-                  <td className="px-3 py-1.5 text-left uppercase text-[10.5px]">Total de Peças</td>
-                  <td
-                    data-testid="print-total-pieces"
-                    className="px-3 py-1.5 text-right font-mono text-[12px] font-black"
-                  >
-                    {totalPieces} {totalPieces === 1 ? "peça" : "peças"}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
+                </tfoot>
+              </table>
+            )}
           </section>
 
           {/* ================================================================
@@ -802,182 +1162,187 @@ export function OpPrintSheetModal({
               ================================================================ */}
           <section
             data-testid="print-block-observations"
-            className="rounded-lg border border-slate-400 overflow-hidden"
+            className="pcp-print-avoid-break rounded-lg border border-slate-400 overflow-hidden"
           >
-            <div className="pcp-print-keep-with-next bg-slate-100 border-b border-slate-300 px-3 py-1.5 flex items-center justify-between">
-              <h2 className="text-[11px] font-extrabold uppercase tracking-[0.12em] text-slate-950">
+            <div className="pcp-print-keep-with-next bg-slate-100 border-b border-slate-300 px-2.5 py-1 flex items-center justify-between">
+              <h2 className="text-[10.5px] font-extrabold uppercase tracking-[0.12em] text-slate-950">
                 OBSERVAÇÕES DO PEDIDO
               </h2>
               {totalPersonalizationCount > 0 && (
-                <span className="text-[10px] font-bold text-slate-700">
+                <span className="text-[9.5px] font-bold text-slate-700">
                   {totalPersonalizationCount} personalização(ões)
+                  {hasStructuredGroups ? " (vinculadas direto em cada grupo acima)" : ""}
                 </span>
               )}
             </div>
 
-            <div className="p-2.5 bg-white space-y-2.5">
-              {/* Personalizações de Nomes e Números agrupadas por modelagem */}
-              <div>
-                <h3 className="pcp-print-keep-with-next text-[9.5px] font-extrabold uppercase tracking-wider text-slate-600 mb-1.5">
-                  Personalizações (Nomes e Números por Modelagem)
-                </h3>
+            <div className="p-2 bg-white space-y-2">
+              {/* Em fichas legadas (sem grupos estruturados), exibe tabela geral por modelagem */}
+              {!hasStructuredGroups && (
+                <div>
+                  <h3 className="pcp-print-keep-with-next text-[9.5px] font-extrabold uppercase tracking-wider text-slate-600 mb-1.5">
+                    Personalizações (Nomes e Números por Modelagem)
+                  </h3>
 
-                {personalizationsByModel.length === 0 ? (
-                  <p className="text-[10.5px] text-slate-600 italic">
-                    Nenhuma personalização de nome ou número registrada neste pedido.
-                  </p>
-                ) : (
-                  <div className="space-y-2" data-testid="print-personalizations-section">
-                    {personalizationsByModel.map((group) => {
-                      const useTwoCols =
-                        group.entries.length > 4 ||
-                        (totalPersonalizationCount > 6 && group.entries.length >= 3);
-                      const pairs: Array<{ left: any; right: any | null }> = [];
-                      if (useTwoCols) {
-                        for (let i = 0; i < group.entries.length; i += 2) {
-                          pairs.push({
-                            left: group.entries[i],
-                            right: i + 1 < group.entries.length ? group.entries[i + 1] : null,
-                          });
+                  {personalizationsByModel.length === 0 ? (
+                    <p className="text-[10.5px] text-slate-600 italic">
+                      Nenhuma personalização de nome ou número registrada neste pedido.
+                    </p>
+                  ) : (
+                    <div className="space-y-2" data-testid="print-personalizations-section">
+                      {personalizationsByModel.map((group) => {
+                        const useTwoCols =
+                          group.entries.length > 4 ||
+                          (totalPersonalizationCount > 6 && group.entries.length >= 3);
+                        const pairs: Array<{ left: any; right: any | null }> = [];
+                        if (useTwoCols) {
+                          for (let i = 0; i < group.entries.length; i += 2) {
+                            pairs.push({
+                              left: group.entries[i],
+                              right: i + 1 < group.entries.length ? group.entries[i + 1] : null,
+                            });
+                          }
                         }
-                      }
 
-                      return (
-                        <div
-                          key={`${group.modelIndex}-${group.modelName}`}
-                          className="rounded border border-slate-300 overflow-hidden"
-                        >
-                          <div className="pcp-print-keep-with-next bg-slate-50 border-b border-slate-300 px-2.5 py-1 flex items-center justify-between text-[10px]">
-                            <span className="font-extrabold text-slate-950">
-                              Modelagem: {group.modelName}
-                            </span>
-                            <span className="text-[9.5px] font-semibold text-slate-600">
-                              {group.entries.length} item(ns)
-                            </span>
+                        return (
+                          <div
+                            key={`${group.modelIndex}-${group.modelName}`}
+                            className="rounded border border-slate-300 overflow-hidden"
+                          >
+                            <div className="pcp-print-keep-with-next bg-slate-50 border-b border-slate-300 px-2.5 py-1 flex items-center justify-between text-[10px]">
+                              <span className="font-extrabold text-slate-950">
+                                Modelagem: {group.modelName}
+                              </span>
+                              <span className="text-[9.5px] font-semibold text-slate-600">
+                                {group.entries.length} item(ns)
+                              </span>
+                            </div>
+
+                            {useTwoCols ? (
+                              <table className="w-full text-[9.5px] leading-tight">
+                                <thead>
+                                  <tr className="bg-slate-100/70 border-b border-slate-300 text-[9px] uppercase text-slate-700">
+                                    <th className="px-1.5 py-1 text-left border-r border-slate-200">Gên / Tam</th>
+                                    <th className="px-1.5 py-1 text-left border-r border-slate-200">Nome</th>
+                                    <th className="px-1.5 py-1 text-center border-r border-slate-200 w-[38px]">Nº</th>
+                                    <th className="px-1 py-1 text-center border-r-2 border-slate-400 w-[28px]">Qtd</th>
+                                    <th className="px-1.5 py-1 text-left border-r border-slate-200">Gên / Tam</th>
+                                    <th className="px-1.5 py-1 text-left border-r border-slate-200">Nome</th>
+                                    <th className="px-1.5 py-1 text-center border-r border-slate-200 w-[38px]">Nº</th>
+                                    <th className="px-1 py-1 text-center w-[28px]">Qtd</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {pairs.map((pair, idx) => (
+                                    <tr
+                                      key={idx}
+                                      className={`border-b border-slate-200 ${
+                                        idx % 2 === 1 ? "bg-slate-50/50" : "bg-white"
+                                      }`}
+                                    >
+                                      <td className="px-1.5 py-0.5 whitespace-nowrap border-r border-slate-200 text-slate-800">
+                                        {GENDER_SHORT_LABELS[pair.left.gender] || pair.left.gender} ·{" "}
+                                        <strong className="font-mono text-slate-950">{pair.left.size}</strong>
+                                      </td>
+                                      <td className="px-1.5 py-0.5 font-bold uppercase text-slate-950 border-r border-slate-200">
+                                        {pair.left.customName || "—"}
+                                      </td>
+                                      <td className="px-1.5 py-0.5 text-center font-mono font-black text-slate-950 border-r border-slate-200">
+                                        {pair.left.customNumber !== null ? String(pair.left.customNumber) : "—"}
+                                      </td>
+                                      <td className="px-1 py-0.5 text-center font-mono font-bold text-slate-800 border-r-2 border-slate-400">
+                                        {pair.left.quantity}
+                                      </td>
+                                      {pair.right ? (
+                                        <>
+                                          <td className="px-1.5 py-0.5 whitespace-nowrap border-r border-slate-200 text-slate-800">
+                                            {GENDER_SHORT_LABELS[pair.right.gender] || pair.right.gender} ·{" "}
+                                            <strong className="font-mono text-slate-950">{pair.right.size}</strong>
+                                          </td>
+                                          <td className="px-1.5 py-0.5 font-bold uppercase text-slate-950 border-r border-slate-200">
+                                            {pair.right.customName || "—"}
+                                          </td>
+                                          <td className="px-1.5 py-0.5 text-center font-mono font-black text-slate-950 border-r border-slate-200">
+                                            {pair.right.customNumber !== null ? String(pair.right.customNumber) : "—"}
+                                          </td>
+                                          <td className="px-1 py-0.5 text-center font-mono font-bold text-slate-800">
+                                            {pair.right.quantity}
+                                          </td>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <td className="border-r border-slate-200" />
+                                          <td className="border-r border-slate-200" />
+                                          <td className="border-r border-slate-200" />
+                                          <td />
+                                        </>
+                                      )}
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            ) : (
+                              <table className="w-full text-[10px]">
+                                <thead>
+                                  <tr className="bg-slate-100/70 border-b border-slate-300 text-[9px] uppercase text-slate-700">
+                                    <th className="px-2 py-1 text-left border-r border-slate-200 w-[110px]">
+                                      Gênero / Tam
+                                    </th>
+                                    <th className="px-2 py-1 text-left border-r border-slate-200">Nome</th>
+                                    <th className="px-2 py-1 text-center border-r border-slate-200 w-[64px]">
+                                      Número
+                                    </th>
+                                    <th className="px-2 py-1 text-center w-[48px]">Qtd</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {group.entries.map((entry, idx) => (
+                                    <tr
+                                      key={entry.id || idx}
+                                      className={`border-b border-slate-200 ${
+                                        idx % 2 === 1 ? "bg-slate-50/50" : "bg-white"
+                                      }`}
+                                    >
+                                      <td className="px-2 py-0.5 text-slate-800 border-r border-slate-200">
+                                        {GENDER_SHORT_LABELS[entry.gender] || entry.gender} ·{" "}
+                                        <strong className="font-mono text-slate-950">{entry.size}</strong>
+                                      </td>
+                                      <td className="px-2 py-0.5 font-bold uppercase text-slate-950 border-r border-slate-200">
+                                        {entry.customName || "—"}
+                                      </td>
+                                      <td className="px-2 py-0.5 text-center font-mono font-black text-slate-950 border-r border-slate-200">
+                                        {entry.customNumber !== null ? String(entry.customNumber) : "—"}
+                                      </td>
+                                      <td className="px-2 py-0.5 text-center font-mono font-bold text-slate-800">
+                                        {entry.quantity}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            )}
                           </div>
-
-                          {useTwoCols ? (
-                            <table className="w-full text-[9.5px] leading-tight">
-                              <thead>
-                                <tr className="bg-slate-100/70 border-b border-slate-300 text-[9px] uppercase text-slate-700">
-                                  <th className="px-1.5 py-1 text-left border-r border-slate-200">Gên / Tam</th>
-                                  <th className="px-1.5 py-1 text-left border-r border-slate-200">Nome</th>
-                                  <th className="px-1.5 py-1 text-center border-r border-slate-200 w-[38px]">Nº</th>
-                                  <th className="px-1 py-1 text-center border-r-2 border-slate-400 w-[28px]">Qtd</th>
-                                  <th className="px-1.5 py-1 text-left border-r border-slate-200">Gên / Tam</th>
-                                  <th className="px-1.5 py-1 text-left border-r border-slate-200">Nome</th>
-                                  <th className="px-1.5 py-1 text-center border-r border-slate-200 w-[38px]">Nº</th>
-                                  <th className="px-1 py-1 text-center w-[28px]">Qtd</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {pairs.map((pair, idx) => (
-                                  <tr
-                                    key={idx}
-                                    className={`border-b border-slate-200 ${
-                                      idx % 2 === 1 ? "bg-slate-50/50" : "bg-white"
-                                    }`}
-                                  >
-                                    <td className="px-1.5 py-0.5 whitespace-nowrap border-r border-slate-200 text-slate-800">
-                                      {GENDER_SHORT_LABELS[pair.left.gender] || pair.left.gender} ·{" "}
-                                      <strong className="font-mono text-slate-950">{pair.left.size}</strong>
-                                    </td>
-                                    <td className="px-1.5 py-0.5 font-bold uppercase text-slate-950 border-r border-slate-200">
-                                      {pair.left.customName || "—"}
-                                    </td>
-                                    <td className="px-1.5 py-0.5 text-center font-mono font-black text-slate-950 border-r border-slate-200">
-                                      {pair.left.customNumber !== null ? String(pair.left.customNumber) : "—"}
-                                    </td>
-                                    <td className="px-1 py-0.5 text-center font-mono font-bold text-slate-800 border-r-2 border-slate-400">
-                                      {pair.left.quantity}
-                                    </td>
-
-                                    {pair.right ? (
-                                      <>
-                                        <td className="px-1.5 py-0.5 whitespace-nowrap border-r border-slate-200 text-slate-800">
-                                          {GENDER_SHORT_LABELS[pair.right.gender] || pair.right.gender} ·{" "}
-                                          <strong className="font-mono text-slate-950">{pair.right.size}</strong>
-                                        </td>
-                                        <td className="px-1.5 py-0.5 font-bold uppercase text-slate-950 border-r border-slate-200">
-                                          {pair.right.customName || "—"}
-                                        </td>
-                                        <td className="px-1.5 py-0.5 text-center font-mono font-black text-slate-950 border-r border-slate-200">
-                                          {pair.right.customNumber !== null ? String(pair.right.customNumber) : "—"}
-                                        </td>
-                                        <td className="px-1 py-0.5 text-center font-mono font-bold text-slate-800">
-                                          {pair.right.quantity}
-                                        </td>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <td className="border-r border-slate-200" />
-                                        <td className="border-r border-slate-200" />
-                                        <td className="border-r border-slate-200" />
-                                        <td />
-                                      </>
-                                    )}
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          ) : (
-                            <table className="w-full text-[10px]">
-                              <thead>
-                                <tr className="bg-slate-100/70 border-b border-slate-300 text-[9px] uppercase text-slate-700">
-                                  <th className="px-2 py-1 text-left border-r border-slate-200 w-[110px]">
-                                    Gênero / Tam
-                                  </th>
-                                  <th className="px-2 py-1 text-left border-r border-slate-200">Nome</th>
-                                  <th className="px-2 py-1 text-center border-r border-slate-200 w-[64px]">
-                                    Número
-                                  </th>
-                                  <th className="px-2 py-1 text-center w-[48px]">Qtd</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {group.entries.map((entry, idx) => (
-                                  <tr
-                                    key={entry.id || idx}
-                                    className={`border-b border-slate-200 ${
-                                      idx % 2 === 1 ? "bg-slate-50/50" : "bg-white"
-                                    }`}
-                                  >
-                                    <td className="px-2 py-0.5 text-slate-800 border-r border-slate-200">
-                                      {GENDER_SHORT_LABELS[entry.gender] || entry.gender} ·{" "}
-                                      <strong className="font-mono text-slate-950">{entry.size}</strong>
-                                    </td>
-                                    <td className="px-2 py-0.5 font-bold uppercase text-slate-950 border-r border-slate-200">
-                                      {entry.customName || "—"}
-                                    </td>
-                                    <td className="px-2 py-0.5 text-center font-mono font-black text-slate-950 border-r border-slate-200">
-                                      {entry.customNumber !== null ? String(entry.customNumber) : "—"}
-                                    </td>
-                                    <td className="px-2 py-0.5 text-center font-mono font-bold text-slate-800">
-                                      {entry.quantity}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Observações Gerais Registradas no Pedido */}
-              <div className="pt-2 border-t border-slate-200" data-testid="print-general-observations">
-                <h3 className="text-[9.5px] font-extrabold uppercase tracking-wider text-slate-600 mb-1">
+              <div
+                className={hasStructuredGroups ? "" : "pt-2 border-t border-slate-200"}
+                data-testid="print-general-observations"
+              >
+                <h3 className="text-[9px] font-extrabold uppercase tracking-wider text-slate-600 mb-0.5">
                   Observações Gerais
                 </h3>
                 {generalObservations.length === 0 ? (
-                  <p className="text-[10.5px] text-slate-600 italic">
+                  <p className="text-[9.5px] text-slate-600 italic">
                     Nenhuma observação geral registrada neste pedido.
                   </p>
                 ) : (
-                  <ul className="space-y-1 text-[10.5px] text-slate-900 leading-snug">
+                  <ul className="space-y-0.5 text-[9.5px] text-slate-900 leading-snug">
                     {generalObservations.map((obs, idx) => (
                       <li key={idx} className="whitespace-pre-wrap">
                         • {obs}

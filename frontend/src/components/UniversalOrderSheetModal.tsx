@@ -341,6 +341,10 @@ export function UniversalOrderSheetModal({
   const artwork = sheet?.artwork || {};
   const approvedArtwork = artwork.approvedVersion;
   const versions = artwork.allVersions || [];
+  const multiArtworks: any[] = sheet?.artworks || [];
+  const printModelSections: any[] = sheet?.printSheet?.modelSections || [];
+  const hasStructuredGroups = Boolean(sheet?.printSheet?.hasStructuredGroups && printModelSections.length > 0);
+  const legacyLinkAudit = sheet?.legacyLinkAudit || sheet?.printSheet?.legacyLinkAudit || null;
   const batches = sheet?.batches || [];
   const resolvedOpId = sheet?.orderId || sheet?.productionOrder?.id || opId || undefined;
   const resolvedQuotationId = sheet?.quotationId || sheet?.quotation?.id || quotationId || undefined;
@@ -448,7 +452,7 @@ export function UniversalOrderSheetModal({
             }`}
           >
             <Palette className="h-4 w-4" />
-            Referências & Artes ({references.length + versions.length})
+            Referências & Artes ({references.length + (multiArtworks.length > 0 ? multiArtworks.length : versions.length)})
           </button>
 
           {batches.length > 0 && (
@@ -596,8 +600,104 @@ export function UniversalOrderSheetModal({
                     </div>
                   )}
 
-                  {/* Especificações Técnicas de Todas as Modelagens e Opcionais */}
-                  {items.length > 0 && (() => {
+                  {/* Aviso explícito para ficha legada sem vínculo cor / arte / peça */}
+                  {legacyLinkAudit?.hasUnlinkedItems && legacyLinkAudit?.warningMessage && (
+                    <div
+                      data-testid="universal-legacy-missing-links-warning"
+                      className="rounded-xl bg-amber-500/15 border border-amber-500/50 p-3.5 flex items-start gap-3 text-amber-200 text-xs"
+                    >
+                      <AlertTriangle className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
+                      <div>
+                        <strong className="text-amber-300 block mb-0.5">
+                          Conferência Obrigatória — Ficha Legada sem Vínculo Cor / Arte / Peça
+                        </strong>
+                        <span>{legacyLinkAudit.warningMessage}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Grupos de Produção Estruturados (Modelagem → Cor → Arte Aprovada) */}
+                  {hasStructuredGroups && (
+                    <div
+                      data-testid="universal-structured-groups"
+                      className="rounded-xl bg-slate-950/70 p-4 border border-sky-800/50 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
+                          <Layers className="h-3.5 w-3.5" />
+                          Grupos de Produção (Modelagem → Cor → Arte Aprovada)
+                        </h4>
+                        <span className="text-xs font-mono font-bold text-emerald-300">
+                          {printModelSections.length} modelagem(ns) · {sheet?.printSheet?.flatGroups?.length || 0} grupo(s)
+                        </span>
+                      </div>
+
+                      <div className="space-y-3">
+                        {printModelSections.map((sec: any) => (
+                          <div key={sec.modelName} className="space-y-2">
+                            <div className="flex items-center justify-between rounded-lg bg-slate-900 px-3 py-1.5 border border-slate-800 text-xs">
+                              <strong className="text-white">
+                                {sec.modelIndex}. {sec.modelName}
+                              </strong>
+                              <span className="font-mono font-bold text-sky-300">{sec.totalQuantity} pcs</span>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                              {(sec.groups || []).map((grp: any) => (
+                                <div
+                                  key={grp.id}
+                                  className="rounded-lg border border-slate-800 bg-slate-900/75 p-3 space-y-2 text-xs"
+                                >
+                                  <div className="flex items-start gap-2.5">
+                                    {grp.primaryPreviewUrl && (
+                                      <img
+                                        src={api.getAuthenticatedFileUrl(grp.primaryPreviewUrl)}
+                                        alt={grp.artworkLabel}
+                                        onClick={() => setSelectedImage(api.getAuthenticatedFileUrl(grp.primaryPreviewUrl))}
+                                        className="h-14 w-14 rounded border border-slate-700 bg-slate-950 object-contain shrink-0 cursor-pointer"
+                                      />
+                                    )}
+                                    <div className="flex-1 min-w-0">
+                                      <div className="flex items-center justify-between gap-1.5">
+                                        <span className="rounded bg-sky-500/20 border border-sky-500/40 px-1.5 py-0.5 text-[10px] font-bold text-sky-200">
+                                          {grp.colorName}
+                                        </span>
+                                        <span className="font-mono font-bold text-emerald-400">
+                                          {grp.totalQuantity} pcs
+                                        </span>
+                                      </div>
+                                      <p className="mt-1 font-bold text-purple-300 truncate">{grp.artworkLabel}</p>
+                                      <p className="text-[11px] text-slate-400">
+                                        {[grp.fabricName, grp.collarName, grp.printPosition, grp.optionals]
+                                          .filter(Boolean)
+                                          .join(" · ")}
+                                      </p>
+                                    </div>
+                                  </div>
+
+                                  {grp.personalizations?.length > 0 && (
+                                    <div className="pt-1.5 border-t border-slate-800 flex flex-wrap gap-1">
+                                      {grp.personalizations.map((p: any, pIdx: number) => (
+                                        <span
+                                          key={p.id || pIdx}
+                                          className="rounded bg-slate-950 border border-slate-800 px-2 py-0.5 text-[10px] font-mono text-slate-200"
+                                        >
+                                          {p.formattedLabel}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Especificações Técnicas de Todas as Modelagens e Opcionais (legado ou fallback) */}
+                  {!hasStructuredGroups && items.length > 0 && (() => {
                     const sheetGroups = groupItemsForDisplay(items);
                     return (
                       <div className="rounded-xl bg-slate-950/70 p-4 border border-slate-800 space-y-3">
@@ -850,8 +950,115 @@ export function UniversalOrderSheetModal({
               {/* ABA 3: REFERÊNCIAS & ARTES */}
               {activeTab === "ARTWORK" && (
                 <div className="space-y-6">
-                  {/* Arte Aprovada Homologada (Destaque Principal) */}
-                  {approvedArtwork ? (
+                  {/* Galeria Multi-Arte (quando o pedido utiliza múltiplas artes nomeadas) */}
+                  {multiArtworks.length > 0 && (
+                    <div className="space-y-3" data-testid="universal-multi-artworks-tab">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-purple-300 flex items-center gap-2">
+                        <Palette className="h-4 w-4 text-purple-400" />
+                        Artes do Pedido ({multiArtworks.length} cadastrada(s) ·{" "}
+                        {multiArtworks.filter((a: any) => a.status === "APPROVED").length} aprovada(s))
+                      </h4>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {multiArtworks.map((art: any) => {
+                          const versionsList: any[] = art.versions || [];
+                          const approvedVer =
+                            (art.approvedVersionId
+                              ? versionsList.find((v) => v.id === art.approvedVersionId)
+                              : null) || versionsList[0];
+                          const files: any[] = approvedVer?.files || [];
+                          const previewFiles = files.filter(
+                            (f) =>
+                              f.fileRole === "PREVIEW" ||
+                              ["PNG", "JPG", "JPEG", "WEBP"].includes((f.fileExtension || "").toUpperCase())
+                          );
+                          return (
+                            <div
+                              key={art.id}
+                              className={`rounded-xl border p-3.5 space-y-2.5 text-xs ${
+                                art.status === "APPROVED"
+                                  ? "border-emerald-600/60 bg-emerald-950/15"
+                                  : "border-slate-800 bg-slate-950/70"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div>
+                                  <span className="font-mono font-bold text-purple-300">{art.code}</span>
+                                  <h5 className="text-sm font-bold text-white">{art.name}</h5>
+                                </div>
+                                <span
+                                  className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                    art.status === "APPROVED"
+                                      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                                      : art.status === "REVISION_REQUESTED"
+                                      ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
+                                      : "bg-slate-800 text-slate-300"
+                                  }`}
+                                >
+                                  {art.status === "APPROVED"
+                                    ? `Aprovada v${art.approvedVersionNumber || 1}`
+                                    : art.status === "REVISION_REQUESTED"
+                                    ? "Ajuste Solicitado"
+                                    : `v${art.currentVersionNumber || 1}`}
+                                </span>
+                              </div>
+
+                              {previewFiles.length > 0 && (
+                                <div className="flex flex-wrap gap-2">
+                                  {previewFiles.map((pf: any) => (
+                                    <div
+                                      key={pf.id}
+                                      onClick={() => setSelectedImage(api.getAuthenticatedFileUrl(pf.fileUrl))}
+                                      className="rounded-lg bg-slate-900 border border-slate-800 p-1.5 cursor-pointer hover:border-sky-500 transition flex flex-col items-center"
+                                    >
+                                      <img
+                                        src={api.getAuthenticatedFileUrl(pf.fileUrl)}
+                                        alt={pf.viewLabel || art.name}
+                                        className="h-24 w-24 object-contain"
+                                      />
+                                      {pf.viewLabel && (
+                                        <span className="mt-1 text-[10px] text-slate-400 font-semibold">
+                                          {pf.viewLabel}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              <div className="space-y-1">
+                                <span className="text-[10px] font-semibold text-slate-400 uppercase block">
+                                  Download Individual ({files.length} arquivo(s) na v{approvedVer?.versionNumber || 1}):
+                                </span>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {files.map((f: any) => (
+                                    <button
+                                      key={f.id}
+                                      type="button"
+                                      onClick={() => api.downloadFile(f.fileUrl, f.originalName || f.fileName)}
+                                      className="inline-flex items-center gap-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 px-2 py-1 text-[11px] font-semibold text-sky-300 transition"
+                                    >
+                                      <Download className="h-3 w-3" />
+                                      {f.viewLabel ? `${f.viewLabel} — ` : ""}
+                                      {f.originalName || f.fileName}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              {versionsList.length > 1 && (
+                                <p className="text-[10px] text-slate-400">
+                                  Histórico: {versionsList.length} versões ({versionsList.map((v) => `v${v.versionNumber}`).join(", ")})
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Arte Aprovada Homologada (Destaque Principal Legado) */}
+                  {multiArtworks.length === 0 && (approvedArtwork ? (
                     <div className="rounded-2xl border-2 border-emerald-500/60 bg-emerald-950/20 p-4 sm:p-5 shadow-xl">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-500/30 pb-3 mb-4">
                         <div className="flex items-center gap-2">
@@ -919,7 +1126,7 @@ export function UniversalOrderSheetModal({
                       <Clock className="h-4 w-4" />
                       Ainda não há arte oficial aprovada para este pedido. A produção deve aguardar a homologação.
                     </div>
-                  )}
+                  ))}
 
                   {/* Galeria de Arquivos e Referências do Pedido */}
                   <div>

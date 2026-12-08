@@ -14,6 +14,12 @@ import {
   isRestrictedGestor,
 } from "../utils/sectorAccess.js";
 import { buildFullOpAllocations, serializeBatchComposition } from "../utils/batchComposition.js";
+import {
+  buildProductsSummaryFromRequirements,
+  cleanTextOrNull,
+  computeModelRequirementBalances,
+  resolveRequirementPricing,
+} from "../utils/multiArtWorkflow.js";
 
 export const quotationsRouter = Router();
 
@@ -406,6 +412,52 @@ const attachmentInputSchema = z.object({
   fileSize: z.number().optional(),
 });
 
+const modelRequirementInputSchema = z.object({
+  id: z.string().optional(),
+  catalogProductId: z.string().nullable().optional(),
+  productModel: z.string().min(1, "Informe a modelagem desejada."),
+  isCustomModel: z.boolean().optional().default(false),
+  customModelName: z.string().nullable().optional(),
+  negotiatedQuantity: z.number().int("Quantidade deve ser inteira.").min(1, "Quantidade mínima de 1 peça por modelagem."),
+  unitPrice: z.union([z.number(), z.string()]).optional(),
+  notes: z.string().nullable().optional(),
+});
+
+const productionGroupGradeRowSchema = z.object({
+  gender: z.string().trim().min(1, "Gênero é obrigatório em cada linha da grade."),
+  size: z.string().trim().min(1, "Tamanho é obrigatório em cada linha da grade."),
+  quantity: z.number().int("Quantidade deve ser inteira.").min(1, "Quantidade mínima de 1 peça."),
+  pieces: z
+    .array(
+      z.object({
+        customName: z.string().nullable().optional(),
+        customNumber: z.string().nullable().optional(),
+      })
+    )
+    .optional(),
+});
+
+const productionGroupInputSchema = z.object({
+  modelRequirementId: z.string().nullable().optional(),
+  catalogProductId: z.string().nullable().optional(),
+  productModel: z.string().min(1, "Modelagem é obrigatória no grupo de produção."),
+  isCustomModel: z.boolean().optional().default(false),
+  customModelName: z.string().nullable().optional(),
+  colorName: z.string().trim().min(1, "Informe a cor deste grupo de produção."),
+  artworkId: z.string().nullable().optional(),
+  fabricType: z.string().nullable().optional(),
+  isCustomFabric: z.boolean().optional().default(false),
+  customFabricName: z.string().nullable().optional(),
+  collarType: z.string().nullable().optional(),
+  isCustomCollar: z.boolean().optional().default(false),
+  customCollarName: z.string().nullable().optional(),
+  printPosition: z.string().nullable().optional(),
+  optionals: z.string().nullable().optional(),
+  observations: z.string().nullable().optional(),
+  unitPrice: z.union([z.number(), z.string()]).optional(),
+  grade: z.array(productionGroupGradeRowSchema).min(1, "Informe ao menos uma linha na grade do grupo."),
+});
+
 const createQuotationSchema = z.object({
   customerId: z.string().optional(),
   customer: z
@@ -427,6 +479,7 @@ const createQuotationSchema = z.object({
   briefingText: z.string().optional(),
   predominantColors: z.string().optional(),
   printType: z.string().optional(),
+  modelRequirements: z.array(modelRequirementInputSchema).optional(),
   items: z.array(itemSchema).optional(),
   attachments: z.array(attachmentInputSchema).optional(),
   managerPin: z.string().optional(),
@@ -596,6 +649,23 @@ quotationsRouter.get("/", async (req: AuthenticatedRequest, res: Response): Prom
         designer: { select: { id: true, name: true, email: true, avatarUrl: true } },
         minQtyAuthorizedBy: { select: { id: true, name: true, role: true, email: true } },
         minQtyRequestedBy: { select: { id: true, name: true, role: true, email: true } },
+        modelRequirements: { orderBy: { sequenceOrder: "asc" } },
+        artworks: {
+          orderBy: [{ sequenceOrder: "asc" }, { createdAt: "asc" }],
+          include: {
+            versions: {
+              orderBy: { versionNumber: "desc" },
+              include: {
+                designer: { select: { id: true, name: true, avatarUrl: true } },
+                files: { orderBy: { createdAt: "asc" } },
+              },
+            },
+          },
+        },
+        productionGroups: {
+          orderBy: { sequenceOrder: "asc" },
+          include: { items: { orderBy: { createdAt: "asc" } } },
+        },
         items: { orderBy: { createdAt: "asc" } },
         attachments: {
           include: {
@@ -655,6 +725,23 @@ quotationsRouter.get("/:id", async (req: AuthenticatedRequest, res: Response): P
         designer: { select: { id: true, name: true, email: true, avatarUrl: true } },
         minQtyAuthorizedBy: { select: { id: true, name: true, role: true, email: true } },
         minQtyRequestedBy: { select: { id: true, name: true, role: true, email: true } },
+        modelRequirements: { orderBy: { sequenceOrder: "asc" } },
+        artworks: {
+          orderBy: [{ sequenceOrder: "asc" }, { createdAt: "asc" }],
+          include: {
+            versions: {
+              orderBy: { versionNumber: "desc" },
+              include: {
+                designer: { select: { id: true, name: true, avatarUrl: true } },
+                files: { orderBy: { createdAt: "asc" } },
+              },
+            },
+          },
+        },
+        productionGroups: {
+          orderBy: { sequenceOrder: "asc" },
+          include: { items: { orderBy: { createdAt: "asc" } } },
+        },
         items: { orderBy: { createdAt: "asc" } },
         attachments: {
           include: {
@@ -759,7 +846,15 @@ quotationsRouter.get("/:id", async (req: AuthenticatedRequest, res: Response): P
       }
     }
 
-    res.json(quotation);
+    const modelBalances = computeModelRequirementBalances(
+      (quotation as any).modelRequirements || [],
+      (quotation as any).productionGroups || []
+    );
+
+    res.json({
+      ...quotation,
+      modelBalances,
+    });
   } catch (error) {
     console.error("Erro ao buscar detalhes do orçamento:", error);
     res.status(500).json({ error: "Erro ao buscar orçamento." });
@@ -803,6 +898,48 @@ quotationsRouter.post("/", async (req: AuthenticatedRequest, res: Response): Pro
     let finalItems = data.items;
     let finalTotalQuantity = data.totalQuantity;
     let finalBudgetAmount = data.budgetAmount;
+    let resolvedRequirements: Array<{
+      sequenceOrder: number;
+      catalogProductId: string | null;
+      productModel: string;
+      isCustomModel: boolean;
+      customModelName: string | null;
+      negotiatedQuantity: number;
+      unitPrice: number;
+      subtotal: number;
+      notes: string | null;
+    }> = [];
+
+    if (data.modelRequirements && data.modelRequirements.length > 0) {
+      let reqTotalQty = 0;
+      let reqTotalAmount = 0;
+      for (let idx = 0; idx < data.modelRequirements.length; idx++) {
+        const rawReq = data.modelRequirements[idx];
+        const priced = await resolveRequirementPricing(rawReq);
+        if (priced.error) {
+          res.status(400).json({ error: priced.error });
+          return;
+        }
+        resolvedRequirements.push({
+          sequenceOrder: idx + 1,
+          catalogProductId: priced.catalogProductId,
+          productModel: priced.productModel,
+          isCustomModel: priced.isCustomModel,
+          customModelName: priced.customModelName,
+          negotiatedQuantity: rawReq.negotiatedQuantity,
+          unitPrice: priced.unitPrice,
+          subtotal: priced.subtotal,
+          notes: cleanTextOrNull(rawReq.notes),
+        });
+        reqTotalQty += rawReq.negotiatedQuantity;
+        reqTotalAmount += priced.subtotal;
+      }
+
+      if (!data.items || data.items.length === 0) {
+        finalTotalQuantity = reqTotalQty;
+        finalBudgetAmount = Number(Math.max(0, reqTotalAmount - (data.discountAmount || 0)).toFixed(2));
+      }
+    }
 
     if (data.items && data.items.length > 0) {
       const calculation = await processAndRecalculateItems(data.items, data.budgetAmount, data.totalQuantity);
@@ -812,7 +949,7 @@ quotationsRouter.post("/", async (req: AuthenticatedRequest, res: Response): Pro
       }
       finalItems = calculation.processedItems;
       finalTotalQuantity = calculation.totalQuantity;
-      finalBudgetAmount = Number((calculation.totalItemsAmount - (data.discountAmount || 0)).toFixed(2));
+      finalBudgetAmount = Number(Math.max(0, calculation.totalItemsAmount - (data.discountAmount || 0)).toFixed(2));
     }
 
     // Regra de autorização gerencial por PIN para pedidos abaixo de 10 peças
@@ -846,6 +983,8 @@ quotationsRouter.post("/", async (req: AuthenticatedRequest, res: Response): Pro
     const resolvedProductsSummary =
       data.productsSummary && data.productsSummary.trim()
         ? data.productsSummary.trim()
+        : resolvedRequirements.length > 0 && (!finalItems || finalItems.length === 0)
+        ? buildProductsSummaryFromRequirements(resolvedRequirements)
         : finalItems && finalItems.length > 0
         ? buildProductsSummaryFromItems(finalItems)
         : null;
@@ -868,6 +1007,12 @@ quotationsRouter.post("/", async (req: AuthenticatedRequest, res: Response): Pro
         minQtyAuthorizedAt,
         minQtyApprovedQuantity,
         minQtyRequestedById,
+        modelRequirements:
+          resolvedRequirements.length > 0
+            ? {
+                create: resolvedRequirements,
+              }
+            : undefined,
         items: finalItems && finalItems.length > 0
           ? {
               create: finalItems.map((it: any, idx: number) => ({
@@ -929,6 +1074,9 @@ quotationsRouter.post("/", async (req: AuthenticatedRequest, res: Response): Pro
       },
       include: {
         customer: true,
+        modelRequirements: { orderBy: { sequenceOrder: "asc" } },
+        artworks: { orderBy: { sequenceOrder: "asc" } },
+        productionGroups: { orderBy: { sequenceOrder: "asc" } },
         items: { orderBy: { createdAt: "asc" } },
         attachments: {
           include: { uploadedBy: { select: { id: true, name: true } } },
@@ -1151,6 +1299,10 @@ const updateQuotationSchema = z.object({
   observations: z.string().optional(),
   briefingText: z.string().optional(),
   frozenPriceSnapshot: z.string().optional(),
+  modelRequirements: z.array(modelRequirementInputSchema).optional(),
+  commercialTermsAccepted: z.boolean().optional(),
+  commercialTermsAcceptedBy: z.string().optional(),
+  commercialTermsNotes: z.string().optional(),
   items: z.array(itemSchema).optional(),
   attachments: z.array(attachmentInputSchema).optional(),
   notes: z.string().optional(),
@@ -1266,6 +1418,48 @@ quotationsRouter.put(
 
       const data = parseResult.data;
 
+      // Recalcular modelRequirements se enviados na edição simplificada
+      let resolvedRequirementsUpdate: Array<{
+        sequenceOrder: number;
+        catalogProductId: string | null;
+        productModel: string;
+        isCustomModel: boolean;
+        customModelName: string | null;
+        negotiatedQuantity: number;
+        unitPrice: number;
+        subtotal: number;
+        notes: string | null;
+      }> | undefined = undefined;
+      let reqTotalQty: number | undefined = undefined;
+      let reqTotalAmount: number | undefined = undefined;
+
+      if (data.modelRequirements && data.modelRequirements.length > 0) {
+        resolvedRequirementsUpdate = [];
+        reqTotalQty = 0;
+        reqTotalAmount = 0;
+        for (let idx = 0; idx < data.modelRequirements.length; idx++) {
+          const rawReq = data.modelRequirements[idx];
+          const priced = await resolveRequirementPricing(rawReq);
+          if (priced.error) {
+            res.status(400).json({ error: priced.error });
+            return;
+          }
+          resolvedRequirementsUpdate.push({
+            sequenceOrder: idx + 1,
+            catalogProductId: priced.catalogProductId,
+            productModel: priced.productModel,
+            isCustomModel: priced.isCustomModel,
+            customModelName: priced.customModelName,
+            negotiatedQuantity: rawReq.negotiatedQuantity,
+            unitPrice: priced.unitPrice,
+            subtotal: priced.subtotal,
+            notes: cleanTextOrNull(rawReq.notes),
+          });
+          reqTotalQty += rawReq.negotiatedQuantity;
+          reqTotalAmount += priced.subtotal;
+        }
+      }
+
       // Recalcular a grade antes de validar a autorização por quantidade.
       const calculation = data.items?.length
         ? await processAndRecalculateItems(data.items, data.budgetAmount || quotation.budgetAmount, data.totalQuantity || quotation.totalQuantity)
@@ -1274,17 +1468,21 @@ quotationsRouter.put(
         res.status(400).json({ error: calculation.error });
         return;
       }
-      const updatedTotalQuantity = calculation?.totalQuantity ?? data.totalQuantity;
+      const updatedTotalQuantity = calculation?.totalQuantity ?? reqTotalQty ?? data.totalQuantity;
       const effectiveDiscount =
         data.discountAmount !== undefined ? data.discountAmount : (quotation.discountAmount || 0);
       const updatedBudgetAmount = calculation
         ? Number(Math.max(0, calculation.totalItemsAmount - effectiveDiscount).toFixed(2))
+        : reqTotalAmount !== undefined
+        ? Number(Math.max(0, reqTotalAmount - effectiveDiscount).toFixed(2))
         : data.budgetAmount;
       const resolvedProductsSummary =
         data.productsSummary !== undefined && data.productsSummary.trim() !== ""
           ? data.productsSummary.trim()
           : calculation && calculation.processedItems.length > 0
           ? buildProductsSummaryFromItems(calculation.processedItems)
+          : resolvedRequirementsUpdate && resolvedRequirementsUpdate.length > 0
+          ? buildProductsSummaryFromRequirements(resolvedRequirementsUpdate)
           : data.productsSummary;
 
       // Rastrear campos modificados para auditoria e histórico detalhado
@@ -1445,7 +1643,20 @@ quotationsRouter.put(
           frozenPriceSnapshot: data.frozenPriceSnapshot,
           observations: data.observations,
           desiredDeadline: data.desiredDeadline ? new Date(data.desiredDeadline) : undefined,
+          commercialTermsAccepted: data.commercialTermsAccepted,
+          commercialTermsAcceptedAt:
+            data.commercialTermsAccepted === true && !quotation.commercialTermsAcceptedAt
+              ? new Date()
+              : undefined,
+          commercialTermsAcceptedBy: data.commercialTermsAcceptedBy,
+          commercialTermsNotes: data.commercialTermsNotes,
           ...minQtyUpdate,
+          modelRequirements: resolvedRequirementsUpdate
+            ? {
+                deleteMany: {},
+                create: resolvedRequirementsUpdate,
+              }
+            : undefined,
           items: data.items ? {
             deleteMany: {},
             create: calculation?.processedItems.map((it: any, idx: number) => ({
@@ -1484,6 +1695,20 @@ quotationsRouter.put(
         },
         include: {
           customer: true,
+          modelRequirements: { orderBy: { sequenceOrder: "asc" } },
+          artworks: {
+            orderBy: [{ sequenceOrder: "asc" }, { createdAt: "asc" }],
+            include: {
+              versions: {
+                orderBy: { versionNumber: "desc" },
+                include: { files: { orderBy: { createdAt: "asc" } } },
+              },
+            },
+          },
+          productionGroups: {
+            orderBy: { sequenceOrder: "asc" },
+            include: { items: { orderBy: { createdAt: "asc" } } },
+          },
           items: { orderBy: { createdAt: "asc" } },
           attachments: {
             include: { uploadedBy: { select: { id: true, name: true } } },
@@ -1759,6 +1984,784 @@ quotationsRouter.delete(
     } catch (error) {
       console.error("Erro ao excluir anexo:", error);
       res.status(500).json({ error: "Erro ao excluir anexo." });
+    }
+  }
+);
+
+// =========================================================================
+// ACEITE COMERCIAL + SOLICITAÇÃO DE ARTE NA MESMA FICHA
+// =========================================================================
+const acceptAndRequestArtSchema = z.object({
+  desiredDeadline: z.string().min(1, "Informe a data de entrega acordada com o cliente."),
+  acceptedBy: z.string().trim().min(2, "Informe quem confirmou o aceite pelo cliente.").optional(),
+  notes: z.string().trim().max(1000).optional(),
+  requestArt: z.boolean().optional().default(true),
+  managerPin: z.string().optional(),
+  managerId: z.string().optional(),
+});
+
+quotationsRouter.post(
+  "/:id/accept-and-request-art",
+  requireRole("VENDEDOR", "GESTOR", "ADMIN"),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const { id } = req.params;
+      const parseResult = acceptAndRequestArtSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        res.status(400).json({ error: parseResult.error.errors[0].message });
+        return;
+      }
+
+      const data = parseResult.data;
+      const quotation: any = await prisma.quotation.findUnique({
+        where: { id },
+        include: {
+          customer: true,
+          designBrief: true,
+          modelRequirements: { orderBy: { sequenceOrder: "asc" } },
+          productionOrder: true,
+        },
+      });
+
+      if (!quotation) {
+        res.status(404).json({ error: "Orçamento não encontrado." });
+        return;
+      }
+
+      if (req.user!.role === "VENDEDOR" && quotation.sellerId !== req.user!.id) {
+        res.status(403).json({
+          error: "Acesso negado: Vendedores só podem registrar aceite em suas próprias fichas.",
+        });
+        return;
+      }
+      if (
+        req.user!.role === "GESTOR" &&
+        isRestrictedGestor(req.user) &&
+        !canUserAccessAnySector(req.user, ["PRE_VENDA", "VENDAS"])
+      ) {
+        res.status(403).json({
+          error: "Acesso negado: Este gestor não possui vínculo com os setores de Pré-Venda ou Vendas.",
+        });
+        return;
+      }
+
+      if (quotation.status === "CONVERTIDA_VENDA" || quotation.productionOrder) {
+        res.status(400).json({ error: "Esta ficha já foi convertida em Ordem de Produção (OP)." });
+        return;
+      }
+
+      // Validação de PIN para pedidos abaixo de 10 peças antes de avançar para arte
+      let minQtyUpdate: any = {};
+      if (quotation.totalQuantity < 10) {
+        const hasValidApproval =
+          quotation.minQtyAuthorizedById && quotation.minQtyApprovedQuantity === quotation.totalQuantity;
+        if (!hasValidApproval) {
+          if (!data.managerPin) {
+            res.status(400).json({
+              error: `Pedidos com menos de 10 peças (${quotation.totalQuantity} peças) exigem autorização por PIN de um gestor ou administrador antes de solicitar a arte.`,
+            });
+            return;
+          }
+          const pinResult = await verifyManagerOrAdminPin(data.managerPin, data.managerId);
+          if (!pinResult.success || !pinResult.manager) {
+            res.status(403).json({ error: pinResult.error || "PIN de autorização incorreto." });
+            return;
+          }
+          minQtyUpdate = {
+            minQtyAuthorizedById: pinResult.manager.id,
+            minQtyAuthorizedAt: new Date(),
+            minQtyApprovedQuantity: quotation.totalQuantity,
+            minQtyRequestedById: req.user!.id,
+          };
+        }
+      }
+
+      const deadlineDate = new Date(data.desiredDeadline);
+      if (Number.isNaN(deadlineDate.getTime())) {
+        res.status(400).json({ error: "Data de entrega informada é inválida." });
+        return;
+      }
+
+      const acceptedByName = data.acceptedBy?.trim() || quotation.customer?.contactName || "Cliente";
+      const nextStatus = data.requestArt ? "SOLICITACAO_ARTE" : quotation.status;
+      const now = new Date();
+
+      const updated = await prisma.$transaction(async (tx) => {
+        if (data.requestArt && !quotation.designBrief) {
+          await tx.designBrief.create({
+            data: {
+              quotationId: id,
+              briefingText: quotation.observations || "Briefing inicial da pré-venda.",
+              status: "PENDING",
+            },
+          });
+        }
+
+        return tx.quotation.update({
+          where: { id },
+          data: {
+            desiredDeadline: deadlineDate,
+            commercialTermsAccepted: true,
+            commercialTermsAcceptedAt: now,
+            commercialTermsAcceptedBy: acceptedByName,
+            commercialTermsNotes: cleanTextOrNull(data.notes),
+            status: nextStatus,
+            ...minQtyUpdate,
+            timeline: {
+              create: {
+                fromStatus: quotation.status,
+                toStatus: nextStatus,
+                userId: req.user!.id,
+                notes: data.requestArt
+                  ? `Aceite comercial e data de entrega (${deadlineDate.toLocaleDateString("pt-BR")}) confirmados por ${acceptedByName}. Arte solicitada ao arte-finalista.${
+                      data.notes ? ` Obs.: ${data.notes}` : ""
+                    }`
+                  : `Aceite comercial e data de entrega (${deadlineDate.toLocaleDateString("pt-BR")}) registrados por ${acceptedByName}.`,
+              },
+            },
+          },
+          include: {
+            customer: true,
+            modelRequirements: { orderBy: { sequenceOrder: "asc" } },
+            artworks: { orderBy: { sequenceOrder: "asc" } },
+            productionGroups: { orderBy: { sequenceOrder: "asc" }, include: { items: true } },
+            items: { orderBy: { createdAt: "asc" } },
+            designBrief: true,
+            timeline: {
+              orderBy: { createdAt: "desc" },
+              include: { user: { select: { id: true, name: true, role: true, avatarUrl: true } } },
+            },
+          },
+        });
+      });
+
+      await logAudit({
+        userId: req.user!.id,
+        action: data.requestArt ? "QUOTATION_ACCEPTED_AND_ART_REQUESTED" : "QUOTATION_TERMS_ACCEPTED",
+        entityName: "Quotation",
+        entityId: id,
+        newValues: {
+          desiredDeadline: deadlineDate.toISOString(),
+          acceptedBy: acceptedByName,
+          requestArt: data.requestArt,
+          status: updated.status,
+        },
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+      });
+
+      io.to("sector_DESIGN")
+        .to("sector_DESIGNER")
+        .to("sector_PRE_VENDA")
+        .to("sector_VENDAS")
+        .to("sector_ADMIN")
+        .to("sector_GESTAO")
+        .emit("quotation_status_changed", {
+          id: updated.id,
+          quotationNumber: updated.quotationNumber,
+          teamName: updated.teamName,
+          fromStatus: quotation.status,
+          toStatus: updated.status,
+          updatedBy: req.user!.name,
+        });
+
+      res.json({
+        success: true,
+        message: data.requestArt
+          ? "Aceite comercial registrado e solicitação enviada ao arte-finalista!"
+          : "Aceite comercial e data de entrega registrados com sucesso!",
+        quotation: updated,
+      });
+    } catch (error) {
+      console.error("Erro ao registrar aceite e solicitar arte:", error);
+      res.status(500).json({ error: "Erro ao registrar aceite comercial." });
+    }
+  }
+);
+
+// =========================================================================
+// GRUPOS DE PRODUÇÃO (VÍNCULO MODELAGEM + COR + ARTE APROVADA + GRADE + NOMES/NÚMEROS)
+// =========================================================================
+
+// GET /api/quotations/:id/production-groups - Consultar grupos e saldo por modelagem
+quotationsRouter.get("/:id/production-groups", async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const quotation: any = await prisma.quotation.findUnique({
+      where: { id },
+      include: {
+        modelRequirements: { orderBy: { sequenceOrder: "asc" } },
+        artworks: {
+          orderBy: [{ sequenceOrder: "asc" }, { createdAt: "asc" }],
+          include: {
+            versions: {
+              orderBy: { versionNumber: "desc" },
+              include: {
+                designer: { select: { id: true, name: true, avatarUrl: true } },
+                files: { orderBy: { createdAt: "asc" } },
+              },
+            },
+          },
+        },
+        productionGroups: {
+          orderBy: { sequenceOrder: "asc" },
+          include: {
+            items: { orderBy: { createdAt: "asc" } },
+          },
+        },
+      },
+    });
+
+    if (!quotation) {
+      res.status(404).json({ error: "Orçamento não encontrado." });
+      return;
+    }
+
+    if (req.user!.role === "VENDEDOR" && quotation.sellerId !== req.user!.id) {
+      res.status(403).json({ error: "Acesso negado a esta ficha." });
+      return;
+    }
+
+    const modelBalances = computeModelRequirementBalances(
+      quotation.modelRequirements || [],
+      quotation.productionGroups || []
+    );
+
+    res.json({
+      quotationId: quotation.id,
+      quotationNumber: quotation.quotationNumber,
+      modelRequirements: quotation.modelRequirements,
+      artworks: quotation.artworks,
+      approvedArtworks: (quotation.artworks || []).filter((a: any) => a.status === "APPROVED"),
+      productionGroups: quotation.productionGroups,
+      modelBalances,
+    });
+  } catch (error) {
+    console.error("Erro ao carregar grupos de produção:", error);
+    res.status(500).json({ error: "Erro ao buscar grupos de produção." });
+  }
+});
+
+// PUT /api/quotations/:id/production-groups - Salvar grupos de produção vinculando modelagem, cor, arte aprovada, grade e personalizações
+const saveProductionGroupsSchema = z.object({
+  groups: z.array(productionGroupInputSchema),
+  notes: z.string().optional(),
+  managerPin: z.string().optional(),
+  managerId: z.string().optional(),
+});
+
+quotationsRouter.put(
+  "/:id/production-groups",
+  requireRole("VENDEDOR", "GESTOR", "ADMIN", "OPERADOR"),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const { id } = req.params;
+      const parseResult = saveProductionGroupsSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        res.status(400).json({ error: parseResult.error.errors[0].message });
+        return;
+      }
+
+      const quotation: any = await prisma.quotation.findUnique({
+        where: { id },
+        include: {
+          modelRequirements: { orderBy: { sequenceOrder: "asc" } },
+          artworks: {
+            orderBy: { sequenceOrder: "asc" },
+            include: {
+              versions: {
+                orderBy: { versionNumber: "desc" },
+                include: { files: { orderBy: { createdAt: "asc" } } },
+              },
+            },
+          },
+          productionOrder: {
+            include: {
+              batches: { include: { currentSector: true } },
+            },
+          },
+        },
+      });
+
+      if (!quotation) {
+        res.status(404).json({ error: "Orçamento não encontrado." });
+        return;
+      }
+
+      const isConvertedToOp = quotation.status === "CONVERTIDA_VENDA" || Boolean(quotation.productionOrder);
+      if (!isConvertedToOp) {
+        if (req.user!.role === "VENDEDOR" && quotation.sellerId !== req.user!.id) {
+          res.status(403).json({ error: "Acesso negado: Você só pode editar grupos em suas próprias fichas." });
+          return;
+        }
+        if (req.user!.role === "OPERADOR") {
+          res.status(403).json({ error: "Acesso negado: Operadores não editam grupos na fase comercial." });
+          return;
+        }
+        if (req.user!.role === "GESTOR" && !canUserAccessAnySector(req.user!, ["PRE_VENDA", "VENDAS"])) {
+          res.status(403).json({ error: "Acesso negado: Gestor sem vínculo com Pré-Venda ou Vendas." });
+          return;
+        }
+      } else {
+        if (req.user!.role === "VENDEDOR") {
+          res.status(403).json({ error: "Edição bloqueada para vendedor após conversão em OP." });
+          return;
+        }
+        const sacSector = await prisma.sector.findUnique({ where: { code: "SAC_INTERNO" } });
+        const isStillUnderSac =
+          sacSector &&
+          quotation.productionOrder?.sacApprovalStatus === "PENDING_REVIEW" &&
+          quotation.productionOrder.batches.some(
+            (b: any) => b.currentSectorId === sacSector.id && b.batchStatus !== "FINISHED"
+          );
+        if (req.user!.role !== "ADMIN" && (!canUserAccessSector(req.user!, "SAC_INTERNO") || !isStillUnderSac)) {
+          res.status(403).json({
+            error: "Edição de grupos após conversão permitida apenas durante a revisão do SAC Interno.",
+          });
+          return;
+        }
+      }
+
+      const { groups, notes, managerPin, managerId } = parseResult.data;
+      const modelReqs: any[] = quotation.modelRequirements || [];
+      const reqById = new Map<string, any>(modelReqs.map((r) => [r.id, r]));
+      const multiArts: any[] = quotation.artworks || [];
+      const artById = new Map<string, any>(multiArts.map((a) => [a.id, a]));
+      const hasApprovedMultiArts = multiArts.some((a) => a.status === "APPROVED");
+
+      const ALLOWED_GENDERS = ["MASCULINO", "FEMININO", "INFANTIL", "UNISSEX"];
+      const INFANTIL_SIZES = ["2ANOS", "4ANOS", "6ANOS", "8ANOS", "10ANOS", "12ANOS", "14ANOS", "16ANOS", "2", "4", "6", "8", "10", "12", "14", "16"];
+      const ADULT_SIZES = ["PP", "P", "M", "G", "GG", "XG", "X1", "X2", "X3", "X4", "X5", "X6", "XXG", "EXG", "U"];
+
+      const preparedGroups: Array<{
+        sequenceOrder: number;
+        modelRequirementId: string | null;
+        catalogProductId: string | null;
+        productModel: string;
+        isCustomModel: boolean;
+        customModelName: string | null;
+        colorName: string;
+        artworkId: string | null;
+        artworkVersionId: string | null;
+        artworkCodeSnapshot: string | null;
+        artworkNameSnapshot: string | null;
+        artworkVersionSnapshot: number | null;
+        fabricType: string | null;
+        isCustomFabric: boolean;
+        customFabricName: string | null;
+        collarType: string | null;
+        isCustomCollar: boolean;
+        customCollarName: string | null;
+        printPosition: string | null;
+        optionals: string | null;
+        observations: string | null;
+        unitPrice: number;
+        totalQuantity: number;
+        tpuExtraPerPiece: number;
+        itemsToCreate: any[];
+      }> = [];
+
+      let totalAllocatedQty = 0;
+      let totalGroupsAmount = 0;
+      let totalTpuExtras = 0;
+      const baseTs = Date.now();
+      let itemCounter = 0;
+
+      for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+        const grp = groups[gIdx];
+        const grpLabel = `Grupo ${gIdx + 1}`;
+
+        // 1. Resolver modelagem (a partir de modelRequirement ou catálogo/custom)
+        let matchedReq = grp.modelRequirementId ? reqById.get(grp.modelRequirementId) : null;
+        if (!matchedReq && modelReqs.length > 0) {
+          matchedReq = modelReqs.find((r) => {
+            if (grp.catalogProductId && r.catalogProductId && grp.catalogProductId === r.catalogProductId) return true;
+            const rName = (r.isCustomModel && r.customModelName ? r.customModelName : r.productModel).trim().toLowerCase();
+            const gName = (grp.isCustomModel && grp.customModelName ? grp.customModelName : grp.productModel).trim().toLowerCase();
+            return rName === gName;
+          });
+        }
+
+        const isCustomModel = Boolean(matchedReq?.isCustomModel ?? grp.isCustomModel);
+        const catalogProductId = matchedReq?.catalogProductId ?? grp.catalogProductId ?? null;
+        const customModelName = isCustomModel
+          ? cleanTextOrNull(matchedReq?.customModelName ?? grp.customModelName ?? grp.productModel)
+          : null;
+        const productModel = (
+          matchedReq?.productModel ||
+          (isCustomModel && customModelName ? customModelName : grp.productModel)
+        ).trim();
+
+        // 2. Validar arte aprovada (quando a ficha usa multi-arte)
+        let artworkRecord: any = null;
+        if (grp.artworkId) {
+          artworkRecord = artById.get(grp.artworkId);
+          if (!artworkRecord) {
+            res.status(400).json({ error: `${grpLabel}: A arte selecionada não pertence a esta ficha.` });
+            return;
+          }
+          if (artworkRecord.status !== "APPROVED") {
+            res.status(400).json({
+              error: `${grpLabel}: Apenas artes formalmente aprovadas podem ser vinculadas a grupos de produção (${artworkRecord.code} está com status '${artworkRecord.status}').`,
+            });
+            return;
+          }
+        } else if (hasApprovedMultiArts) {
+          res.status(400).json({
+            error: `${grpLabel} (${productModel} · ${grp.colorName}): Selecione uma arte aprovada para este grupo.`,
+          });
+          return;
+        }
+
+        // 3. Calcular preço unitário (base da modelagem/catálogo + R$15 se TPU 3D; Nome/Número = R$ 0)
+        let baseUnitPrice = 0;
+        if (matchedReq && typeof matchedReq.unitPrice === "number" && matchedReq.unitPrice > 0) {
+          baseUnitPrice = matchedReq.unitPrice;
+        } else if (catalogProductId) {
+          const catProd = await prisma.catalogProduct.findUnique({ where: { id: catalogProductId } });
+          baseUnitPrice = catProd ? Number(catProd.basePrice) : parseMonetaryValue(grp.unitPrice) || 0;
+        } else {
+          baseUnitPrice = parseMonetaryValue(grp.unitPrice) || 0;
+        }
+
+        const optionalsClean = cleanTextOrNull(grp.optionals);
+        const hasTpu = Boolean(optionalsClean && /TPU|ESCUDO/i.test(optionalsClean));
+        const tpuExtra = hasTpu ? 15.0 : 0.0;
+        const effectiveUnitPrice = Number((baseUnitPrice + tpuExtra).toFixed(2));
+
+        const fabricClean = grp.isCustomFabric
+          ? cleanTextOrNull(grp.customFabricName || grp.fabricType)
+          : cleanTextOrNull(grp.fabricType);
+        const collarClean = grp.isCustomCollar
+          ? cleanTextOrNull(grp.customCollarName || grp.collarType)
+          : cleanTextOrNull(grp.collarType);
+        const printPositionClean = cleanTextOrNull(grp.printPosition);
+        const obsClean = cleanTextOrNull(grp.observations);
+        const colorClean = grp.colorName.trim();
+
+        const artworkVersionId = artworkRecord?.approvedVersionId || artworkRecord?.versions?.[0]?.id || null;
+        const artworkCodeSnapshot = artworkRecord?.code || null;
+        const artworkNameSnapshot = artworkRecord?.name || null;
+        const artworkVersionSnapshot =
+          artworkRecord?.approvedVersionNumber ?? artworkRecord?.currentVersionNumber ?? null;
+
+        // 4. Validar grade e personalizações dentro do grupo (1 peça com frente+costas = conta 1 única vez!)
+        let groupTotalQty = 0;
+        const itemsToCreate: any[] = [];
+
+        for (let rIdx = 0; rIdx < grp.grade.length; rIdx++) {
+          const row = grp.grade[rIdx];
+          const normGender = row.gender.trim().toUpperCase();
+          if (!ALLOWED_GENDERS.includes(normGender)) {
+            res.status(400).json({ error: `${grpLabel}: Gênero '${row.gender}' inválido.` });
+            return;
+          }
+          const normSize = row.size.trim().toUpperCase();
+          const isValidSize =
+            normGender === "INFANTIL" ? INFANTIL_SIZES.includes(normSize) : ADULT_SIZES.includes(normSize);
+          if (!isValidSize) {
+            res.status(400).json({
+              error: `${grpLabel}: Tamanho '${row.size}' incompatível com o gênero '${row.gender}'.`,
+            });
+            return;
+          }
+
+          const rowQty = Number(row.quantity);
+          const rawPieces = Array.isArray(row.pieces) ? row.pieces : [];
+          // Filtrar apenas peças que efetivamente têm nome e/ou número preenchidos; preservar "07" exatamente como texto!
+          const personalizedPieces = rawPieces
+            .map((p) => ({
+              customName: cleanTextOrNull(p.customName),
+              customNumber: cleanTextOrNull(p.customNumber),
+            }))
+            .filter((p) => p.customName !== null || p.customNumber !== null);
+
+          if (personalizedPieces.length > rowQty) {
+            res.status(400).json({
+              error: `${grpLabel} (${productModel} · ${colorClean} · ${normGender} ${normSize}): Existem ${personalizedPieces.length} personalizações para apenas ${rowQty} peça(s) na grade.`,
+            });
+            return;
+          }
+
+          // Criar 1 QuotationItem (qty=1) para cada peça personalizada (garantindo nome/número no grupo exato)
+          for (const pc of personalizedPieces) {
+            itemsToCreate.push({
+              quotationId: id,
+              productModel,
+              catalogProductId,
+              colorName: colorClean,
+              artworkId: artworkRecord?.id || null,
+              artworkVersionId,
+              artworkCode: artworkCodeSnapshot,
+              artworkName: artworkNameSnapshot,
+              artworkVersionNumber: artworkVersionSnapshot,
+              printPosition: printPositionClean,
+              groupObservations: obsClean,
+              gender: normGender,
+              size: normSize,
+              quantity: 1,
+              unitPrice: effectiveUnitPrice,
+              subtotal: effectiveUnitPrice,
+              customName: pc.customName,
+              customNumber: pc.customNumber,
+              fabricType: fabricClean,
+              collarType: collarClean,
+              customizationNotes: optionalsClean,
+              isCustomModel,
+              customModelName,
+              isCustomFabric: Boolean(grp.isCustomFabric),
+              customFabricName: grp.isCustomFabric ? fabricClean : null,
+              isCustomCollar: Boolean(grp.isCustomCollar),
+              customCollarName: grp.isCustomCollar ? collarClean : null,
+              createdAt: new Date(baseTs + itemCounter++),
+            });
+          }
+
+          // Peças restantes dessa linha da grade sem personalização individual
+          const unpersonalizedQty = rowQty - personalizedPieces.length;
+          if (unpersonalizedQty > 0) {
+            itemsToCreate.push({
+              quotationId: id,
+              productModel,
+              catalogProductId,
+              colorName: colorClean,
+              artworkId: artworkRecord?.id || null,
+              artworkVersionId,
+              artworkCode: artworkCodeSnapshot,
+              artworkName: artworkNameSnapshot,
+              artworkVersionNumber: artworkVersionSnapshot,
+              printPosition: printPositionClean,
+              groupObservations: obsClean,
+              gender: normGender,
+              size: normSize,
+              quantity: unpersonalizedQty,
+              unitPrice: effectiveUnitPrice,
+              subtotal: Number((unpersonalizedQty * effectiveUnitPrice).toFixed(2)),
+              customName: null,
+              customNumber: null,
+              fabricType: fabricClean,
+              collarType: collarClean,
+              customizationNotes: optionalsClean,
+              isCustomModel,
+              customModelName,
+              isCustomFabric: Boolean(grp.isCustomFabric),
+              customFabricName: grp.isCustomFabric ? fabricClean : null,
+              isCustomCollar: Boolean(grp.isCustomCollar),
+              customCollarName: grp.isCustomCollar ? collarClean : null,
+              createdAt: new Date(baseTs + itemCounter++),
+            });
+          }
+
+          groupTotalQty += rowQty;
+        }
+
+        totalAllocatedQty += groupTotalQty;
+        totalGroupsAmount = Number((totalGroupsAmount + groupTotalQty * effectiveUnitPrice).toFixed(2));
+        totalTpuExtras = Number((totalTpuExtras + groupTotalQty * tpuExtra).toFixed(2));
+
+        preparedGroups.push({
+          sequenceOrder: gIdx + 1,
+          modelRequirementId: matchedReq?.id || null,
+          catalogProductId,
+          productModel,
+          isCustomModel,
+          customModelName,
+          colorName: colorClean,
+          artworkId: artworkRecord?.id || null,
+          artworkVersionId,
+          artworkCodeSnapshot,
+          artworkNameSnapshot,
+          artworkVersionSnapshot,
+          fabricType: fabricClean,
+          isCustomFabric: Boolean(grp.isCustomFabric),
+          customFabricName: grp.isCustomFabric ? fabricClean : null,
+          collarType: collarClean,
+          isCustomCollar: Boolean(grp.isCustomCollar),
+          customCollarName: grp.isCustomCollar ? collarClean : null,
+          printPosition: printPositionClean,
+          optionals: optionalsClean,
+          observations: obsClean,
+          unitPrice: effectiveUnitPrice,
+          totalQuantity: groupTotalQty,
+          tpuExtraPerPiece: tpuExtra,
+          itemsToCreate,
+        });
+      }
+
+      // Calcular quantidade e orçamento consolidados preservando regra de PIN < 10 peças
+      const totalNegotiatedReqs = modelReqs.reduce((acc, r) => acc + Number(r.negotiatedQuantity || 0), 0);
+      const baseReqsAmount = modelReqs.reduce((acc, r) => acc + Number(r.subtotal || 0), 0);
+      const nextTotalQuantity =
+        modelReqs.length > 0 ? totalNegotiatedReqs : totalAllocatedQty > 0 ? totalAllocatedQty : quotation.totalQuantity;
+      const discount = Number(quotation.discountAmount || 0);
+      const nextBudgetAmount =
+        modelReqs.length > 0
+          ? Number(Math.max(0, baseReqsAmount + totalTpuExtras - discount).toFixed(2))
+          : totalAllocatedQty > 0
+          ? Number(Math.max(0, totalGroupsAmount - discount).toFixed(2))
+          : quotation.budgetAmount;
+
+      let minQtyUpdate: any = {};
+      if (nextTotalQuantity < 10) {
+        const hasValid =
+          quotation.minQtyAuthorizedById && quotation.minQtyApprovedQuantity === nextTotalQuantity;
+        if (!hasValid) {
+          if (!managerPin) {
+            res.status(400).json({
+              error: `Total de ${nextTotalQuantity} peças exige autorização por PIN de gestor ou administrador.`,
+            });
+            return;
+          }
+          const pinRes = await verifyManagerOrAdminPin(managerPin, managerId);
+          if (!pinRes.success || !pinRes.manager) {
+            res.status(403).json({ error: pinRes.error || "PIN incorreto." });
+            return;
+          }
+          minQtyUpdate = {
+            minQtyAuthorizedById: pinRes.manager.id,
+            minQtyAuthorizedAt: new Date(),
+            minQtyApprovedQuantity: nextTotalQuantity,
+            minQtyRequestedById: req.user!.id,
+          };
+        }
+      }
+
+      const txResult = await prisma.$transaction(async (tx) => {
+        // Remover grupos e itens anteriores para sincronização limpa e atômica
+        await tx.quotationItem.deleteMany({ where: { quotationId: id } });
+        await tx.quotationProductionGroup.deleteMany({ where: { quotationId: id } });
+
+        const savedGroups: any[] = [];
+        for (const pg of preparedGroups) {
+          const createdGroup = await tx.quotationProductionGroup.create({
+            data: {
+              quotationId: id,
+              sequenceOrder: pg.sequenceOrder,
+              modelRequirementId: pg.modelRequirementId,
+              catalogProductId: pg.catalogProductId,
+              productModel: pg.productModel,
+              isCustomModel: pg.isCustomModel,
+              customModelName: pg.customModelName,
+              colorName: pg.colorName,
+              artworkId: pg.artworkId,
+              artworkVersionId: pg.artworkVersionId,
+              artworkCodeSnapshot: pg.artworkCodeSnapshot,
+              artworkNameSnapshot: pg.artworkNameSnapshot,
+              artworkVersionSnapshot: pg.artworkVersionSnapshot,
+              fabricType: pg.fabricType,
+              isCustomFabric: pg.isCustomFabric,
+              customFabricName: pg.customFabricName,
+              collarType: pg.collarType,
+              isCustomCollar: pg.isCustomCollar,
+              customCollarName: pg.customCollarName,
+              printPosition: pg.printPosition,
+              optionals: pg.optionals,
+              observations: pg.observations,
+              unitPrice: pg.unitPrice,
+              totalQuantity: pg.totalQuantity,
+              items: {
+                create: pg.itemsToCreate.map(({ quotationId: _qid, ...rest }) => ({
+                  ...rest,
+                  quotation: { connect: { id } },
+                })),
+              },
+            },
+            include: {
+              items: { orderBy: { createdAt: "asc" } },
+            },
+          });
+          savedGroups.push(createdGroup);
+        }
+
+        const allSyncedItems = await tx.quotationItem.findMany({
+          where: { quotationId: id },
+          orderBy: { createdAt: "asc" },
+        });
+
+        const resolvedSummary =
+          modelReqs.length > 0
+            ? buildProductsSummaryFromRequirements(modelReqs)
+            : buildProductsSummaryFromItems(allSyncedItems);
+
+        const updatedQuotation = await tx.quotation.update({
+          where: { id },
+          data: {
+            totalQuantity: nextTotalQuantity,
+            budgetAmount: nextBudgetAmount,
+            productsSummary: resolvedSummary || quotation.productsSummary,
+            ...minQtyUpdate,
+            timeline: {
+              create: {
+                fromStatus: quotation.status,
+                toStatus: quotation.status,
+                userId: req.user!.id,
+                notes:
+                  notes ||
+                  `Grupos de produção atualizados por ${req.user!.name}: ${savedGroups.length} grupo(s), ${totalAllocatedQty} peça(s) distribuída(s).`,
+              },
+            },
+          },
+        });
+
+        // Se já convertido (edição no SAC com lote único), ressincronizar composição do lote único
+        if (
+          quotation.productionOrder &&
+          Array.isArray(quotation.productionOrder.batches) &&
+          quotation.productionOrder.batches.length === 1
+        ) {
+          const singleBatch = quotation.productionOrder.batches[0];
+          const syncedCompositionJson =
+            allSyncedItems.length > 0
+              ? serializeBatchComposition(buildFullOpAllocations(allSyncedItems), allSyncedItems)
+              : null;
+          await tx.productionOrder.update({
+            where: { id: quotation.productionOrder.id },
+            data: {
+              totalQuantityOrdered: nextTotalQuantity,
+              productType: resolvedSummary || quotation.productionOrder.productType,
+            },
+          });
+          await tx.opBatch.update({
+            where: { id: singleBatch.id },
+            data: {
+              quantity: nextTotalQuantity,
+              sizeGridJson: syncedCompositionJson,
+            },
+          });
+        }
+
+        return { savedGroups, allSyncedItems, updatedQuotation };
+      });
+
+      const modelBalances = computeModelRequirementBalances(modelReqs, txResult.savedGroups);
+
+      await logAudit({
+        userId: req.user!.id,
+        action: "QUOTATION_PRODUCTION_GROUPS_SAVED",
+        entityName: "Quotation",
+        entityId: id,
+        newValues: {
+          groupsCount: txResult.savedGroups.length,
+          totalAllocated: totalAllocatedQty,
+          allBalanced: modelBalances.allBalanced,
+          budgetAmount: nextBudgetAmount,
+        },
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+      });
+
+      res.json({
+        success: true,
+        message: `${txResult.savedGroups.length} grupo(s) de produção salvo(s) com sucesso.`,
+        productionGroups: txResult.savedGroups,
+        items: txResult.allSyncedItems,
+        modelBalances,
+        budgetAmount: txResult.updatedQuotation.budgetAmount,
+        totalQuantity: txResult.updatedQuotation.totalQuantity,
+      });
+    } catch (error) {
+      console.error("Erro ao salvar grupos de produção:", error);
+      res.status(500).json({ error: "Erro interno ao salvar grupos de produção." });
     }
   }
 );

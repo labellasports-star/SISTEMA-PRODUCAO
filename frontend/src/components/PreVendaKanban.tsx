@@ -35,6 +35,8 @@ import { getSocket } from "../services/socket.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
 import { OpPrintSheetModal } from "./OpPrintSheetModal.js";
 import { QuotationModelagensEditor } from "./QuotationModelagensEditor.js";
+import { MultiArtworkApprovalModal } from "./MultiArtworkApprovalModal.js";
+import { ProductionGroupsModal } from "./ProductionGroupsModal.js";
 import {
   GENDER_OPTIONS,
   ModelagemForm,
@@ -44,8 +46,19 @@ import {
   formatCurrencyBR,
   groupItemsForDisplay,
   groupSavedItemsIntoModels,
+  parseMonetaryInput,
   validateAndBuildItemsPayload,
 } from "../utils/quotationModels.js";
+
+interface SimplifiedModelRequirementForm {
+  uid: number;
+  catalogProductId: string;
+  isCustomModel: boolean;
+  customModelName: string;
+  unitPriceInput: string;
+  negotiatedQuantity: string;
+  notes: string;
+}
 
 export type { PieceCustomization };
 
@@ -127,7 +140,48 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
   const allocGradeKey = () => ++nextGradeKey.current;
 
   const [models, setModels] = useState<ModelagemForm[]>([]);
-  const consolidatedTotals = calculateAllModelsTotals(models);
+  const [useSimplifiedMode, setUseSimplifiedMode] = useState(true);
+  const [simplifiedReqs, setSimplifiedReqs] = useState<SimplifiedModelRequirementForm[]>([]);
+
+  // Catálogo Oficial Labella Sports
+  const [catalogProducts, setCatalogProducts] = useState<any[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+
+  // Modais do novo fluxo Multi-Arte e Grupos de Produção
+  const [isMultiArtApprovalOpen, setIsMultiArtApprovalOpen] = useState(false);
+  const [isProductionGroupsOpen, setIsProductionGroupsOpen] = useState(false);
+
+  // Aceite Comercial + Solicitar Arte na mesma ficha
+  const [acceptDeadline, setAcceptDeadline] = useState("");
+  const [acceptByPerson, setAcceptByPerson] = useState("");
+  const [acceptNotes, setAcceptNotes] = useState("");
+  const [acceptPin, setAcceptPin] = useState("");
+  const [acceptError, setAcceptError] = useState("");
+  const [isSubmittingAccept, setIsSubmittingAccept] = useState(false);
+
+  // Totais dinâmicos (modo simplificado vs grade completa)
+  const simplifiedCalc = (() => {
+    let totalQty = 0;
+    let totalAmt = 0;
+    const summaryParts: string[] = [];
+    for (const r of simplifiedReqs) {
+      const qty = Math.max(0, Math.floor(Number(r.negotiatedQuantity) || 0));
+      const cat = !r.isCustomModel ? catalogProducts.find((p) => p.id === r.catalogProductId) : null;
+      const unit = r.isCustomModel ? parseMonetaryInput(r.unitPriceInput) : Number(cat?.basePrice || 0);
+      const name = r.isCustomModel ? (r.customModelName.trim() || "Modelo Personalizado") : (cat?.name || "Modelo");
+      totalQty += qty;
+      totalAmt += qty * unit;
+      if (qty > 0) summaryParts.push(`${qty}x ${name}`);
+    }
+    return {
+      totalQuantity: totalQty,
+      totalAmount: Number(totalAmt.toFixed(2)),
+      productsSummary: summaryParts.join(" + "),
+    };
+  })();
+
+  const consolidatedTotals = useSimplifiedMode ? simplifiedCalc : calculateAllModelsTotals(models);
   const totalQuantity = String(consolidatedTotals.totalQuantity);
 
   const [budgetAmount, setBudgetAmount] = useState("0.00");
@@ -136,11 +190,6 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
   const [observations, setObservations] = useState("");
   const [formError, setFormError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  // Catálogo Oficial Labella Sports
-  const [catalogProducts, setCatalogProducts] = useState<any[]>([]);
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogError, setCatalogError] = useState<string | null>(null);
 
   // Autorização Gerencial por PIN (< 10 peças)
   const [eligibleManagers, setEligibleManagers] = useState<any[]>([]);
@@ -214,6 +263,16 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
           }
           return prev;
         });
+        setSimplifiedReqs((prev) => {
+          if (
+            prev.length === 1 &&
+            prev[0].isCustomModel &&
+            !prev[0].customModelName
+          ) {
+            return [createDefaultSimplifiedReq(list)];
+          }
+          return prev;
+        });
       }
     } catch (err: any) {
       console.error("Erro ao carregar catálogo:", err);
@@ -237,13 +296,36 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     }
   }, [isModalOpen, catalogProducts.length]);
 
-  // Recálculo dinâmico do orçamento pela soma de todas as modelagens
+  // Recálculo dinâmico do orçamento pela soma de todas as modelagens (modo simplificado ou completo)
   useEffect(() => {
+    if (useSimplifiedMode) {
+      if (simplifiedReqs.length === 0) return;
+      setBudgetAmount(simplifiedCalc.totalAmount.toFixed(2));
+      setProductsSummary(simplifiedCalc.productsSummary);
+      return;
+    }
     if (models.length === 0) return;
     const calc = calculateAllModelsTotals(models);
     setBudgetAmount(calc.totalAmount.toFixed(2));
     setProductsSummary(calc.productsSummary);
-  }, [models]);
+  }, [models, simplifiedReqs, useSimplifiedMode, catalogProducts]);
+
+  const createDefaultSimplifiedReq = (productsList: any[]): SimplifiedModelRequirementForm => {
+    const first = productsList[0] || null;
+    return {
+      uid: allocModelUid(),
+      catalogProductId: first?.id || "",
+      isCustomModel: !first,
+      customModelName: "",
+      unitPriceInput: first ? Number(first.basePrice || 0).toFixed(2).replace(".", ",") : "45,00",
+      negotiatedQuantity: "10",
+      notes: "",
+    };
+  };
+
+  const handleAddSimplifiedReq = () => {
+    setSimplifiedReqs((prev) => [...prev, createDefaultSimplifiedReq(catalogProducts)]);
+  };
 
   const handleAddModelagem = () => {
     setModels((prev) => [
@@ -378,6 +460,8 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     setCustomerEmail("");
     setTeamName("");
     setProductsSummary("");
+    setUseSimplifiedMode(true);
+    setSimplifiedReqs([createDefaultSimplifiedReq(catalogProducts)]);
     setModels([createDefaultModelagem(allocModelUid(), allocGradeKey(), catalogProducts)]);
     setBudgetAmount("0.00");
     setDesiredDeadline("");
@@ -428,13 +512,36 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     }
     loadEligibleManagers();
 
-    const restoredModels = groupSavedItemsIntoModels(
-      quotation.items || [],
-      catalogProducts,
-      allocModelUid,
-      allocGradeKey
-    );
-    setModels(restoredModels);
+    const hasReqsOnly =
+      Array.isArray(quotation.modelRequirements) &&
+      quotation.modelRequirements.length > 0 &&
+      (!quotation.items || quotation.items.length === 0);
+
+    if (hasReqsOnly) {
+      setUseSimplifiedMode(true);
+      setSimplifiedReqs(
+        quotation.modelRequirements.map((mr: any) => ({
+          uid: allocModelUid(),
+          catalogProductId: mr.catalogProductId || "",
+          isCustomModel: Boolean(mr.isCustomModel || !mr.catalogProductId),
+          customModelName: mr.customModelName || mr.productModel || "",
+          unitPriceInput: Number(mr.unitPrice || 0).toFixed(2).replace(".", ","),
+          negotiatedQuantity: String(mr.negotiatedQuantity || 1),
+          notes: mr.notes || "",
+        }))
+      );
+      setModels([createDefaultModelagem(allocModelUid(), allocGradeKey(), catalogProducts)]);
+    } else {
+      setUseSimplifiedMode(false);
+      setSimplifiedReqs([createDefaultSimplifiedReq(catalogProducts)]);
+      const restoredModels = groupSavedItemsIntoModels(
+        quotation.items || [],
+        catalogProducts,
+        allocModelUid,
+        allocGradeKey
+      );
+      setModels(restoredModels);
+    }
 
     setUploadQueue([]);
     setExistingAttachments(quotation.attachments || []);
@@ -445,6 +552,137 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
   const handleSaveQuotation = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError("");
+
+    // Verificar se há uploads em andamento
+    const hasUploading = uploadQueue.some((i) => i.status === "uploading");
+    if (hasUploading) {
+      setFormError("Aguarde a conclusão do envio de todos os arquivos antes de salvar.");
+      return;
+    }
+
+    // Anexos concluídos com sucesso para vincular à ficha
+    const newAttachmentsPayload = uploadQueue
+      .filter((i) => i.status === "success" && i.fileUrl)
+      .map((i) => ({
+        fileName: i.uploadedFileName || i.name,
+        originalName: i.name,
+        fileType: "REFERENCE" as const,
+        fileUrl: i.fileUrl!,
+        fileSize: i.size,
+      }));
+
+    if (useSimplifiedMode) {
+      if (simplifiedReqs.length === 0) {
+        setFormError("Adicione pelo menos uma modelagem desejada.");
+        return;
+      }
+      const reqsPayload: any[] = [];
+      let totalQty = 0;
+      let totalAmt = 0;
+
+      for (let i = 0; i < simplifiedReqs.length; i++) {
+        const r = simplifiedReqs[i];
+        const qty = Number(r.negotiatedQuantity);
+        if (!Number.isInteger(qty) || qty < 1) {
+          setFormError(`Modelagem ${i + 1}: Informe uma quantidade inteira de pelo menos 1 peça.`);
+          return;
+        }
+        if (r.isCustomModel) {
+          if (!r.customModelName.trim()) {
+            setFormError(`Modelagem ${i + 1}: Informe o nome do modelo personalizado.`);
+            return;
+          }
+          const unit = parseMonetaryInput(r.unitPriceInput);
+          if (unit <= 0) {
+            setFormError(`Modelagem ${i + 1}: Informe o valor unitário maior que zero.`);
+            return;
+          }
+          reqsPayload.push({
+            catalogProductId: null,
+            productModel: r.customModelName.trim(),
+            isCustomModel: true,
+            customModelName: r.customModelName.trim(),
+            negotiatedQuantity: qty,
+            unitPrice: unit,
+            notes: r.notes.trim() || undefined,
+          });
+          totalQty += qty;
+          totalAmt += qty * unit;
+        } else {
+          const cat = catalogProducts.find((p) => p.id === r.catalogProductId);
+          if (!cat) {
+            setFormError(`Modelagem ${i + 1}: Selecione um produto do catálogo ou escolha "Outros".`);
+            return;
+          }
+          const unit = Number(cat.basePrice || 0);
+          reqsPayload.push({
+            catalogProductId: cat.id,
+            productModel: cat.name,
+            isCustomModel: false,
+            customModelName: null,
+            negotiatedQuantity: qty,
+            unitPrice: unit,
+            notes: r.notes.trim() || undefined,
+          });
+          totalQty += qty;
+          totalAmt += qty * unit;
+        }
+      }
+
+      if (totalQty < 10) {
+        const isAlreadyApproved = isEditMode && currentApproval && currentApproval.qty === totalQty;
+        if (!isAlreadyApproved && !managerPin.trim()) {
+          setFormError("Para pedidos abaixo de 10 peças no total da ficha, informe o PIN de um Gestor ou Administrador para autorizar.");
+          return;
+        }
+      }
+
+      setIsSubmitting(true);
+      try {
+        const payload = {
+          customer: {
+            companyName: customerName,
+            contactName,
+            phone,
+            email: customerEmail.trim() || undefined,
+          },
+          teamName,
+          productsSummary: productsSummary.trim() || simplifiedCalc.productsSummary,
+          totalQuantity: totalQty,
+          budgetAmount: Number(totalAmt.toFixed(2)),
+          desiredDeadline: desiredDeadline ? new Date(desiredDeadline).toISOString() : undefined,
+          briefingText,
+          observations: observations.trim() || undefined,
+          managerPin: managerPin.trim() || undefined,
+          managerId: selectedManagerId || undefined,
+          modelRequirements: reqsPayload,
+          attachments: newAttachmentsPayload.length > 0 ? newAttachmentsPayload : undefined,
+        };
+
+        if (isEditMode && editingQuotationId) {
+          await api.updateQuotation(editingQuotationId, payload);
+          setIsModalOpen(false);
+          await loadQuotations();
+          if (selectedQuotation && selectedQuotation.id === editingQuotationId) {
+            const freshDetails = await api.getQuotationDetails(editingQuotationId);
+            setSelectedQuotation(freshDetails);
+          }
+        } else {
+          const created = await api.createQuotation(payload);
+          setIsModalOpen(false);
+          await loadQuotations();
+          if (created?.id) {
+            const freshDetails = await api.getQuotationDetails(created.id);
+            setSelectedQuotation(freshDetails);
+          }
+        }
+      } catch (err: any) {
+        setFormError(err.message || "Erro ao salvar pré-venda simplificada.");
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
 
     const built = validateAndBuildItemsPayload(models);
     if (built.error) {
@@ -463,32 +701,13 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
       }
     }
 
-    // Verificar se há uploads em andamento
-    const hasUploading = uploadQueue.some((i) => i.status === "uploading");
-    if (hasUploading) {
-      setFormError("Aguarde a conclusão do envio de todos os arquivos antes de salvar.");
-      return;
-    }
-
     setIsSubmitting(true);
     try {
       const calculatedBudget = built.totalAmount;
       const resolvedSummary = productsSummary.trim() || built.productsSummary;
       const itemsPayload = built.itemsPayload;
 
-      // Anexos concluídos com sucesso para vincular à ficha
-      const newAttachmentsPayload = uploadQueue
-        .filter((i) => i.status === "success" && i.fileUrl)
-        .map((i) => ({
-          fileName: i.uploadedFileName || i.name,
-          originalName: i.name,
-          fileType: "REFERENCE" as const,
-          fileUrl: i.fileUrl!,
-          fileSize: i.size,
-        }));
-
       if (isEditMode && editingQuotationId) {
-        // Atualização da cotação com todas as modelagens
         await api.updateQuotation(editingQuotationId, {
           customer: {
             companyName: customerName,
@@ -516,7 +735,6 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
           setSelectedQuotation(freshDetails);
         }
       } else {
-        // Criação de nova oportunidade com todas as modelagens
         await api.createQuotation({
           customer: {
             companyName: customerName,
@@ -564,8 +782,45 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     try {
       const details = await api.getQuotationDetails(id);
       setSelectedQuotation(details);
+      setAcceptDeadline(
+        details.desiredDeadline
+          ? details.desiredDeadline.substring(0, 10)
+          : new Date(Date.now() + 20 * 86400000).toISOString().substring(0, 10)
+      );
+      setAcceptByPerson(details.commercialTermsAcceptedBy || details.customer?.contactName || "");
+      setAcceptNotes(details.commercialTermsNotes || "");
+      setAcceptPin("");
+      setAcceptError("");
     } catch (err: any) {
       alert(err.message || "Erro ao abrir detalhes da ficha.");
+    }
+  };
+
+  const handleAcceptAndRequestArt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedQuotation) return;
+    setAcceptError("");
+    if (!acceptDeadline) {
+      setAcceptError("Informe a data de entrega acordada com o cliente.");
+      return;
+    }
+    setIsSubmittingAccept(true);
+    try {
+      await api.acceptAndRequestArt(selectedQuotation.id, {
+        desiredDeadline: new Date(acceptDeadline).toISOString(),
+        acceptedBy: acceptByPerson.trim() || selectedQuotation.customer?.contactName || "Cliente",
+        notes: acceptNotes.trim() || undefined,
+        requestArt: true,
+        managerPin: acceptPin.trim() || undefined,
+      });
+      await loadQuotations();
+      const fresh = await api.getQuotationDetails(selectedQuotation.id);
+      setSelectedQuotation(fresh);
+      setAcceptPin("");
+    } catch (err: any) {
+      setAcceptError(err.message || "Erro ao registrar aceite e solicitar arte.");
+    } finally {
+      setIsSubmittingAccept(false);
     }
   };
 
@@ -870,15 +1125,223 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                 </div>
               </div>
 
-              {/* EDITOR DE MÚLTIPLAS MODELAGENS (CATÁLOGO OU OUTROS + GRADE + PERSONALIZAÇÕES + SUBTOTAIS) */}
-              <QuotationModelagensEditor
-                models={models}
-                setModels={setModels}
-                catalogProducts={catalogProducts}
-                onAddModelagem={handleAddModelagem}
-                nextGradeKey={allocGradeKey}
-                accentColor="sky"
-              />
+              {/* ESCOLHA DO MODO DE PREENCHIMENTO: PRÉ-VENDA SIMPLIFICADA (PADRÃO) OU GRADE COMPLETA */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-800/50 bg-sky-950/20 px-3.5 py-2.5">
+                <div>
+                  <span className="text-xs font-bold text-sky-300 block">
+                    {useSimplifiedMode
+                      ? "Pré-Venda Simplificada — Modelagens, Quantidades e Briefing"
+                      : "Modo Avançado — Grade Completa de Tamanhos e Personalizações"}
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    {useSimplifiedMode
+                      ? "Salve sem preencher grade, nomes, números ou tecido/gola. Você vinculará cores, artes e grade após a aprovação das artes."
+                      : "Use este modo apenas se já tiver toda a grade e especificações finais definidas agora."}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="btn-toggle-simplified-mode"
+                  onClick={() => setUseSimplifiedMode((v) => !v)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-[11px] font-semibold text-sky-300 transition shrink-0"
+                >
+                  {useSimplifiedMode ? "Preencher grade completa agora" : "Voltar para Pré-Venda Simplificada"}
+                </button>
+              </div>
+
+              {useSimplifiedMode ? (
+                <div
+                  data-testid="simplified-model-requirements-editor"
+                  className="rounded-xl border border-sky-900/40 bg-sky-950/20 p-3.5 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Layers className="h-4 w-4 text-sky-400" />
+                      <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
+                        Modelagens e Quantidades Desejadas ({simplifiedReqs.length})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAddSimplifiedReq}
+                      data-testid="btn-add-simplified-model"
+                      className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-500 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm transition"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Adicionar modelagem
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {simplifiedReqs.map((req, idx) => {
+                      const cat = !req.isCustomModel
+                        ? catalogProducts.find((p) => p.id === req.catalogProductId)
+                        : null;
+                      const unit = req.isCustomModel
+                        ? parseMonetaryInput(req.unitPriceInput)
+                        : Number(cat?.basePrice || 0);
+                      const qty = Math.max(0, Math.floor(Number(req.negotiatedQuantity) || 0));
+                      const sub = qty * unit;
+
+                      return (
+                        <div
+                          key={req.uid}
+                          data-testid={`simplified-model-row-${idx}`}
+                          className="rounded-xl border border-slate-800 bg-slate-900/85 p-3 space-y-2.5"
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                            <div className="sm:col-span-6">
+                              <label className="text-[11px] text-slate-300 font-medium block mb-1">
+                                Modelagem {idx + 1} *
+                              </label>
+                              <select
+                                data-testid={`simplified-model-select-${idx}`}
+                                value={req.isCustomModel ? "OUTROS" : req.catalogProductId}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setSimplifiedReqs((prev) =>
+                                    prev.map((item) => {
+                                      if (item.uid !== req.uid) return item;
+                                      if (val === "OUTROS") {
+                                        return { ...item, isCustomModel: true, catalogProductId: "" };
+                                      }
+                                      const prod = catalogProducts.find((p) => p.id === val);
+                                      return {
+                                        ...item,
+                                        isCustomModel: false,
+                                        catalogProductId: val,
+                                        customModelName: "",
+                                        unitPriceInput: prod
+                                          ? Number(prod.basePrice || 0).toFixed(2).replace(".", ",")
+                                          : item.unitPriceInput,
+                                      };
+                                    })
+                                  );
+                                }}
+                                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                              >
+                                {catalogProducts.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name} — {formatCurrencyBR(Number(p.basePrice || 0))}
+                                  </option>
+                                ))}
+                                <option value="OUTROS" className="text-amber-300 font-semibold">
+                                  Outros (Modelo Fora do Catálogo)
+                                </option>
+                              </select>
+                            </div>
+
+                            <div className="sm:col-span-3">
+                              <label className="text-[11px] text-slate-300 font-medium block mb-1">
+                                Quantidade Desejada *
+                              </label>
+                              <input
+                                type="number"
+                                min="1"
+                                step="1"
+                                required
+                                data-testid={`simplified-model-qty-${idx}`}
+                                value={req.negotiatedQuantity}
+                                onChange={(e) =>
+                                  setSimplifiedReqs((prev) =>
+                                    prev.map((item) =>
+                                      item.uid === req.uid
+                                        ? { ...item, negotiatedQuantity: e.target.value }
+                                        : item
+                                    )
+                                  )
+                                }
+                                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white font-mono focus:border-sky-500 focus:outline-none"
+                              />
+                            </div>
+
+                            <div className="sm:col-span-2 text-right">
+                              <span className="block text-[10px] text-slate-400">Subtotal</span>
+                              <span className="font-mono text-xs font-bold text-emerald-400">
+                                {formatCurrencyBR(sub)}
+                              </span>
+                            </div>
+
+                            <div className="sm:col-span-1 flex justify-end">
+                              <button
+                                type="button"
+                                disabled={simplifiedReqs.length <= 1}
+                                onClick={() =>
+                                  setSimplifiedReqs((prev) =>
+                                    prev.length > 1 ? prev.filter((item) => item.uid !== req.uid) : prev
+                                  )
+                                }
+                                className="rounded-lg border border-slate-700 bg-slate-950 p-2 text-slate-400 hover:text-rose-400 disabled:opacity-30"
+                                title="Remover modelagem"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {req.isCustomModel && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                              <div>
+                                <label className="text-[11px] text-amber-300 font-medium block mb-1">
+                                  Nome do Modelo Personalizado *
+                                </label>
+                                <input
+                                  type="text"
+                                  required
+                                  data-testid={`simplified-model-custom-name-${idx}`}
+                                  value={req.customModelName}
+                                  onChange={(e) =>
+                                    setSimplifiedReqs((prev) =>
+                                      prev.map((item) =>
+                                        item.uid === req.uid
+                                          ? { ...item, customModelName: e.target.value }
+                                          : item
+                                      )
+                                    )
+                                  }
+                                  placeholder="Ex: Camisa Prime Dry Fit"
+                                  className="w-full rounded-lg bg-slate-950 border border-amber-500/50 px-3 py-1.5 text-xs text-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-[11px] text-amber-300 font-medium block mb-1">
+                                  Valor Unitário (R$) *
+                                </label>
+                                <input
+                                  type="text"
+                                  required
+                                  data-testid={`simplified-model-custom-price-${idx}`}
+                                  value={req.unitPriceInput}
+                                  onChange={(e) =>
+                                    setSimplifiedReqs((prev) =>
+                                      prev.map((item) =>
+                                        item.uid === req.uid
+                                          ? { ...item, unitPriceInput: e.target.value }
+                                          : item
+                                      )
+                                    )
+                                  }
+                                  placeholder="Ex: 59,90"
+                                  className="w-full rounded-lg bg-slate-950 border border-amber-500/50 px-3 py-1.5 text-xs text-white font-mono"
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <QuotationModelagensEditor
+                  models={models}
+                  setModels={setModels}
+                  catalogProducts={catalogProducts}
+                  onAddModelagem={handleAddModelagem}
+                  nextGradeKey={allocGradeKey}
+                  accentColor="sky"
+                />
+              )}
 
               {/* Quantidade, Valor Orçado e Prazo Desejado */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1286,28 +1749,42 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                 </button>
               )}
 
-              {/* AGUARDANDO APROVAÇÃO DA ARTE: Decisão do cliente */}
+              {/* AGUARDANDO APROVAÇÃO DA ARTE: Decisão do cliente (Multi-Arte lado a lado ou legado) */}
               {selectedQuotation.status === "AGUARDANDO_APROVACAO_ARTE" && (
                 (!currentUser || currentUser.role === "ADMIN" || currentUser.role === "GESTOR" || selectedQuotation.sellerId === currentUser.id) ? (
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenRevisionModal(selectedQuotation)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600/20 text-rose-300 border border-rose-500/40 hover:bg-rose-600 hover:text-white px-3 py-1.5 text-xs font-semibold shadow-sm transition"
-                      title="Solicitar alterações ao designer responsável com base no parecer do cliente"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      Alteração de arte
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenReviewApproveModal(selectedQuotation)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600 hover:text-white px-3 py-1.5 text-xs font-semibold shadow-sm transition"
-                      title="Revisar ficha e registrar aprovação formal da arte pelo cliente"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      Arte aprovada
-                    </button>
+                    {Array.isArray(selectedQuotation.artworks) && selectedQuotation.artworks.length > 0 ? (
+                      <button
+                        type="button"
+                        data-testid="btn-open-multi-art-approval"
+                        onClick={() => setIsMultiArtApprovalOpen(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white px-3.5 py-1.5 text-xs font-bold shadow-md shadow-purple-600/30 transition"
+                      >
+                        <Palette className="h-3.5 w-3.5" />
+                        Avaliar / Aprovar Artes Lado a Lado ({selectedQuotation.artworks.length})
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenRevisionModal(selectedQuotation)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600/20 text-rose-300 border border-rose-500/40 hover:bg-rose-600 hover:text-white px-3 py-1.5 text-xs font-semibold shadow-sm transition"
+                          title="Solicitar alterações ao designer responsável com base no parecer do cliente"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Alteração de arte
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenReviewApproveModal(selectedQuotation)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600 hover:text-white px-3 py-1.5 text-xs font-semibold shadow-sm transition"
+                          title="Revisar ficha e registrar aprovação formal da arte pelo cliente"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Arte aprovada
+                        </button>
+                      </>
+                    )}
                   </div>
                 ) : (
                   <span className="text-xs text-slate-500 italic">
@@ -1329,14 +1806,36 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                 <>
                   {selectedQuotation.isArtworkApproved ? (
                     (!currentUser || currentUser.role === "ADMIN" || currentUser.role === "GESTOR" || selectedQuotation.sellerId === currentUser.id) && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenReviewApproveModal(selectedQuotation, true)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-semibold shadow-md shadow-emerald-600/30 transition"
-                      >
-                        <ArrowRight className="h-3.5 w-3.5" />
-                        Revisar e converter em pedido
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {Array.isArray(selectedQuotation.artworks) && selectedQuotation.artworks.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setIsMultiArtApprovalOpen(true)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-purple-600/25 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/40 px-3 py-1.5 text-xs font-semibold transition"
+                          >
+                            <Palette className="h-3.5 w-3.5" />
+                            Artes ({selectedQuotation.artworks.filter((a: any) => a.status === "APPROVED").length}/{selectedQuotation.artworks.length})
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="btn-open-production-groups"
+                          onClick={() => setIsProductionGroupsOpen(true)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white px-3 py-1.5 text-xs font-bold shadow-md shadow-sky-600/25 transition"
+                        >
+                          <Layers className="h-3.5 w-3.5" />
+                          Montar Grupos de Produção ({selectedQuotation.productionGroups?.length || 0})
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="btn-open-convert-op"
+                          onClick={() => handleOpenReviewApproveModal(selectedQuotation, true)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-semibold shadow-md shadow-emerald-600/30 transition"
+                        >
+                          <ArrowRight className="h-3.5 w-3.5" />
+                          Revisar e converter em OP
+                        </button>
+                      </div>
                     )
                   ) : (
                     <button
@@ -1356,6 +1855,332 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                 </span>
               )}
             </div>
+
+            {/* ACEITE COMERCIAL + SOLICITAÇÃO DE ARTE NA MESMA FICHA */}
+            {selectedQuotation.status !== "CONVERTIDA_VENDA" &&
+              !selectedQuotation.productionOrder &&
+              ["NOVA_SOLICITACAO", "ORCAMENTO_PREPARACAO", "ORCAMENTO_ENVIADO", "AGUARDANDO_RESPOSTA"].includes(
+                selectedQuotation.status
+              ) &&
+              (!currentUser ||
+                currentUser.role === "ADMIN" ||
+                currentUser.role === "GESTOR" ||
+                selectedQuotation.sellerId === currentUser.id) && (
+                <form
+                  onSubmit={handleAcceptAndRequestArt}
+                  data-testid="accept-and-request-art-card"
+                  className="rounded-xl border border-emerald-500/40 bg-emerald-950/15 p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-900/40 pb-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                        Aceite do Cliente & Solicitar Arte ao Arte-Finalista
+                      </h4>
+                    </div>
+                    {selectedQuotation.commercialTermsAccepted && (
+                      <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                        Termos aceitos ✓
+                      </span>
+                    )}
+                  </div>
+
+                  {acceptError && (
+                    <div className="rounded-lg bg-rose-500/15 border border-rose-500/40 p-2.5 text-xs text-rose-200">
+                      {acceptError}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="text-[11px] text-slate-300 font-medium block mb-1">
+                        Data de Entrega Acordada *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        data-testid="input-accept-deadline"
+                        value={acceptDeadline}
+                        onChange={(e) => setAcceptDeadline(e.target.value)}
+                        className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-slate-300 font-medium block mb-1">
+                        Confirmado por (Cliente) *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        data-testid="input-accept-by"
+                        value={acceptByPerson}
+                        onChange={(e) => setAcceptByPerson(e.target.value)}
+                        placeholder="Nome do responsável"
+                        className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-slate-300 font-medium block mb-1">
+                        Observações do Aceite
+                      </label>
+                      <input
+                        type="text"
+                        data-testid="input-accept-notes"
+                        value={acceptNotes}
+                        onChange={(e) => setAcceptNotes(e.target.value)}
+                        placeholder="Ex: Sinal confirmado, termos aceitos"
+                        className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {selectedQuotation.totalQuantity < 10 &&
+                    selectedQuotation.minQtyApprovedQuantity !== selectedQuotation.totalQuantity && (
+                      <div className="rounded-lg bg-amber-950/40 border border-amber-600/40 p-2.5 flex flex-wrap items-center gap-3 text-xs">
+                        <span className="text-amber-300 font-semibold">
+                          Pedido &lt; 10 peças ({selectedQuotation.totalQuantity} pcs) — Informe PIN do Gestor/Admin:
+                        </span>
+                        <input
+                          type="password"
+                          maxLength={8}
+                          value={acceptPin}
+                          onChange={(e) => setAcceptPin(e.target.value)}
+                          placeholder="PIN (4-6 dígitos)"
+                          className="rounded bg-slate-950 border border-amber-500/50 px-2.5 py-1 text-xs text-white font-mono"
+                        />
+                      </div>
+                    )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={isSubmittingAccept}
+                      data-testid="btn-confirm-accept-and-request-art"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-4 py-2 text-xs font-bold text-white shadow-md shadow-emerald-600/30 transition"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      {isSubmittingAccept
+                        ? "Registrando..."
+                        : "Confirmar Aceite e Solicitar Arte ao Arte-Finalista"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+            {/* RESUMO DE ACEITE COMERCIAL QUANDO JÁ REGISTRADO */}
+            {selectedQuotation.commercialTermsAccepted && (
+              <div className="rounded-xl border border-emerald-700/40 bg-emerald-950/20 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-emerald-300 flex items-center gap-1.5 font-semibold">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                  Aceite comercial registrado por <strong>{selectedQuotation.commercialTermsAcceptedBy || "Cliente"}</strong>
+                  {selectedQuotation.commercialTermsAcceptedAt
+                    ? ` em ${new Date(selectedQuotation.commercialTermsAcceptedAt).toLocaleDateString("pt-BR")}`
+                    : ""}
+                </span>
+                {selectedQuotation.desiredDeadline && (
+                  <span className="text-amber-300 font-mono font-bold">
+                    Entrega acordada: {new Date(selectedQuotation.desiredDeadline).toLocaleDateString("pt-BR")}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* GALERIA MULTI-ARTE DA FICHA */}
+            {Array.isArray(selectedQuotation.artworks) && selectedQuotation.artworks.length > 0 && (
+              <div
+                data-testid="details-multi-artworks-section"
+                className="rounded-xl border border-purple-500/30 bg-purple-950/15 p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-900/40 pb-2">
+                  <div className="flex items-center gap-2">
+                    <Palette className="h-4 w-4 text-purple-400" />
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-purple-300">
+                      Artes da Ficha ({selectedQuotation.artworks.length} total ·{" "}
+                      {selectedQuotation.artworks.filter((a: any) => a.status === "APPROVED").length} aprovada(s))
+                    </h4>
+                  </div>
+                  {selectedQuotation.status !== "CONVERTIDA_VENDA" &&
+                    ["AGUARDANDO_APROVACAO_ARTE", "ORCAMENTO_APROVADO"].includes(selectedQuotation.status) && (
+                      <button
+                        type="button"
+                        onClick={() => setIsMultiArtApprovalOpen(true)}
+                        className="rounded-lg bg-purple-600 hover:bg-purple-500 px-3 py-1 text-[11px] font-bold text-white transition"
+                      >
+                        Avaliar / Aprovar Lado a Lado
+                      </button>
+                    )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {selectedQuotation.artworks.map((art: any) => {
+                    const ver =
+                      (art.approvedVersionId
+                        ? (art.versions || []).find((v: any) => v.id === art.approvedVersionId)
+                        : null) || (art.versions || [])[0];
+                    const files: any[] = ver?.files || [];
+                    const preview = files.find(
+                      (f) => f.fileRole === "PREVIEW" || ["PNG", "JPG", "JPEG", "WEBP"].includes((f.fileExtension || "").toUpperCase())
+                    );
+                    return (
+                      <div
+                        key={art.id}
+                        className={`rounded-lg border p-2.5 space-y-2 text-xs ${
+                          art.status === "APPROVED"
+                            ? "border-emerald-600/50 bg-emerald-950/15"
+                            : art.status === "REVISION_REQUESTED"
+                            ? "border-rose-600/50 bg-rose-950/15"
+                            : "border-slate-800 bg-slate-950/70"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-mono font-bold text-purple-300">{art.code}</span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                              art.status === "APPROVED"
+                                ? "bg-emerald-500/20 text-emerald-300"
+                                : art.status === "REVISION_REQUESTED"
+                                ? "bg-rose-500/20 text-rose-300"
+                                : "bg-cyan-500/20 text-cyan-300"
+                            }`}
+                          >
+                            {art.status === "APPROVED"
+                              ? `Aprovada v${art.approvedVersionNumber || 1}`
+                              : art.status === "REVISION_REQUESTED"
+                              ? "Ajuste"
+                              : `v${art.currentVersionNumber}`}
+                          </span>
+                        </div>
+                        <p className="font-semibold text-white truncate" title={art.name}>
+                          {art.name}
+                        </p>
+                        {preview && (
+                          <div className="flex justify-center rounded bg-slate-900 p-1.5 border border-slate-800">
+                            <img
+                              src={api.getAuthenticatedFileUrl(preview.fileUrl)}
+                              alt={art.name}
+                              className="h-24 object-contain"
+                            />
+                          </div>
+                        )}
+                        <div className="flex flex-wrap gap-1">
+                          {files.map((f: any) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => api.downloadFile(f.fileUrl, f.originalName || f.fileName)}
+                              className="inline-flex items-center gap-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 px-1.5 py-0.5 text-[10px] text-sky-300"
+                            >
+                              <Download className="h-2.5 w-2.5" />
+                              {f.viewLabel || f.fileExtension}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* MODELAGENS NEGOCIADAS + SALDO + GRUPOS DE PRODUÇÃO */}
+            {(selectedQuotation.modelRequirements?.length > 0 || selectedQuotation.productionGroups?.length > 0) && (
+              <div
+                data-testid="details-production-groups-section"
+                className="rounded-xl border border-sky-500/30 bg-sky-950/15 p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-900/40 pb-2">
+                  <div className="flex items-center gap-2">
+                    <Layers className="h-4 w-4 text-sky-400" />
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-sky-300">
+                      Modelagens Negociadas & Grupos de Produção ({selectedQuotation.productionGroups?.length || 0} grupo(s))
+                    </h4>
+                  </div>
+                  {selectedQuotation.status !== "CONVERTIDA_VENDA" && selectedQuotation.isArtworkApproved && (
+                    <button
+                      type="button"
+                      onClick={() => setIsProductionGroupsOpen(true)}
+                      className="rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1 text-[11px] font-bold text-white transition"
+                    >
+                      Montar / Editar Grupos de Produção
+                    </button>
+                  )}
+                </div>
+
+                {selectedQuotation.modelBalances?.entries?.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                    {selectedQuotation.modelBalances.entries.map((b: any) => (
+                      <div
+                        key={b.modelRequirementId}
+                        className={`rounded-lg border px-3 py-2 flex items-center justify-between gap-2 ${
+                          b.isBalanced
+                            ? "border-emerald-700/50 bg-emerald-950/20"
+                            : "border-amber-700/50 bg-amber-950/20"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <strong className="text-white block truncate">{b.productModel}</strong>
+                          <span className="text-[11px] text-slate-400 font-mono">
+                            {b.allocatedQuantity} / {b.negotiatedQuantity} pcs
+                          </span>
+                        </div>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold font-mono shrink-0 ${
+                            b.isBalanced ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"
+                          }`}
+                        >
+                          {b.isBalanced ? "OK ✓" : b.remainingQuantity > 0 ? `Saldo: ${b.remainingQuantity}` : `Excesso: ${Math.abs(b.remainingQuantity)}`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {selectedQuotation.productionGroups?.length > 0 && (
+                  <div className="space-y-2">
+                    {selectedQuotation.productionGroups.map((pg: any, idx: number) => (
+                      <div
+                        key={pg.id || idx}
+                        className="rounded-lg border border-slate-800 bg-slate-950/80 p-3 text-xs space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <strong className="text-white">
+                            {pg.productModel} · <span className="text-sky-300">{pg.colorName}</span> ·{" "}
+                            <span className="text-purple-300">
+                              {pg.artworkCodeSnapshot || pg.artworkNameSnapshot || "Sem arte"}
+                              {pg.artworkVersionSnapshot ? ` (v${pg.artworkVersionSnapshot})` : ""}
+                            </span>
+                          </strong>
+                          <span className="font-mono font-bold text-emerald-400">
+                            {pg.totalQuantity} pcs
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 flex flex-wrap gap-x-3 gap-y-0.5">
+                          {pg.fabricType && <span>Tecido: <strong className="text-slate-200">{pg.fabricType}</strong></span>}
+                          {pg.collarType && <span>Gola: <strong className="text-slate-200">{pg.collarType}</strong></span>}
+                          {pg.printPosition && <span>Estampa: <strong className="text-slate-200">{pg.printPosition}</strong></span>}
+                          {pg.optionals && <span>Opcionais: <strong className="text-amber-300">{pg.optionals}</strong></span>}
+                        </div>
+                        {pg.items?.some((it: any) => it.customName || it.customNumber) && (
+                          <div className="flex flex-wrap gap-1 pt-1">
+                            {pg.items
+                              .filter((it: any) => it.customName || it.customNumber)
+                              .slice(0, 12)
+                              .map((it: any, pIdx: number) => (
+                                <span
+                                  key={it.id || pIdx}
+                                  className="rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-[10px] text-slate-200 font-mono"
+                                >
+                                  {it.gender?.slice(0, 4)}. {it.size} · {it.customName || "—"} · {it.customNumber ?? "—"}
+                                </span>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* SEÇÃO DA ARTE DESENVOLVIDA / VERSÕES ENVIADAS PARA APROVAÇÃO */}
             {selectedQuotation.designBrief?.versions && selectedQuotation.designBrief.versions.length > 0 && (() => {
@@ -2251,6 +3076,34 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
         }}
         quotationId={sheetQuotationId || undefined}
         currentUser={currentUser || { id: "", name: "Vendedor", role: "VENDEDOR", hasPin: true }}
+      />
+
+      {/* MODAL APROVAÇÃO MULTI-ARTE LADO A LADO */}
+      <MultiArtworkApprovalModal
+        isOpen={isMultiArtApprovalOpen}
+        onClose={() => setIsMultiArtApprovalOpen(false)}
+        quotation={selectedQuotation}
+        onUpdated={async () => {
+          await loadQuotations();
+          if (selectedQuotation?.id) {
+            const fresh = await api.getQuotationDetails(selectedQuotation.id);
+            setSelectedQuotation(fresh);
+          }
+        }}
+      />
+
+      {/* MODAL GRUPOS DE PRODUÇÃO (MODELAGEM + COR + ARTE APROVADA + GRADE + NOMES/NÚMEROS) */}
+      <ProductionGroupsModal
+        isOpen={isProductionGroupsOpen}
+        onClose={() => setIsProductionGroupsOpen(false)}
+        quotationId={selectedQuotation?.id || null}
+        onSaved={async () => {
+          await loadQuotations();
+          if (selectedQuotation?.id) {
+            const fresh = await api.getQuotationDetails(selectedQuotation.id);
+            setSelectedQuotation(fresh);
+          }
+        }}
       />
 
       {/* MODAL DE IMPRESSÃO A4 DA FICHA DA OP */}
