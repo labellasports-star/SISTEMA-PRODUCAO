@@ -238,6 +238,23 @@ export function computeModelRequirementBalances(
   };
 }
 
+const RASTER_IMAGE_EXTENSIONS = new Set(["PNG", "JPG", "JPEG", "WEBP", "GIF", "BMP", "AVIF"]);
+
+export function isRasterImageFile(file: {
+  fileExtension?: string | null;
+  fileUrl?: string | null;
+  fileName?: string | null;
+  originalName?: string | null;
+}): boolean {
+  const ext = String(file?.fileExtension || "")
+    .replace(/^\./, "")
+    .trim()
+    .toUpperCase();
+  if (ext && RASTER_IMAGE_EXTENSIONS.has(ext)) return true;
+  const candidate = String(file?.fileUrl || file?.fileName || file?.originalName || "");
+  return /\.(png|jpe?g|webp|gif|bmp|avif)(\?|$)/i.test(candidate);
+}
+
 export function resolveArtworkVersionFiles(artwork: any, preferredVersionId?: string | null) {
   if (!artwork) {
     return {
@@ -263,11 +280,24 @@ export function resolveArtworkVersionFiles(artwork: any, preferredVersionId?: st
     null;
 
   const allFiles: any[] = Array.isArray(targetVersion?.files) ? targetVersion.files : [];
-  const previewFiles = allFiles.filter(
+  const explicitPreviewImages = allFiles.filter(
     (f) =>
-      f.fileRole === "PREVIEW" ||
-      (f.fileRole === "DETAIL" && ["PNG", "JPG", "JPEG", "WEBP"].includes((f.fileExtension || "").toUpperCase()))
+      (f.fileRole === "PREVIEW" || f.fileRole === "DETAIL") &&
+      isRasterImageFile(f)
   );
+  const explicitPreviewAny = allFiles.filter((f) => f.fileRole === "PREVIEW");
+  const productionImages = allFiles.filter(
+    (f) => f.fileRole === "PRODUCTION" && isRasterImageFile(f)
+  );
+
+  // Prioriza imagens marcadas como PREVIEW/DETAIL; se a arte aprovada só tiver imagens enviadas como PRODUCTION (ex.: JPEG/PNG), usa-as automaticamente como prévia visual!
+  const previewFiles =
+    explicitPreviewImages.length > 0
+      ? explicitPreviewImages
+      : productionImages.length > 0
+      ? productionImages
+      : explicitPreviewAny;
+
   const productionFiles = allFiles.filter((f) => f.fileRole === "PRODUCTION");
   const detailFiles = allFiles.filter((f) => f.fileRole === "DETAIL");
 
@@ -360,6 +390,7 @@ export function buildHierarchicalPrintGroups(params: {
   items: any[];
   productionGroups?: any[];
   artworks?: any[];
+  fallbackApprovedArtworkUrl?: string | null;
 }): {
   hasStructuredGroups: boolean;
   modelSections: PrintModelSection[];
@@ -569,6 +600,31 @@ export function buildHierarchicalPrintGroups(params: {
   const flatGroups: PrintProductionGroupItem[] = orderedBuckets.map((b, idx) => {
     const dbArtwork = b.artworkId ? artworkById.get(b.artworkId) : null;
     const resolvedFiles = resolveArtworkVersionFiles(dbArtwork, b.artworkVersionId);
+    const fallbackUrl =
+      params.fallbackApprovedArtworkUrl && isRasterImageFile({ fileUrl: params.fallbackApprovedArtworkUrl })
+        ? params.fallbackApprovedArtworkUrl
+        : null;
+    const effectivePreviewFiles =
+      resolvedFiles.previewFiles.length > 0
+        ? resolvedFiles.previewFiles.map((f: any) => ({
+            id: f.id,
+            viewLabel: f.viewLabel || null,
+            fileName: f.fileName,
+            originalName: f.originalName || null,
+            fileUrl: f.fileUrl,
+          }))
+        : fallbackUrl
+        ? [
+            {
+              id: `fallback-${b.productionGroupId || idx}`,
+              viewLabel: b.artworkCode || "Arte Aprovada",
+              fileName: fallbackUrl.split("/").pop() || "arte-aprovada",
+              originalName: null,
+              fileUrl: fallbackUrl,
+            },
+          ]
+        : [];
+    const effectivePrimaryPreviewUrl = resolvedFiles.primaryPreviewUrl || fallbackUrl || null;
     const versionSuffix =
       (b.artworkVersionNumber ?? resolvedFiles.versionNumber)
         ? ` (v${b.artworkVersionNumber ?? resolvedFiles.versionNumber})`
@@ -596,13 +652,7 @@ export function buildHierarchicalPrintGroups(params: {
       artworkName: b.artworkName,
       artworkVersionNumber: b.artworkVersionNumber ?? resolvedFiles.versionNumber,
       artworkLabel,
-      previewFiles: resolvedFiles.previewFiles.map((f: any) => ({
-        id: f.id,
-        viewLabel: f.viewLabel || null,
-        fileName: f.fileName,
-        originalName: f.originalName || null,
-        fileUrl: f.fileUrl,
-      })),
+      previewFiles: effectivePreviewFiles,
       productionFiles: resolvedFiles.productionFiles.map((f: any) => ({
         id: f.id,
         viewLabel: f.viewLabel || null,
@@ -611,7 +661,7 @@ export function buildHierarchicalPrintGroups(params: {
         fileExtension: f.fileExtension,
         fileUrl: f.fileUrl,
       })),
-      primaryPreviewUrl: resolvedFiles.primaryPreviewUrl,
+      primaryPreviewUrl: effectivePrimaryPreviewUrl,
       fabricName: b.fabricName,
       collarName: b.collarName,
       printPosition: b.printPosition,

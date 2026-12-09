@@ -3,10 +3,11 @@ import { z } from "zod";
 import { prisma } from "../prisma.js";
 import { authenticateToken, requireRole, AuthenticatedRequest } from "../middleware/auth.js";
 import { generateDigitalSignature, verifyPin } from "../utils/security.js";
-import { canUserAccessSector } from "../utils/sectorAccess.js";
+import { canUserAccessSector, canUserAccessAnySector } from "../utils/sectorAccess.js";
 import { logAudit } from "../utils/audit.js";
 import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
 import { applyCanonicalBatchNumberingInMemory } from "../utils/batchNumbering.js";
+import { computeModelRequirementBalances, resolveArtworkVersionFiles } from "../utils/multiArtWorkflow.js";
 import { io } from "../server.js";
 
 export const sacRouter = Router();
@@ -366,12 +367,18 @@ sacRouter.post(
         userAgent: req.headers["user-agent"],
       });
 
-      // Notificar Vendas
-      io.to("sector_VENDAS").emit("op_returned_from_sac", {
-        opId: op.id,
-        opNumber: op.opNumber,
-        reason: parseResult.data.reason,
-      });
+      // Notificar Vendas, Pré-Venda, SAC e Gestão em tempo real
+      io.to("sector_VENDAS")
+        .to("sector_PRE_VENDA")
+        .to("sector_SAC_INTERNO")
+        .to("sector_ADMIN")
+        .to("sector_GESTAO")
+        .emit("op_returned_from_sac", {
+          opId: op.id,
+          opNumber: op.opNumber,
+          quotationId: op.quotationId,
+          reason: parseResult.data.reason,
+        });
 
       emitOpTrackingUpdate(io, {
         opId: op.id,
@@ -395,14 +402,14 @@ sacRouter.post(
   }
 );
 
-// POST /api/sac/:opId/resubmit - Vendedor reenvia OP retificada ao SAC
+// POST /api/sac/:opId/resubmit - Comercial reenvia OP retificada ao SAC Interno
 const resubmitSchema = z.object({
   correctionNotes: z.string().min(3, "Descreva as correções efetuadas para reanálise do SAC."),
 });
 
 sacRouter.post(
   "/:opId/resubmit",
-  requireRole("VENDEDOR", "ADMIN", "GESTOR"),
+  requireRole("VENDEDOR", "OPERADOR", "GESTOR", "ADMIN"),
   async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const { opId } = req.params;
@@ -414,11 +421,51 @@ sacRouter.post(
 
       const op: any = await prisma.productionOrder.findUnique({
         where: { id: opId },
-        include: { batches: true },
+        include: {
+          batches: { include: { currentSector: true } },
+          quotation: {
+            include: {
+              modelRequirements: { orderBy: { sequenceOrder: "asc" } },
+              productionGroups: { include: { items: true } },
+              artworks: {
+                orderBy: [{ sequenceOrder: "asc" }, { createdAt: "asc" }],
+                include: {
+                  versions: {
+                    orderBy: { versionNumber: "desc" },
+                    include: { files: { orderBy: { createdAt: "asc" } } },
+                  },
+                },
+              },
+            },
+          },
+        },
       });
 
       if (!op) {
         res.status(404).json({ error: "Ordem de Produção não encontrada." });
+        return;
+      }
+
+      // Validação de autorização no reenvio
+      if (req.user!.role === "VENDEDOR" && op.quotation?.sellerId !== req.user!.id) {
+        res.status(403).json({
+          error: "Acesso negado: Apenas o vendedor responsável pode reenviar esta OP ao SAC Interno.",
+        });
+        return;
+      }
+      if (req.user!.role === "OPERADOR" && !canUserAccessAnySector(req.user!, ["PRE_VENDA", "VENDAS"])) {
+        res.status(403).json({
+          error: "Acesso negado: Operadores fora do setor de Vendas/Pré-Venda não podem reenviar OPs ao SAC Interno.",
+        });
+        return;
+      }
+      if (
+        req.user!.role === "GESTOR" &&
+        !canUserAccessAnySector(req.user!, ["PRE_VENDA", "VENDAS", "SAC_INTERNO"])
+      ) {
+        res.status(403).json({
+          error: "Acesso negado: Este gestor não possui vínculo com Comercial ou SAC Interno.",
+        });
         return;
       }
 
@@ -430,17 +477,49 @@ sacRouter.post(
         return;
       }
 
+      const batchesInVendas = (op.batches || []).filter(
+        (b: any) => b.currentSectorId === vendasSector.id && b.batchStatus !== "FINISHED"
+      );
+
+      if (op.sacApprovalStatus !== "REJECTED" && batchesInVendas.length === 0) {
+        res.status(400).json({
+          error: "Esta OP não está devolvida ao setor de Vendas para reenvio ao SAC Interno.",
+        });
+        return;
+      }
+
+      // Se a ficha possui requisitos e grupos de produção, garantir saldo fechado antes de reenviar ao SAC
+      const modelReqs = op.quotation?.modelRequirements || [];
+      const prodGroups = op.quotation?.productionGroups || [];
+      if (modelReqs.length > 0 && prodGroups.length > 0) {
+        const balances = computeModelRequirementBalances(modelReqs, prodGroups);
+        if (!balances.allBalanced) {
+          res.status(400).json({
+            error: `Saldo dos grupos de produção divergente antes do reenvio ao SAC: ${balances.issues.join(" ")}`,
+          });
+          return;
+        }
+      }
+
+      // Atualizar preview principal da OP se alguma arte aprovada foi revisada
+      const approvedArts = (op.quotation?.artworks || []).filter((a: any) => a.status === "APPROVED");
+      const latestApprovedPreviewUrl =
+        approvedArts
+          .map((a: any) => resolveArtworkVersionFiles(a, a.approvedVersionId).primaryPreviewUrl)
+          .find(Boolean) || op.artworkUrl;
+
       const nowIso = new Date().toISOString();
 
-      await prisma.$transaction(async (tx) => {
-        await tx.productionOrder.update({
+      const updatedOp = await prisma.$transaction(async (tx) => {
+        const updated = await tx.productionOrder.update({
           where: { id: opId },
           data: {
             sacApprovalStatus: "PENDING_REVIEW",
+            artworkUrl: latestApprovedPreviewUrl || undefined,
           },
         });
 
-        for (const batch of op.batches.filter((b) => b.currentSectorId === vendasSector.id)) {
+        for (const batch of batchesInVendas) {
           await tx.opBatch.update({
             where: { id: batch.id },
             data: {
@@ -469,18 +548,60 @@ sacRouter.post(
               finishedAt: new Date(),
               digitalSignatureHash: signatureHash,
               signerPinVerified: true,
-              notes: `OP retificada pelo vendedor: ${parseResult.data.correctionNotes}`,
+              notes: `OP retificada por ${req.user!.name}: ${parseResult.data.correctionNotes}`,
               movementType: "FORWARD",
             },
           });
         }
+
+        if (op.quotationId) {
+          await tx.quotationTimeline.create({
+            data: {
+              quotationId: op.quotationId,
+              fromStatus: op.quotation?.status || "CONVERTIDA_VENDA",
+              toStatus: op.quotation?.status || "CONVERTIDA_VENDA",
+              userId: req.user!.id,
+              notes: `OP ${op.opNumber} corrigida e reenviada ao SAC Interno por ${req.user!.name}: ${parseResult.data.correctionNotes}`,
+            },
+          });
+        }
+
+        return updated;
       });
 
-      io.to("sector_SAC_INTERNO").emit("new_op_received", {
+      await logAudit({
+        userId: req.user!.id,
+        action: "SAC_OP_RESUBMITTED",
+        entityName: "ProductionOrder",
+        entityId: opId,
+        newValues: {
+          sacApprovalStatus: "PENDING_REVIEW",
+          correctionNotes: parseResult.data.correctionNotes,
+        },
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+      });
+
+      const resubmitPayload = {
         opId: op.id,
         opNumber: op.opNumber,
+        quotationId: op.quotationId,
+        fromSectorCode: "VENDAS",
+        toSectorCode: "SAC_INTERNO",
         message: "OP retificada reenviada para reanálise do SAC!",
-      });
+      };
+      io.to("sector_SAC_INTERNO")
+        .to("sector_VENDAS")
+        .to("sector_PRE_VENDA")
+        .to("sector_ADMIN")
+        .to("sector_GESTAO")
+        .emit("new_op_received", resubmitPayload);
+      io.to("sector_SAC_INTERNO")
+        .to("sector_VENDAS")
+        .to("sector_PRE_VENDA")
+        .to("sector_ADMIN")
+        .to("sector_GESTAO")
+        .emit("op_status_changed", resubmitPayload);
 
       emitOpTrackingUpdate(io, {
         opId: op.id,
@@ -489,12 +610,13 @@ sacRouter.post(
         fromSectorCode: "VENDAS",
         toSectorCode: "SAC_INTERNO",
         batchStatus: "WAITING",
-        opStatus: op.status,
+        opStatus: updatedOp.status,
       });
 
       res.json({
         success: true,
         message: `OP ${op.opNumber} reenviada ao SAC Interno para reanálise.`,
+        productionOrder: updatedOp,
       });
     } catch (error) {
       console.error("Erro ao reenviar ao SAC:", error);

@@ -4,6 +4,7 @@ import { prisma } from "../prisma.js";
 import { authenticateToken, requireRole, AuthenticatedRequest } from "../middleware/auth.js";
 import { canUserAccessAnySector, isRestrictedGestor } from "../utils/sectorAccess.js";
 import { logAudit } from "../utils/audit.js";
+import { resolveArtworkVersionFiles } from "../utils/multiArtWorkflow.js";
 
 export const approvalRouter = Router();
 
@@ -67,6 +68,11 @@ approvalRouter.post(
               },
             },
           },
+          productionOrder: {
+            include: {
+              batches: { include: { currentSector: true } },
+            },
+          },
         },
       });
 
@@ -93,7 +99,15 @@ approvalRouter.post(
         return;
       }
 
-      if (quotation.status === "CONVERTIDA_VENDA") {
+      const isReturnedFromSac = Boolean(
+        quotation.productionOrder &&
+          quotation.productionOrder.sacApprovalStatus === "REJECTED" &&
+          (quotation.productionOrder.batches || []).some(
+            (b: any) => b.batchStatus !== "FINISHED" && b.currentSector?.code === "VENDAS"
+          )
+      );
+
+      if (quotation.status === "CONVERTIDA_VENDA" && !isReturnedFromSac) {
         res.status(400).json({
           error: "Esta ficha já foi convertida em Ordem de Produção (OP) e não pode mais alterar aprovação de artes.",
         });
@@ -107,8 +121,10 @@ approvalRouter.post(
         (Array.isArray(approvedArtworks) && approvedArtworks.length > 0) ||
         (Array.isArray(revisionArtworks) && revisionArtworks.length > 0);
 
-      // Permitir decisão multi-arte em AGUARDANDO_APROVACAO_ARTE ou ORCAMENTO_APROVADO (antes de converter)
-      const allowedStatuses = hasMultiArt
+      // Permitir decisão multi-arte em AGUARDANDO_APROVACAO_ARTE, ORCAMENTO_APROVADO ou OP devolvida pelo SAC
+      const allowedStatuses = isReturnedFromSac
+        ? ["CONVERTIDA_VENDA", "AGUARDANDO_APROVACAO_ARTE", "ORCAMENTO_APROVADO"]
+        : hasMultiArt
         ? ["AGUARDANDO_APROVACAO_ARTE", "ORCAMENTO_APROVADO"]
         : ["AGUARDANDO_APROVACAO_ARTE"];
 
@@ -261,7 +277,9 @@ approvalRouter.post(
             });
           }
 
-          const nextStatus = hasNewRevisionRequests
+          const nextStatus = isReturnedFromSac
+            ? "CONVERTIDA_VENDA"
+            : hasNewRevisionRequests
             ? "ARTE_EM_ALTERACAO"
             : hasAnyApproved
             ? "ORCAMENTO_APROVADO"
@@ -314,6 +332,19 @@ approvalRouter.post(
               },
             },
           });
+
+          if (isReturnedFromSac && quotation.productionOrder && hasAnyApproved) {
+            const firstApprovedPreview = allAfter
+              .filter((a) => a.status === "APPROVED")
+              .map((a) => resolveArtworkVersionFiles(a, a.approvedVersionId).primaryPreviewUrl)
+              .find(Boolean);
+            if (firstApprovedPreview) {
+              await tx.productionOrder.update({
+                where: { id: quotation.productionOrder.id },
+                data: { artworkUrl: firstApprovedPreview },
+              });
+            }
+          }
 
           return { updatedQuotation, totalApprovedCount, hasNewRevisionRequests };
         });

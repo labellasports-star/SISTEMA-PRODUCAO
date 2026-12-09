@@ -12,11 +12,13 @@ import {
   AlertTriangle,
   Eye,
   Edit,
+  Layers,
 } from "lucide-react";
 import { api } from "../services/api.js";
 import { getSocket, joinSectorRoom } from "../services/socket.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
 import { QuotationEditModal } from "./QuotationEditModal.js";
+import { ProductionGroupsModal } from "./ProductionGroupsModal.js";
 import { GENDER_LABELS, groupItemsForDisplay } from "../utils/quotationModels.js";
 
 export function SacInternoPanel({ currentUser }: { currentUser?: any }) {
@@ -30,6 +32,7 @@ export function SacInternoPanel({ currentUser }: { currentUser?: any }) {
   // Edição da Ficha Técnica vinculada à OP
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingQuotationId, setEditingQuotationId] = useState<string | null>(null);
+  const [editingGroupsQuotationId, setEditingGroupsQuotationId] = useState<string | null>(null);
 
   const isAuthorizedToEdit =
     !currentUser ||
@@ -282,18 +285,29 @@ export function SacInternoPanel({ currentUser }: { currentUser?: any }) {
               </button>
 
               {isAuthorizedToEdit && (op.quotationId || op.quotation?.id) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingQuotationId(op.quotationId || op.quotation?.id);
-                    setIsEditModalOpen(true);
-                  }}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-sky-950 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-900 transition border border-sky-800"
-                  title="Editar dados da ficha técnica vinculada a esta OP"
-                >
-                  <Edit className="h-4 w-4 text-sky-400" />
-                  Editar Ficha
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingQuotationId(op.quotationId || op.quotation?.id);
+                      setIsEditModalOpen(true);
+                    }}
+                    className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-sky-950 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-900 transition border border-sky-800"
+                    title="Editar dados da ficha técnica vinculada a esta OP"
+                  >
+                    <Edit className="h-4 w-4 text-sky-400" />
+                    Editar Ficha
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingGroupsQuotationId(op.quotationId || op.quotation?.id)}
+                    className="flex items-center justify-center gap-1 rounded-xl bg-indigo-950 px-3 py-2 text-xs font-semibold text-indigo-300 hover:bg-indigo-900 transition border border-indigo-800"
+                    title="Editar grupos de produção, cores, artes e grade"
+                  >
+                    <Layers className="h-4 w-4 text-indigo-400" />
+                    Grupos
+                  </button>
+                </div>
               )}
             </div>
 
@@ -446,6 +460,18 @@ export function SacInternoPanel({ currentUser }: { currentUser?: any }) {
         }}
         quotationId={editingQuotationId}
         currentUser={currentUser}
+        onOpenProductionGroups={(qid) => setEditingGroupsQuotationId(qid)}
+        onSaved={async () => {
+          await loadQueue();
+        }}
+      />
+
+      {/* MODAL DE EDIÇÃO DE GRUPOS DE PRODUÇÃO PELO SAC INTERNO */}
+      <ProductionGroupsModal
+        isOpen={Boolean(editingGroupsQuotationId)}
+        onClose={() => setEditingGroupsQuotationId(null)}
+        quotationId={editingGroupsQuotationId}
+        hideFinancials={currentUser?.role === "OPERADOR"}
         onSaved={async () => {
           await loadQueue();
         }}

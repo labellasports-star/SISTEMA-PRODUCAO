@@ -722,12 +722,6 @@ function buildPrintSheetStructure(params: {
     personalizationsByModel = formatted.personalizationsByModel;
   }
 
-  const hierarchicalPrint = buildHierarchicalPrintGroups({
-    items: scopedItemsForHierarchy,
-    productionGroups: op.quotation?.productionGroups || [],
-    artworks: multiArtworks,
-  });
-
   const approvedArtworksSummary = approvedMultiArtworks.map((a: any) => {
     const rf = resolveArtworkVersionFiles(a, a.approvedVersionId);
     return {
@@ -740,6 +734,20 @@ function buildPrintSheetStructure(params: {
       previewCount: rf.previewFiles.length,
       productionFilesCount: rf.productionFiles.length,
     };
+  });
+
+  // Mostra APENAS a arte oficial aprovada, quando existir
+  const approvedArtworkPreviewUrl =
+    approvedArtworksSummary[0]?.primaryPreviewUrl ||
+    approvedArtwork?.previewUrl ||
+    (op.quotation?.isArtworkApproved && op.artworkUrl ? op.artworkUrl : null) ||
+    null;
+
+  const hierarchicalPrint = buildHierarchicalPrintGroups({
+    items: scopedItemsForHierarchy,
+    productionGroups: op.quotation?.productionGroups || [],
+    artworks: multiArtworks,
+    fallbackApprovedArtworkUrl: approvedArtworkPreviewUrl,
   });
 
   // Observações gerais registradas no pedido (sem duplicação)
@@ -756,13 +764,6 @@ function buildPrintSheetStructure(params: {
   pushUniqueObs(op.quotation?.observations);
   pushUniqueObs(op.technicalNotes);
   pushUniqueObs(op.quotation?.artworkApprovalNotes);
-
-  // Mostra APENAS a arte oficial aprovada, quando existir
-  const approvedArtworkPreviewUrl =
-    approvedArtworksSummary[0]?.primaryPreviewUrl ||
-    approvedArtwork?.previewUrl ||
-    (op.quotation?.isArtworkApproved && op.artworkUrl ? op.artworkUrl : null) ||
-    null;
 
   const orderBlock: any = {
     statusLabel: documentStatusLabel,
@@ -924,12 +925,6 @@ function buildQuotationPrintSheetStructure(params: {
         }))
       : printItems;
 
-  const hierarchicalPrint = buildHierarchicalPrintGroups({
-    items: quotation.items || [],
-    productionGroups: quotation.productionGroups || [],
-    artworks: multiArtworks,
-  });
-
   const approvedArtworksSummary = approvedMultiArtworks.map((a: any) => {
     const rf = resolveArtworkVersionFiles(a, a.approvedVersionId);
     return {
@@ -944,6 +939,17 @@ function buildQuotationPrintSheetStructure(params: {
     };
   });
 
+  // Apenas a arte oficial aprovada (quando existir)
+  const approvedArtworkPreviewUrl =
+    approvedArtworksSummary[0]?.primaryPreviewUrl || approvedArtwork?.previewUrl || null;
+
+  const hierarchicalPrint = buildHierarchicalPrintGroups({
+    items: quotation.items || [],
+    productionGroups: quotation.productionGroups || [],
+    artworks: multiArtworks,
+    fallbackApprovedArtworkUrl: approvedArtworkPreviewUrl,
+  });
+
   const generalObservations: string[] = [];
   const seenObs = new Set<string>();
   const pushUniqueObs = (raw?: string | null) => {
@@ -956,10 +962,6 @@ function buildQuotationPrintSheetStructure(params: {
   };
   pushUniqueObs(quotation.observations);
   pushUniqueObs(quotation.artworkApprovalNotes);
-
-  // Apenas a arte oficial aprovada (quando existir)
-  const approvedArtworkPreviewUrl =
-    approvedArtworksSummary[0]?.primaryPreviewUrl || approvedArtwork?.previewUrl || null;
 
   const orderBlock: any = {
     statusLabel: documentStatusLabel,

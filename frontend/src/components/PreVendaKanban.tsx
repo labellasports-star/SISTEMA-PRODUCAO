@@ -37,6 +37,7 @@ import { OpPrintSheetModal } from "./OpPrintSheetModal.js";
 import { QuotationModelagensEditor } from "./QuotationModelagensEditor.js";
 import { MultiArtworkApprovalModal } from "./MultiArtworkApprovalModal.js";
 import { ProductionGroupsModal } from "./ProductionGroupsModal.js";
+import { QuotationEditModal } from "./QuotationEditModal.js";
 import {
   GENDER_OPTIONS,
   ModelagemForm,
@@ -211,7 +212,23 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
   const [technicalNotes, setTechnicalNotes] = useState("");
   const [approvalError, setApprovalError] = useState("");
   const [isSubmittingApproval, setIsSubmittingApproval] = useState(false);
+  const [sacReturnedEditId, setSacReturnedEditId] = useState<string | null>(null);
+  const [resubmitModalOpen, setResubmitModalOpen] = useState(false);
+  const [resubmitNotes, setResubmitNotes] = useState("");
+  const [resubmitError, setResubmitError] = useState("");
+  const [isResubmitting, setIsResubmitting] = useState(false);
   const selectedQuotationRef = useRef<string | null>(null);
+
+  const isReturnedFromSac = (q: any): boolean =>
+    Boolean(
+      q?.productionOrder &&
+        q.productionOrder.sacApprovalStatus === "REJECTED" &&
+        (!Array.isArray(q.productionOrder.batches) ||
+          q.productionOrder.batches.length === 0 ||
+          q.productionOrder.batches.some(
+            (b: any) => b.batchStatus !== "FINISHED" && b.currentSector?.code === "VENDAS"
+          ))
+    );
 
   useEffect(() => {
     selectedQuotationRef.current = selectedQuotation?.id || null;
@@ -355,12 +372,16 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     socket.on("quotation_status_changed", handleUpdate);
     socket.on("artwork_version_submitted", handleUpdate);
     socket.on("client_approval_updated", handleUpdate);
+    socket.on("op_returned_from_sac", handleUpdate);
+    socket.on("op_status_changed", handleUpdate);
     socket.on("catalog_updated", handleCatalogUpdate);
 
     return () => {
       socket.off("quotation_status_changed", handleUpdate);
       socket.off("artwork_version_submitted", handleUpdate);
       socket.off("client_approval_updated", handleUpdate);
+      socket.off("op_returned_from_sac", handleUpdate);
+      socket.off("op_status_changed", handleUpdate);
       socket.off("catalog_updated", handleCatalogUpdate);
     };
   }, []);
@@ -484,8 +505,13 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
   };
 
   const openEditModal = (quotation: any) => {
-    if (quotation.status === "CONVERTIDA_VENDA" || quotation.productionOrder) {
+    const returnedBySac = isReturnedFromSac(quotation);
+    if ((quotation.status === "CONVERTIDA_VENDA" || quotation.productionOrder) && !returnedBySac) {
       alert("A edição desta ficha pelo vendedor está bloqueada porque o pedido já foi convertido em Ordem de Produção (OP) e encaminhado ao SAC Interno.");
+      return;
+    }
+    if (returnedBySac) {
+      setSacReturnedEditId(quotation.id);
       return;
     }
     setSelectedQuotation(null);
@@ -1029,6 +1055,15 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                     <p className="text-xs text-slate-400 line-clamp-1">
                       {q.customer?.companyName || "Cliente"} · {q.customer?.contactName}
                     </p>
+
+                    {isReturnedFromSac(q) && (
+                      <div className="rounded-lg bg-rose-500/20 border border-rose-500/50 px-2 py-1 text-[10px] font-bold text-rose-200 flex items-center gap-1">
+                        <RotateCcw className="h-3 w-3 text-rose-300 shrink-0" />
+                        <span className="truncate">
+                          Devolvida SAC: {q.productionOrder?.sacRejectionReason || "Edição liberada"}
+                        </span>
+                      </div>
+                    )}
 
                     <div className="flex items-center justify-between text-xs text-slate-400 pt-2 border-t border-slate-900">
                       <span className="flex items-center gap-1.5 font-mono font-semibold text-slate-200">
@@ -1727,14 +1762,20 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
               </div>
 
               <div className="flex flex-wrap items-center justify-end gap-2">
-                {selectedQuotation.status !== "CONVERTIDA_VENDA" && !selectedQuotation.productionOrder ? (
+                {(selectedQuotation.status !== "CONVERTIDA_VENDA" && !selectedQuotation.productionOrder) ||
+                isReturnedFromSac(selectedQuotation) ? (
                   <button
                     type="button"
+                    data-testid="btn-edit-prevenda-sheet"
                     onClick={() => openEditModal(selectedQuotation)}
-                    className="flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-200 transition"
+                    className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                      isReturnedFromSac(selectedQuotation)
+                        ? "bg-amber-600 hover:bg-amber-500 border-amber-500 text-white shadow-md"
+                        : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
+                    }`}
                   >
-                    <Edit className="h-3.5 w-3.5 text-sky-400" />
-                    Editar Ficha
+                    <Edit className={`h-3.5 w-3.5 ${isReturnedFromSac(selectedQuotation) ? "text-white" : "text-sky-400"}`} />
+                    {isReturnedFromSac(selectedQuotation) ? "Editar Ficha (Retorno SAC)" : "Editar Ficha"}
                   </button>
                 ) : (
                   <span className="rounded bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
@@ -1904,11 +1945,38 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                 </>
               )}
 
-              {selectedQuotation.status === "CONVERTIDA_VENDA" && (
+              {selectedQuotation.status === "CONVERTIDA_VENDA" && !isReturnedFromSac(selectedQuotation) && (
                 <span className="text-xs text-emerald-400 font-medium flex items-center gap-1 bg-emerald-950/40 border border-emerald-800/60 px-3 py-1 rounded-lg">
                   <CheckCircle className="h-3.5 w-3.5" />
                   Convertida em OP e encaminhada ao SAC Interno
                 </span>
+              )}
+
+              {isReturnedFromSac(selectedQuotation) && (
+                <div className="w-full rounded-xl border border-rose-500/50 bg-rose-950/30 p-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs text-rose-100 space-y-0.5">
+                    <div className="font-bold text-rose-300 uppercase tracking-wider text-[10px]">
+                      OP {selectedQuotation.productionOrder?.opNumber} devolvida pelo SAC Interno — Edição Liberada
+                    </div>
+                    <p>
+                      <strong>Motivo:</strong>{" "}
+                      {selectedQuotation.productionOrder?.sacRejectionReason || "Ajuste solicitado pelo SAC Interno."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="btn-resubmit-sac-prevenda"
+                    onClick={() => {
+                      setResubmitNotes("");
+                      setResubmitError("");
+                      setResubmitModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1.5 text-xs font-bold text-white transition shadow-md"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reenviar ao SAC Interno
+                  </button>
+                </div>
               )}
             </div>
 
@@ -2055,8 +2123,9 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                       {selectedQuotation.artworks.filter((a: any) => a.status === "APPROVED").length} aprovada(s))
                     </h4>
                   </div>
-                  {selectedQuotation.status !== "CONVERTIDA_VENDA" &&
-                    ["AGUARDANDO_APROVACAO_ARTE", "ORCAMENTO_APROVADO"].includes(selectedQuotation.status) && (
+                  {((selectedQuotation.status !== "CONVERTIDA_VENDA" &&
+                    ["AGUARDANDO_APROVACAO_ARTE", "ORCAMENTO_APROVADO"].includes(selectedQuotation.status)) ||
+                    isReturnedFromSac(selectedQuotation)) && (
                       <button
                         type="button"
                         onClick={() => setIsMultiArtApprovalOpen(true)}
@@ -2151,7 +2220,8 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                       Modelagens Negociadas & Grupos de Produção ({selectedQuotation.productionGroups?.length || 0} grupo(s))
                     </h4>
                   </div>
-                  {selectedQuotation.status !== "CONVERTIDA_VENDA" && selectedQuotation.isArtworkApproved && (
+                  {(selectedQuotation.status !== "CONVERTIDA_VENDA" || isReturnedFromSac(selectedQuotation)) &&
+                    selectedQuotation.isArtworkApproved && (
                     <button
                       type="button"
                       onClick={() => setIsProductionGroupsOpen(true)}
@@ -3161,6 +3231,105 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
           }
         }}
       />
+
+      {/* MODAL DE EDIÇÃO DA FICHA DEVOLVIDA PELO SAC (PRESERVA GRUPOS E VÍNCULOS) */}
+      <QuotationEditModal
+        isOpen={Boolean(sacReturnedEditId)}
+        onClose={() => setSacReturnedEditId(null)}
+        quotationId={sacReturnedEditId}
+        currentUser={currentUser}
+        onOpenProductionGroups={() => {
+          setSacReturnedEditId(null);
+          setIsProductionGroupsOpen(true);
+        }}
+        onSaved={async () => {
+          await loadQuotations();
+          if (selectedQuotation?.id) {
+            const fresh = await api.getQuotationDetails(selectedQuotation.id);
+            setSelectedQuotation(fresh);
+          }
+        }}
+      />
+
+      {/* MODAL REENVIO AO SAC INTERNO APÓS CORREÇÃO */}
+      {resubmitModalOpen && selectedQuotation?.productionOrder?.id && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-2xl">
+            <h3 className="text-lg font-bold text-white flex items-center gap-2 mb-1.5">
+              <RotateCcw className="h-5 w-5 text-sky-400" />
+              Reenviar {selectedQuotation.productionOrder.opNumber} ao SAC Interno
+            </h3>
+            <p className="text-xs text-slate-400 mb-3">
+              Motivo do retorno:{" "}
+              <strong className="text-rose-300">
+                {selectedQuotation.productionOrder.sacRejectionReason || "Ajuste solicitado pelo SAC"}
+              </strong>
+            </p>
+            {resubmitError && (
+              <div className="mb-3 rounded-lg bg-rose-500/15 border border-rose-500/40 p-2.5 text-xs text-rose-200">
+                {resubmitError}
+              </div>
+            )}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setResubmitError("");
+                if (resubmitNotes.trim().length < 3) {
+                  setResubmitError("Descreva as correções realizadas (mínimo 3 caracteres).");
+                  return;
+                }
+                setIsResubmitting(true);
+                try {
+                  await api.resubmitToSac(selectedQuotation.productionOrder.id, {
+                    correctionNotes: resubmitNotes.trim(),
+                  });
+                  setResubmitModalOpen(false);
+                  setResubmitNotes("");
+                  await loadQuotations();
+                  const fresh = await api.getQuotationDetails(selectedQuotation.id);
+                  setSelectedQuotation(fresh);
+                  alert(`OP ${selectedQuotation.productionOrder.opNumber} reenviada ao SAC Interno!`);
+                } catch (err: any) {
+                  setResubmitError(err.message || "Erro ao reenviar OP ao SAC Interno.");
+                } finally {
+                  setIsResubmitting(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <label className="text-xs text-slate-300 font-medium">
+                  Descreva as correções realizadas *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={resubmitNotes}
+                  onChange={(e) => setResubmitNotes(e.target.value)}
+                  placeholder="Ex: Dados do pedido e grupos corrigidos conforme apontamento do SAC."
+                  className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setResubmitModalOpen(false)}
+                  className="rounded-lg bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700 transition"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isResubmitting}
+                  className="rounded-lg bg-sky-600 hover:bg-sky-500 px-4 py-2 text-xs font-bold text-white transition disabled:opacity-50"
+                >
+                  {isResubmitting ? "Reenviando..." : "Confirmar Reenvio ao SAC"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* MODAL DE IMPRESSÃO A4 DA FICHA DA OP */}
       <OpPrintSheetModal

@@ -725,6 +725,7 @@ quotationsRouter.get("/", async (req: AuthenticatedRequest, res: Response): Prom
             opNumber: true,
             status: true,
             sacApprovalStatus: true,
+            sacRejectionReason: true,
             sacReviewedById: true,
             sacReviewedAt: true,
             sacReviewedBy: {
@@ -734,6 +735,15 @@ quotationsRouter.get("/", async (req: AuthenticatedRequest, res: Response): Prom
                 role: true,
                 sector: { select: { code: true } },
                 userSectors: { select: { sector: { select: { code: true } } } },
+              },
+            },
+            batches: {
+              select: {
+                id: true,
+                batchNumber: true,
+                batchStatus: true,
+                reworkReason: true,
+                currentSector: { select: { id: true, code: true, name: true } },
               },
             },
           },
@@ -812,6 +822,7 @@ quotationsRouter.get("/:id", async (req: AuthenticatedRequest, res: Response): P
             opNumber: true,
             status: true,
             sacApprovalStatus: true,
+            sacRejectionReason: true,
             sacReviewedById: true,
             sacReviewedAt: true,
             sacReviewedBy: {
@@ -1387,6 +1398,7 @@ quotationsRouter.put(
       }
 
       const isConvertedToOp = quotation.status === "CONVERTIDA_VENDA" || !!quotation.productionOrder;
+      let isReturnedFromSacToSales = false;
 
       if (!isConvertedToOp) {
         // Pré-venda ainda não convertida em OP:
@@ -1410,51 +1422,87 @@ quotationsRouter.put(
           return;
         }
       } else {
-        // Já convertido em OP e encaminhado:
-        // 1. VENDEDOR nunca pode editar após conversão
-        if (req.user!.role === "VENDEDOR") {
-          res.status(403).json({
-            error: "A edição da ficha pelo vendedor está bloqueada porque o pedido já foi convertido em Ordem de Produção (OP) e encaminhado ao SAC Interno.",
-          });
-          return;
-        }
-
         const sacSector = await prisma.sector.findUnique({ where: { code: "SAC_INTERNO" } });
+        const vendasSector = await prisma.sector.findUnique({ where: { code: "VENDAS" } });
         if (!sacSector) {
           res.status(500).json({ error: "Setor SAC Interno não cadastrado." });
           return;
         }
 
-        // 2. OPERADOR ou GESTOR com setores restritos precisa ter acesso ao SAC_INTERNO
-        if (req.user!.role === "OPERADOR") {
-          if (!canUserAccessSector(req.user!, "SAC_INTERNO")) {
-            res.status(403).json({
-              error: `Acesso negado: Operadores do setor '${req.user!.sector?.code || "N/A"}' não possuem permissão para editar fichas no SAC Interno.`,
-            });
-            return;
-          }
-        } else if (req.user!.role === "GESTOR") {
-          if (!canUserAccessSector(req.user!, "SAC_INTERNO")) {
-            res.status(403).json({
-              error: "Acesso negado: Este gestor não possui vínculo com o setor SAC Interno para editar fichas.",
-            });
-            return;
-          }
-        }
-
-        // 3. Verificar se a OP ainda está sob a responsabilidade do SAC Interno
-        const isStillUnderSac =
+        // Quando o SAC Interno reprova/devolve a OP para o setor anterior (Vendas), a ficha volta a ser editável pelo comercial responsável!
+        isReturnedFromSacToSales = Boolean(
           quotation.productionOrder &&
-          quotation.productionOrder.sacApprovalStatus === "PENDING_REVIEW" &&
-          quotation.productionOrder.batches.some(
-            (b) => b.currentSectorId === sacSector.id && b.batchStatus !== "FINISHED"
-          );
+            quotation.productionOrder.sacApprovalStatus === "REJECTED" &&
+            quotation.productionOrder.batches.some(
+              (b) =>
+                b.batchStatus !== "FINISHED" &&
+                (b.currentSector?.code === "VENDAS" || (vendasSector && b.currentSectorId === vendasSector.id))
+            )
+        );
 
-        if (!isStillUnderSac && req.user!.role !== "ADMIN") {
-          res.status(403).json({
-            error: "A edição da ficha pelo SAC Interno não é mais permitida pois o pedido já foi aprovado ou avançou para os próximos setores fabris.",
-          });
-          return;
+        if (isReturnedFromSacToSales) {
+          if (req.user!.role === "VENDEDOR" && quotation.sellerId !== req.user!.id) {
+            res.status(403).json({
+              error: "Acesso negado: Apenas o vendedor responsável pode corrigir esta ficha devolvida pelo SAC Interno.",
+            });
+            return;
+          }
+          if (req.user!.role === "OPERADOR" && !canUserAccessAnySector(req.user!, ["PRE_VENDA", "VENDAS"])) {
+            res.status(403).json({
+              error: `Acesso negado: Operadores do setor '${req.user!.sector?.code || "N/A"}' não possuem permissão para editar fichas devolvidas ao comercial.`,
+            });
+            return;
+          }
+          if (
+            req.user!.role === "GESTOR" &&
+            !canUserAccessAnySector(req.user!, ["PRE_VENDA", "VENDAS", "SAC_INTERNO"])
+          ) {
+            res.status(403).json({
+              error: "Acesso negado: Este gestor não possui vínculo com os setores Comercial ou SAC Interno.",
+            });
+            return;
+          }
+        } else {
+          // Já convertido em OP e encaminhado (não devolvido pelo SAC):
+          // 1. VENDEDOR não pode editar enquanto estiver em conferência no SAC ou em produção
+          if (req.user!.role === "VENDEDOR") {
+            res.status(403).json({
+              error: "A edição da ficha pelo vendedor está bloqueada porque o pedido já foi convertido em Ordem de Produção (OP) e encaminhado ao SAC Interno.",
+            });
+            return;
+          }
+
+          // 2. OPERADOR ou GESTOR com setores restritos precisa ter acesso ao SAC_INTERNO
+          if (req.user!.role === "OPERADOR") {
+            if (!canUserAccessSector(req.user!, "SAC_INTERNO")) {
+              res.status(403).json({
+                error: `Acesso negado: Operadores do setor '${req.user!.sector?.code || "N/A"}' não possuem permissão para editar fichas no SAC Interno.`,
+              });
+              return;
+            }
+          } else if (req.user!.role === "GESTOR") {
+            if (!canUserAccessSector(req.user!, "SAC_INTERNO")) {
+              res.status(403).json({
+                error: "Acesso negado: Este gestor não possui vínculo com o setor SAC Interno para editar fichas.",
+              });
+              return;
+            }
+          }
+
+          // 3. Verificar se a OP ainda está sob a responsabilidade do SAC Interno
+          const isStillUnderSac =
+            quotation.productionOrder &&
+            quotation.productionOrder.sacApprovalStatus === "PENDING_REVIEW" &&
+            quotation.productionOrder.batches.some(
+              (b) => b.currentSectorId === sacSector.id && b.batchStatus !== "FINISHED"
+            );
+
+          if (!isStillUnderSac && req.user!.role !== "ADMIN") {
+            res.status(403).json({
+              error: "A edição da ficha pelo SAC Interno não é mais permitida pois o pedido já foi aprovado ou avançou para os próximos setores fabris.",
+            });
+            return;
+          }
         }
       }
 
@@ -1756,7 +1804,9 @@ quotationsRouter.put(
               userId: req.user!.id,
               notes:
                 modifiedFields.length > 0
-                  ? `Ficha alterada por ${req.user!.name} (${req.user!.role === "OPERADOR" ? `SAC Interno - ${req.user!.sectorCode || "Setor 04"}` : req.user!.role}). Campos modificados: ${modifiedFields.join(", ")}.`
+                  ? isReturnedFromSacToSales
+                    ? `Ficha corrigida após retorno do SAC Interno por ${req.user!.name} (${req.user!.role}). Campos modificados: ${modifiedFields.join(", ")}.`
+                    : `Ficha alterada por ${req.user!.name} (${req.user!.role === "OPERADOR" ? `SAC Interno - ${req.user!.sectorCode || "Setor 04"}` : req.user!.role}). Campos modificados: ${modifiedFields.join(", ")}.`
                   : (data.notes || `Ficha comercial atualizada pelo usuário ${req.user!.name}.`),
             },
           },
@@ -1792,7 +1842,7 @@ quotationsRouter.put(
         },
       });
 
-      // Se houver Ordem de Produção vinculada, manter dados da OP sincronizados com a ficha editada pelo SAC
+      // Se houver Ordem de Produção vinculada, manter dados da OP sincronizados com a ficha editada
       if (quotation.productionOrder) {
         const syncedTotalQty = updatedTotalQuantity ?? quotation.productionOrder.totalQuantityOrdered;
         const syncedTeamName = data.teamName || quotation.teamName;
@@ -1805,7 +1855,8 @@ quotationsRouter.put(
                 ? `${syncedTeamName} - ${syncedTotalQty} pcs`
                 : undefined,
             productType: resolvedProductsSummary || undefined,
-            technicalNotes: data.observations || undefined,
+            technicalNotes: data.observations !== undefined ? data.observations : undefined,
+            promisedDeliveryDate: data.desiredDeadline ? new Date(data.desiredDeadline) : undefined,
           },
         });
 
@@ -1868,7 +1919,11 @@ quotationsRouter.put(
 
       await logAudit({
         userId: req.user!.id,
-        action: isConvertedToOp ? "SAC_QUOTATION_SHEET_UPDATED" : "QUOTATION_UPDATED",
+        action: isReturnedFromSacToSales
+          ? "QUOTATION_SHEET_EDITED_AFTER_SAC_RETURN"
+          : isConvertedToOp
+          ? "SAC_QUOTATION_SHEET_UPDATED"
+          : "QUOTATION_UPDATED",
         entityName: "Quotation",
         entityId: id,
         oldValues: quotation,
@@ -2371,22 +2426,57 @@ quotationsRouter.put(
           return;
         }
       } else {
-        if (req.user!.role === "VENDEDOR") {
-          res.status(403).json({ error: "Edição bloqueada para vendedor após conversão em OP." });
-          return;
-        }
         const sacSector = await prisma.sector.findUnique({ where: { code: "SAC_INTERNO" } });
-        const isStillUnderSac =
-          sacSector &&
-          quotation.productionOrder?.sacApprovalStatus === "PENDING_REVIEW" &&
-          quotation.productionOrder.batches.some(
-            (b: any) => b.currentSectorId === sacSector.id && b.batchStatus !== "FINISHED"
-          );
-        if (req.user!.role !== "ADMIN" && (!canUserAccessSector(req.user!, "SAC_INTERNO") || !isStillUnderSac)) {
-          res.status(403).json({
-            error: "Edição de grupos após conversão permitida apenas durante a revisão do SAC Interno.",
-          });
-          return;
+        const vendasSector = await prisma.sector.findUnique({ where: { code: "VENDAS" } });
+        const isReturnedFromSac = Boolean(
+          quotation.productionOrder &&
+            quotation.productionOrder.sacApprovalStatus === "REJECTED" &&
+            quotation.productionOrder.batches.some(
+              (b: any) =>
+                b.batchStatus !== "FINISHED" &&
+                (b.currentSector?.code === "VENDAS" || (vendasSector && b.currentSectorId === vendasSector.id))
+            )
+        );
+
+        if (isReturnedFromSac) {
+          if (req.user!.role === "VENDEDOR" && quotation.sellerId !== req.user!.id) {
+            res.status(403).json({
+              error: "Acesso negado: Apenas o vendedor responsável pode editar grupos nesta ficha devolvida pelo SAC.",
+            });
+            return;
+          }
+          if (req.user!.role === "OPERADOR" && !canUserAccessAnySector(req.user!, ["PRE_VENDA", "VENDAS"])) {
+            res.status(403).json({
+              error: "Acesso negado: Operadores fora do comercial não podem editar grupos de fichas devolvidas pelo SAC.",
+            });
+            return;
+          }
+          if (
+            req.user!.role === "GESTOR" &&
+            !canUserAccessAnySector(req.user!, ["PRE_VENDA", "VENDAS", "SAC_INTERNO"])
+          ) {
+            res.status(403).json({
+              error: "Acesso negado: Gestor sem vínculo com Comercial ou SAC Interno.",
+            });
+            return;
+          }
+        } else {
+          if (req.user!.role === "VENDEDOR") {
+            res.status(403).json({ error: "Edição bloqueada para vendedor após conversão em OP." });
+            return;
+          }
+          const isStillUnderSac =
+            sacSector &&
+            quotation.productionOrder?.sacApprovalStatus === "PENDING_REVIEW" &&
+            quotation.productionOrder.batches.some(
+              (b: any) => b.currentSectorId === sacSector.id && b.batchStatus !== "FINISHED"
+            );
+          if (req.user!.role !== "ADMIN" && (!canUserAccessSector(req.user!, "SAC_INTERNO") || !isStillUnderSac)) {
+            res.status(403).json({
+              error: "Edição de grupos após conversão permitida apenas durante a revisão do SAC Interno ou após devolução pelo SAC.",
+            });
+            return;
+          }
         }
       }
 
@@ -2820,6 +2910,7 @@ quotationsRouter.put(
             where: { id: quotation.productionOrder.id },
             data: {
               totalQuantityOrdered: nextTotalQuantity,
+              title: `${quotation.teamName} - ${nextTotalQuantity} pcs`,
               productType: resolvedSummary || quotation.productionOrder.productType,
             },
           });

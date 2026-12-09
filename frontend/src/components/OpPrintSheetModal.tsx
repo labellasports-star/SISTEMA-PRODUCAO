@@ -165,6 +165,10 @@ export function OpPrintSheetModal({
             if (pf?.fileUrl) urlsToLoad.add(pf.fileUrl);
           }
         }
+        const approvedSummary: any[] = data?.printSheet?.order?.approvedArtworksSummary || [];
+        for (const artSum of approvedSummary) {
+          if (artSum?.primaryPreviewUrl) urlsToLoad.add(artSum.primaryPreviewUrl);
+        }
 
         if (urlsToLoad.size > 0) {
           setArtworkLoading(true);
@@ -810,11 +814,12 @@ export function OpPrintSheetModal({
                   <div className="flex-1 flex items-center justify-center rounded border border-slate-200 bg-slate-50 p-2 min-h-[175px]">
                     {artworkLoading ? (
                       <span className="text-[10.5px] text-slate-500">Carregando prévia da arte...</span>
-                    ) : hasApprovedArtworkRef && artworkDataUrl && !artworkLoadFailed ? (
+                    ) : hasApprovedArtworkRef && (artworkDataUrl || (!artworkLoadFailed && orderBlock?.approvedArtworkUrl)) ? (
                       <img
-                        src={artworkDataUrl}
+                        src={artworkDataUrl || api.getAuthenticatedFileUrl(orderBlock.approvedArtworkUrl)}
                         alt="Arte oficial aprovada"
                         data-testid="print-approved-artwork-img"
+                        onError={() => setArtworkLoadFailed(true)}
                         className="max-h-[210px] w-auto max-w-full object-contain rounded"
                       />
                     ) : (
@@ -893,8 +898,12 @@ export function OpPrintSheetModal({
                       <div className={`grid gap-1.5 ${useTwoCols ? "grid-cols-2" : "grid-cols-1"}`}>
                         {secGroups.map((grp: any) => {
                           const previewsToShow = (grp.previewFiles || []).slice(0, 2);
-                          const mainDataUrl = grp.primaryPreviewUrl
-                            ? groupArtworkDataUrls[grp.primaryPreviewUrl] || null
+                          const isCompactDense = flatGroups.length > 4;
+                          const singleImgClass = isCompactDense ? "h-[64px] w-[64px]" : "h-[92px] w-[92px]";
+                          const multiImgClass = isCompactDense ? "h-[52px] w-[52px]" : "h-[74px] w-[74px]";
+                          const mainRawUrl = grp.primaryPreviewUrl || orderBlock?.approvedArtworkUrl || null;
+                          const mainResolvedSrc = mainRawUrl
+                            ? groupArtworkDataUrls[mainRawUrl] || api.getAuthenticatedFileUrl(mainRawUrl)
                             : null;
                           const persList: any[] = grp.personalizations || [];
                           const specParts: string[] = [];
@@ -936,7 +945,9 @@ export function OpPrintSheetModal({
                                 <div className="flex items-center gap-1 shrink-0">
                                   {previewsToShow.length > 0 ? (
                                     previewsToShow.map((pf: any, pIdx: number) => {
-                                      const imgUrl = groupArtworkDataUrls[pf.fileUrl] || null;
+                                      const imgUrl =
+                                        groupArtworkDataUrls[pf.fileUrl] ||
+                                        (pf.fileUrl ? api.getAuthenticatedFileUrl(pf.fileUrl) : null);
                                       return (
                                         <div
                                           key={pf.id || pIdx}
@@ -946,34 +957,36 @@ export function OpPrintSheetModal({
                                             <img
                                               src={imgUrl}
                                               alt={`${grp.artworkLabel} ${pf.viewLabel || ""}`}
+                                              data-testid={`print-group-artwork-img-${grp.groupIndex}-${pIdx}`}
                                               className={`${
-                                                previewsToShow.length > 1 ? "h-[46px] w-[46px]" : "h-[54px] w-[54px]"
-                                              } object-contain`}
+                                                previewsToShow.length > 1 ? multiImgClass : singleImgClass
+                                              } object-contain rounded-sm`}
                                             />
                                           ) : (
-                                            <div className="h-[46px] w-[46px] flex items-center justify-center text-[7.5px] text-slate-400">
-                                              Sem img
+                                            <div className={`${singleImgClass} flex items-center justify-center text-[7.5px] text-slate-400`}>
+                                              {artworkLoading ? "Carregando..." : "Sem img"}
                                             </div>
                                           )}
                                           {pf.viewLabel && (
-                                            <span className="text-[7px] font-bold uppercase text-slate-600 leading-none mt-0.5">
+                                            <span className="text-[7px] font-bold uppercase text-slate-600 leading-none mt-0.5 max-w-[90px] truncate">
                                               {pf.viewLabel}
                                             </span>
                                           )}
                                         </div>
                                       );
                                     })
-                                  ) : mainDataUrl ? (
+                                  ) : mainResolvedSrc ? (
                                     <div className="rounded border border-slate-300 bg-slate-50 p-0.5">
                                       <img
-                                        src={mainDataUrl}
+                                        src={mainResolvedSrc}
                                         alt={grp.artworkLabel}
-                                        className="h-[54px] w-[54px] object-contain"
+                                        data-testid={`print-group-artwork-img-${grp.groupIndex}-0`}
+                                        className={`${singleImgClass} object-contain rounded-sm`}
                                       />
                                     </div>
                                   ) : (
-                                    <div className="h-[52px] w-[52px] rounded border border-amber-300 bg-amber-50 flex items-center justify-center text-center text-[7.5px] font-bold text-amber-800 p-1">
-                                      Sem prévia
+                                    <div className="h-[64px] w-[64px] rounded border border-amber-300 bg-amber-50 flex items-center justify-center text-center text-[7.5px] font-bold text-amber-800 p-1">
+                                      {artworkLoading ? "Carregando..." : "Sem prévia"}
                                     </div>
                                   )}
                                 </div>

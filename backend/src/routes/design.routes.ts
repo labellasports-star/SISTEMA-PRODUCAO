@@ -80,9 +80,17 @@ designRouter.get("/queue", async (req: AuthenticatedRequest, res: Response): Pro
     }
     const queue = await prisma.quotation.findMany({
       where: {
-        status: {
-          in: ["SOLICITACAO_ARTE", "DESENVOLVIMENTO_ARTE", "ARTE_EM_ALTERACAO"],
-        },
+        OR: [
+          {
+            status: {
+              in: ["SOLICITACAO_ARTE", "DESENVOLVIMENTO_ARTE", "ARTE_EM_ALTERACAO"],
+            },
+          },
+          {
+            artworks: { some: { status: "REVISION_REQUESTED" } },
+            productionOrder: { sacApprovalStatus: "REJECTED" },
+          },
+        ],
       },
       include: {
         customer: true,
@@ -376,6 +384,9 @@ designRouter.post(
         include: {
           artworks: { orderBy: { sequenceOrder: "desc" }, take: 1 },
           designBrief: { include: { versions: { orderBy: { versionNumber: "desc" }, take: 1 } } },
+          productionOrder: {
+            include: { batches: { include: { currentSector: true } } },
+          },
         },
       });
 
@@ -384,7 +395,15 @@ designRouter.post(
         return;
       }
 
-      if (quotation.status === "CONVERTIDA_VENDA") {
+      const isReturnedFromSac = Boolean(
+        quotation.productionOrder &&
+          quotation.productionOrder.sacApprovalStatus === "REJECTED" &&
+          (quotation.productionOrder.batches || []).some(
+            (b: any) => b.batchStatus !== "FINISHED" && b.currentSector?.code === "VENDAS"
+          )
+      );
+
+      if (quotation.status === "CONVERTIDA_VENDA" && !isReturnedFromSac) {
         res.status(400).json({ error: "Não é possível adicionar artes após a conversão da ficha em OP." });
         return;
       }
@@ -460,11 +479,14 @@ designRouter.post(
           });
         }
 
-        const nextQuotationStatus = data.sendForApproval
-          ? "AGUARDANDO_APROVACAO_ARTE"
-          : quotation.status === "SOLICITACAO_ARTE"
-          ? "DESENVOLVIMENTO_ARTE"
-          : quotation.status;
+        const nextQuotationStatus =
+          quotation.status === "CONVERTIDA_VENDA"
+            ? "CONVERTIDA_VENDA"
+            : data.sendForApproval
+            ? "AGUARDANDO_APROVACAO_ARTE"
+            : quotation.status === "SOLICITACAO_ARTE"
+            ? "DESENVOLVIMENTO_ARTE"
+            : quotation.status;
 
         await tx.quotation.update({
           where: { id: quotationId },
@@ -553,10 +575,16 @@ designRouter.post(
         return;
       }
 
-      const artwork = await prisma.quotationArtwork.findFirst({
+      const artwork: any = await prisma.quotationArtwork.findFirst({
         where: { id: artworkId, quotationId },
         include: {
-          quotation: true,
+          quotation: {
+            include: {
+              productionOrder: {
+                include: { batches: { include: { currentSector: true } } },
+              },
+            },
+          },
           versions: { orderBy: { versionNumber: "desc" }, take: 1 },
         },
       });
@@ -566,7 +594,15 @@ designRouter.post(
         return;
       }
 
-      if (artwork.quotation.status === "CONVERTIDA_VENDA") {
+      const isReturnedFromSac = Boolean(
+        artwork.quotation?.productionOrder &&
+          artwork.quotation.productionOrder.sacApprovalStatus === "REJECTED" &&
+          (artwork.quotation.productionOrder.batches || []).some(
+            (b: any) => b.batchStatus !== "FINISHED" && b.currentSector?.code === "VENDAS"
+          )
+      );
+
+      if (artwork.quotation.status === "CONVERTIDA_VENDA" && !isReturnedFromSac) {
         res.status(400).json({ error: "Não é possível adicionar novas versões após a conversão em OP." });
         return;
       }
@@ -609,7 +645,12 @@ designRouter.post(
           include: ARTWORK_INCLUDE,
         });
 
-        const nextQuotationStatus = data.sendForApproval ? "AGUARDANDO_APROVACAO_ARTE" : artwork.quotation.status;
+        const nextQuotationStatus =
+          artwork.quotation.status === "CONVERTIDA_VENDA"
+            ? "CONVERTIDA_VENDA"
+            : data.sendForApproval
+            ? "AGUARDANDO_APROVACAO_ARTE"
+            : artwork.quotation.status;
         await tx.quotation.update({
           where: { id: quotationId },
           data: {

@@ -68,6 +68,7 @@ async function run() {
     "test/multi-modelagem-quotation.test.ts",
     "test/multi-art-production-groups.test.ts",
     "test/admin-managed-catalog.test.ts",
+    "test/sac-return-edit-and-artwork-preview.test.ts",
     "test/batch-numbering-and-theme.test.ts",
     "test/profile-authorship-and-quality-concurrency.test.ts",
     "test/production-readiness-backup-and-rotation.test.ts",

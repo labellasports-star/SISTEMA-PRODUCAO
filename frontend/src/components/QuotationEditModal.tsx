@@ -5,6 +5,8 @@ import {
   FileText,
   CheckCircle,
   KeyRound,
+  Layers,
+  AlertTriangle,
 } from "lucide-react";
 import { api } from "../services/api.js";
 import { QuotationModelagensEditor } from "./QuotationModelagensEditor.js";
@@ -22,7 +24,9 @@ interface QuotationEditModalProps {
   onClose: () => void;
   quotationId: string | null;
   onSaved?: (updatedQuotation: any) => void;
+  onOpenProductionGroups?: (quotationId: string) => void;
   currentUser?: any;
+  contextLabel?: string;
 }
 
 export function QuotationEditModal({
@@ -30,7 +34,9 @@ export function QuotationEditModal({
   onClose,
   quotationId,
   onSaved,
+  onOpenProductionGroups,
   currentUser,
+  contextLabel,
 }: QuotationEditModalProps) {
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -39,12 +45,19 @@ export function QuotationEditModal({
   const [customerName, setCustomerName] = useState("");
   const [contactName, setContactName] = useState("");
   const [phone, setPhone] = useState("");
+  const [customerEmail, setCustomerEmail] = useState("");
   const [teamName, setTeamName] = useState("");
   const [productsSummary, setProductsSummary] = useState("");
   const [budgetAmount, setBudgetAmount] = useState("0.00");
   const [desiredDeadline, setDesiredDeadline] = useState("");
   const [briefingText, setBriefingText] = useState("");
   const [observations, setObservations] = useState("");
+
+  const [hasStructuredGroups, setHasStructuredGroups] = useState(false);
+  const [structuredGroupsCount, setStructuredGroupsCount] = useState(0);
+  const [structuredTotalPieces, setStructuredTotalPieces] = useState(0);
+  const [sacRejectionReason, setSacRejectionReason] = useState<string | null>(null);
+  const [opNumberLabel, setOpNumberLabel] = useState<string | null>(null);
 
   const [catalogProducts, setCatalogProducts] = useState<any[]>([]);
   const [models, setModels] = useState<ModelagemForm[]>([]);
@@ -90,6 +103,7 @@ export function QuotationEditModal({
         setCustomerName(quotation.customer?.companyName || "");
         setContactName(quotation.customer?.contactName || "");
         setPhone(quotation.customer?.phone || "");
+        setCustomerEmail(quotation.customer?.email || "");
         setTeamName(quotation.teamName || "");
         setProductsSummary(quotation.productsSummary || "");
         setBudgetAmount(Number(quotation.budgetAmount || 0).toFixed(2));
@@ -98,6 +112,17 @@ export function QuotationEditModal({
         );
         setBriefingText(quotation.designBrief?.briefingText || "");
         setObservations(quotation.observations || "");
+
+        const groupsList = Array.isArray(quotation.productionGroups) ? quotation.productionGroups : [];
+        setHasStructuredGroups(groupsList.length > 0);
+        setStructuredGroupsCount(groupsList.length);
+        setStructuredTotalPieces(Number(quotation.totalQuantity || 0));
+        setSacRejectionReason(
+          quotation.productionOrder?.sacApprovalStatus === "REJECTED"
+            ? quotation.productionOrder?.sacRejectionReason || null
+            : null
+        );
+        setOpNumberLabel(quotation.productionOrder?.opNumber || null);
 
         setManagerPin("");
         setSelectedManagerId(quotation.minQtyAuthorizedById || "");
@@ -136,16 +161,16 @@ export function QuotationEditModal({
     };
   }, [isOpen, quotationId]);
 
-  // Recálculo automático consolidado de todas as modelagens
+  // Recálculo automático consolidado de todas as modelagens (somente quando NÃO usa grupos estruturados)
   const consolidated = calculateAllModelsTotals(models);
-  const totalPiecesCount = consolidated.totalQuantity;
+  const totalPiecesCount = hasStructuredGroups ? structuredTotalPieces : consolidated.totalQuantity;
 
   useEffect(() => {
-    if (models.length === 0) return;
+    if (hasStructuredGroups || models.length === 0) return;
     const calc = calculateAllModelsTotals(models);
     setBudgetAmount(calc.totalAmount.toFixed(2));
     setProductsSummary(calc.productsSummary);
-  }, [models]);
+  }, [models, hasStructuredGroups]);
 
   const handleAddModelagem = () => {
     setModels((prev) => [
@@ -160,26 +185,29 @@ export function QuotationEditModal({
 
     setFormError("");
 
-    const built = validateAndBuildItemsPayload(models, { allowLegacyCustom: true });
-    if (built.error) {
-      setFormError(built.error);
-      return;
-    }
-
-    if (built.totalQuantity < 1) {
-      setFormError("Informe pelo menos 1 peça na grade.");
-      return;
-    }
-
-    // Validação de PIN abaixo de 10 peças sobre o total consolidado da ficha
-    if (built.totalQuantity < 10) {
-      const hasValidApproval =
-        currentApproval && currentApproval.qty === built.totalQuantity;
-      if (!hasValidApproval && !managerPin.trim()) {
-        setFormError(
-          `Quantidade total de ${built.totalQuantity} peças exige autorização por PIN de um gestor/administrador.`
-        );
+    let built: ReturnType<typeof validateAndBuildItemsPayload> | null = null;
+    if (!hasStructuredGroups) {
+      built = validateAndBuildItemsPayload(models, { allowLegacyCustom: true });
+      if (built.error) {
+        setFormError(built.error);
         return;
+      }
+
+      if (built.totalQuantity < 1) {
+        setFormError("Informe pelo menos 1 peça na grade.");
+        return;
+      }
+
+      // Validação de PIN abaixo de 10 peças sobre o total consolidado da ficha
+      if (built.totalQuantity < 10) {
+        const hasValidApproval =
+          currentApproval && currentApproval.qty === built.totalQuantity;
+        if (!hasValidApproval && !managerPin.trim()) {
+          setFormError(
+            `Quantidade total de ${built.totalQuantity} peças exige autorização por PIN de um gestor/administrador.`
+          );
+          return;
+        }
       }
     }
 
@@ -202,32 +230,39 @@ export function QuotationEditModal({
         }
       }
 
-      const payload = {
+      const payload: any = {
         customer: {
           companyName: customerName,
           contactName,
           phone,
+          email: customerEmail.trim(),
         },
         teamName,
-        productsSummary: productsSummary.trim() || built.productsSummary,
-        totalQuantity: built.totalQuantity,
-        budgetAmount: built.totalAmount,
         desiredDeadline: desiredDeadline ? new Date(desiredDeadline).toISOString() : undefined,
         observations,
         briefingText,
-        items: built.itemsPayload,
         attachments: newAttachmentsData.length > 0 ? newAttachmentsData : undefined,
         managerPin: managerPin.trim() || undefined,
         managerId: selectedManagerId || undefined,
-        notes: `Ficha conferida e editada no SAC Interno por ${currentUser?.name || "Operador SAC"}.`,
+        notes: sacRejectionReason
+          ? `Ficha corrigida após retorno do SAC Interno por ${currentUser?.name || "Comercial"}.`
+          : `Ficha conferida e editada por ${currentUser?.name || "Operador SAC"}.`,
       };
 
+      // Somente substitui items planos se a ficha NÃO usa grupos de produção (preservando vínculos cor/arte/grupo!)
+      if (!hasStructuredGroups && built) {
+        payload.productsSummary = productsSummary.trim() || built.productsSummary;
+        payload.totalQuantity = built.totalQuantity;
+        payload.budgetAmount = built.totalAmount;
+        payload.items = built.itemsPayload;
+      }
+
       const updated = await api.updateQuotation(quotationId, payload);
-      alert("Ficha técnica atualizada com sucesso pelo SAC Interno!");
+      alert("Ficha técnica atualizada com sucesso!");
       if (onSaved) onSaved(updated);
       onClose();
     } catch (err: any) {
-      setFormError(err.message || "Erro ao salvar alterações da ficha no SAC.");
+      setFormError(err.message || "Erro ao salvar alterações da ficha.");
     } finally {
       setIsSaving(false);
     }
@@ -241,7 +276,10 @@ export function QuotationEditModal({
         <div className="flex items-center justify-between mb-4 border-b border-slate-800 pb-3">
           <h3 className="text-lg font-bold text-white flex items-center gap-2">
             <Edit className="h-5 w-5 text-sky-400" />
-            Editar Ficha da OP — SAC Interno
+            {contextLabel ||
+              (sacRejectionReason
+                ? `Editar Ficha Devolvida pelo SAC${opNumberLabel ? ` (${opNumberLabel})` : ""}`
+                : "Editar Ficha da OP — SAC Interno")}
           </h3>
           <button
             type="button"
@@ -251,6 +289,19 @@ export function QuotationEditModal({
             ✕
           </button>
         </div>
+
+        {sacRejectionReason && (
+          <div
+            data-testid="edit-modal-sac-return-banner"
+            className="mb-4 rounded-xl bg-rose-500/15 border border-rose-500/40 p-3 text-xs text-rose-200 flex items-start gap-2"
+          >
+            <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <strong className="text-rose-100 uppercase tracking-wider">Devolvida pelo SAC Interno para ajuste:</strong>{" "}
+              <span>{sacRejectionReason}</span>
+            </div>
+          </div>
+        )}
 
         {formError && (
           <div className="mb-4 rounded-lg bg-rose-500/15 p-3 text-xs text-rose-300 border border-rose-500/30 flex items-center gap-2">
@@ -271,7 +322,7 @@ export function QuotationEditModal({
               <h4 className="text-xs font-bold uppercase tracking-wider text-sky-400">
                 Dados do Cliente & Contato
               </h4>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="text-xs text-slate-300 font-medium">Cliente / Razão Social *</label>
                   <input
@@ -302,6 +353,16 @@ export function QuotationEditModal({
                     className="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
                   />
                 </div>
+                <div>
+                  <label className="text-xs text-slate-300 font-medium">E-mail do Cliente</label>
+                  <input
+                    type="email"
+                    value={customerEmail}
+                    onChange={(e) => setCustomerEmail(e.target.value)}
+                    placeholder="opcional@cliente.com"
+                    className="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
               </div>
             </div>
 
@@ -329,33 +390,64 @@ export function QuotationEditModal({
               </div>
             </div>
 
-            {/* EDITOR DE MÚLTIPLAS MODELAGENS */}
-            <QuotationModelagensEditor
-              models={models}
-              setModels={setModels}
-              catalogProducts={catalogProducts}
-              onAddModelagem={handleAddModelagem}
-              nextGradeKey={allocGradeKey}
-              accentColor="sky"
-              hideFinancials={isOperator}
-            />
+            {/* EDITOR DE MODELAGENS OU AVISO DE GRUPOS ESTRUTURADOS (PRESERVANDO VÍNCULOS COR/ARTE) */}
+            {hasStructuredGroups ? (
+              <div className="rounded-xl border border-sky-500/40 bg-sky-950/20 p-4 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sky-300 font-bold">
+                    <Layers className="h-4 w-4 text-sky-400" />
+                    <span>
+                      Grupos de Produção Vinculados ({structuredGroupsCount} grupo(s) · {structuredTotalPieces} peças)
+                    </span>
+                  </div>
+                  {onOpenProductionGroups && quotationId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenProductionGroups(quotationId);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 text-xs font-bold text-white transition"
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      Editar Grupos, Cores, Artes & Grade
+                    </button>
+                  )}
+                </div>
+                <p className="text-slate-300 leading-relaxed">
+                  Os vínculos de <strong>Modelagem → Cor → Arte Aprovada → Nomes/Números</strong> são preservados ao salvar os dados gerais acima. Para alterar grade, cores, artes ou personalizações, utilize o editor de Grupos de Produção.
+                </p>
+              </div>
+            ) : (
+              <>
+                <QuotationModelagensEditor
+                  models={models}
+                  setModels={setModels}
+                  catalogProducts={catalogProducts}
+                  onAddModelagem={handleAddModelagem}
+                  nextGradeKey={allocGradeKey}
+                  accentColor="sky"
+                  hideFinancials={isOperator}
+                />
 
-            {/* TOTAIS DA FICHA */}
-            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs">
-              <span>
-                Total Geral de Peças ({models.length}{" "}
-                {models.length === 1 ? "modelagem" : "modelagens"}):{" "}
-                <strong className="text-white text-sm">{totalPiecesCount} pcs</strong>
-              </span>
-              {!isOperator && (
-                <span>
-                  Valor Calculado do Orçamento:{" "}
-                  <strong className="text-emerald-400 text-sm font-mono">
-                    {formatCurrencyBR(Number(budgetAmount || 0))}
-                  </strong>
-                </span>
-              )}
-            </div>
+                {/* TOTAIS DA FICHA */}
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs">
+                  <span>
+                    Total Geral de Peças ({models.length}{" "}
+                    {models.length === 1 ? "modelagem" : "modelagens"}):{" "}
+                    <strong className="text-white text-sm">{totalPiecesCount} pcs</strong>
+                  </span>
+                  {!isOperator && (
+                    <span>
+                      Valor Calculado do Orçamento:{" "}
+                      <strong className="text-emerald-400 text-sm font-mono">
+                        {formatCurrencyBR(Number(budgetAmount || 0))}
+                      </strong>
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
 
             {/* AUTORIZAÇÃO POR PIN SE < 10 PEÇAS */}
             {totalPiecesCount >= 1 && totalPiecesCount < 10 && (

@@ -15,6 +15,8 @@ import {
   Layers,
   Calculator,
   Shirt,
+  Edit,
+  RotateCcw,
 } from "lucide-react";
 import { api } from "../services/api.js";
 import { getSocket } from "../services/socket.js";
@@ -22,6 +24,7 @@ import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
 import { OpPrintSheetModal } from "./OpPrintSheetModal.js";
 import { MultiArtworkApprovalModal } from "./MultiArtworkApprovalModal.js";
 import { ProductionGroupsModal } from "./ProductionGroupsModal.js";
+import { QuotationEditModal } from "./QuotationEditModal.js";
 
 export function VendasPanel({ currentUser }: { currentUser?: any }) {
   const [quotations, setQuotations] = useState<any[]>([]);
@@ -63,6 +66,38 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
   const [selectedForApproval, setSelectedForApproval] = useState<any | null>(null);
   const [multiArtApprovalTarget, setMultiArtApprovalTarget] = useState<any | null>(null);
   const [productionGroupsTargetId, setProductionGroupsTargetId] = useState<string | null>(null);
+  const [editingQuotationId, setEditingQuotationId] = useState<string | null>(null);
+  const [resubmitTarget, setResubmitTarget] = useState<any | null>(null);
+  const [resubmitNotes, setResubmitNotes] = useState("");
+  const [resubmitError, setResubmitError] = useState("");
+  const [isResubmitting, setIsResubmitting] = useState(false);
+
+  const isReturnedFromSac = (q: any): boolean =>
+    Boolean(
+      q?.productionOrder &&
+        q.productionOrder.sacApprovalStatus === "REJECTED" &&
+        (!Array.isArray(q.productionOrder.batches) ||
+          q.productionOrder.batches.length === 0 ||
+          q.productionOrder.batches.some(
+            (b: any) => b.batchStatus !== "FINISHED" && b.currentSector?.code === "VENDAS"
+          ))
+    );
+
+  const canEditReturnedFromSac = (q: any): boolean => {
+    if (!isReturnedFromSac(q)) return false;
+    if (!currentUser) return true;
+    if (currentUser.role === "ADMIN") return true;
+    if (currentUser.role === "VENDEDOR") {
+      const sellerId = q.sellerId || q.seller?.id;
+      return !sellerId || sellerId === currentUser.id;
+    }
+    if (currentUser.role === "GESTOR") return true;
+    if (currentUser.role === "OPERADOR") {
+      const code = (currentUser.sectorCode || currentUser.sector?.code || "").toUpperCase();
+      return code === "VENDAS" || code === "PRE_VENDA";
+    }
+    return false;
+  };
   const [decision, setDecision] = useState<"APPROVED" | "REVISION_REQUESTED">("APPROVED");
   const [approvedByPerson, setApprovedByPerson] = useState("");
   const [feedbackNotes, setFeedbackNotes] = useState("");
@@ -81,12 +116,19 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
     try {
       // Buscar orçamentos em estágios de aprovação de arte ou prontos para conversão
       const all = await api.getQuotations();
-      const filtered = all.filter(
-        (q) =>
-          q.status === "AGUARDANDO_APROVACAO_ARTE" ||
-          q.status === "ORCAMENTO_APROVADO" ||
-          q.status === "CONVERTIDA_VENDA"
-      );
+      const filtered = all
+        .filter(
+          (q) =>
+            q.status === "AGUARDANDO_APROVACAO_ARTE" ||
+            q.status === "ORCAMENTO_APROVADO" ||
+            q.status === "CONVERTIDA_VENDA"
+        )
+        .sort((a, b) => {
+          const aRet = a?.productionOrder?.sacApprovalStatus === "REJECTED" ? 1 : 0;
+          const bRet = b?.productionOrder?.sacApprovalStatus === "REJECTED" ? 1 : 0;
+          if (aRet !== bRet) return bRet - aRet;
+          return 0;
+        });
       setQuotations(filtered);
     } catch (err) {
       console.error("Erro ao carregar vendas:", err);
@@ -214,6 +256,31 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
       setConversionError(err.message || "Erro ao converter em OP.");
     } finally {
       setIsConverting(false);
+    }
+  };
+
+  const handleResubmitToSac = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resubmitTarget?.productionOrder?.id) return;
+    setResubmitError("");
+    if (resubmitNotes.trim().length < 3) {
+      setResubmitError("Descreva as correções realizadas antes de reenviar ao SAC Interno (mínimo 3 caracteres).");
+      return;
+    }
+    setIsResubmitting(true);
+    try {
+      await api.resubmitToSac(resubmitTarget.productionOrder.id, {
+        correctionNotes: resubmitNotes.trim(),
+      });
+      const opLabel = resubmitTarget.productionOrder.opNumber || resubmitTarget.quotationNumber;
+      setResubmitTarget(null);
+      setResubmitNotes("");
+      await loadData();
+      alert(`OP ${opLabel} reenviada com sucesso ao SAC Interno para conferência!`);
+    } catch (err: any) {
+      setResubmitError(err.message || "Erro ao reenviar OP ao SAC Interno.");
+    } finally {
+      setIsResubmitting(false);
     }
   };
 
@@ -368,32 +435,41 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
         {quotations.map((item) => {
           const isApproved = item.isArtworkApproved;
           const isConverted = item.status === "CONVERTIDA_VENDA";
+          const returnedBySac = isReturnedFromSac(item);
+          const allowEditReturned = canEditReturnedFromSac(item);
 
           return (
             <div
               key={item.id}
+              data-testid={`vendas-card-${item.id}`}
               className={`rounded-2xl border p-5 shadow-xl transition relative overflow-hidden ${
-                isConverted
+                returnedBySac
+                  ? "bg-rose-950/15 border-rose-500/70 shadow-rose-500/15"
+                  : isConverted
                   ? "bg-slate-900/60 border-emerald-500/30"
                   : isApproved
                   ? "bg-slate-900 border-emerald-500/60 shadow-emerald-500/10"
                   : "bg-slate-900 border-slate-800"
               }`}
             >
-              <div className="flex items-start justify-between">
+              <div className="flex items-start justify-between gap-2">
                 <span className="font-mono text-xs font-bold text-sky-400">
                   {item.quotationNumber}
                 </span>
                 <span
                   className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                    isConverted
+                    returnedBySac
+                      ? "bg-rose-500/25 text-rose-200 border border-rose-500/50"
+                      : isConverted
                       ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
                       : isApproved
                       ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
                       : "bg-amber-500/20 text-amber-300 border border-amber-500/30"
                   }`}
                 >
-                  {isConverted
+                  {returnedBySac
+                    ? `Devolvida SAC · ${item.productionOrder?.opNumber || "OP"}`
+                    : isConverted
                     ? item.productionOrder?.opNumber || "OP Gerada"
                     : isApproved
                     ? "Arte Aprovada"
@@ -405,6 +481,21 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
               <p className="text-xs text-slate-400">
                 Cliente: <strong className="text-slate-300">{item.customer.companyName}</strong> ({item.customer.contactName})
               </p>
+
+              {returnedBySac && (
+                <div
+                  data-testid={`sac-return-alert-${item.id}`}
+                  className="mt-3 rounded-xl border border-rose-500/40 bg-rose-950/40 p-2.5 text-xs text-rose-100 space-y-1"
+                >
+                  <div className="flex items-center gap-1.5 font-bold text-rose-300 uppercase text-[10px] tracking-wider">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    Retornada pelo SAC Interno — Edição Liberada
+                  </div>
+                  <p className="text-rose-100/90 leading-snug">
+                    <strong>Motivo:</strong> {item.productionOrder?.sacRejectionReason || "Ajuste solicitado pelo SAC Interno."}
+                  </p>
+                </div>
+              )}
 
               <div className="mt-3 flex items-center justify-between text-xs text-slate-300 pt-2 border-t border-slate-800/80">
                 <span className="flex items-center gap-1">
@@ -480,6 +571,56 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
                       Converter em OP Oficial
                     </button>
                   </>
+                )}
+
+                {isConverted && allowEditReturned && (
+                  <div className="space-y-2 pb-1">
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        data-testid={`btn-edit-returned-op-${item.id}`}
+                        onClick={() => setEditingQuotationId(item.id)}
+                        className="flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 py-2 text-xs font-bold text-white transition shadow-md shadow-amber-600/20"
+                      >
+                        <Edit className="h-3.5 w-3.5" />
+                        Editar Ficha
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`btn-edit-groups-returned-op-${item.id}`}
+                        onClick={() => setProductionGroupsTargetId(item.id)}
+                        className="flex items-center justify-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 py-2 text-xs font-bold text-white transition shadow-md shadow-sky-600/20"
+                      >
+                        <Layers className="h-3.5 w-3.5" />
+                        Grupos / Grade
+                      </button>
+                    </div>
+
+                    {Array.isArray(item.artworks) && item.artworks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setMultiArtApprovalTarget(item)}
+                        className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/40 py-1.5 text-xs font-semibold transition"
+                      >
+                        <Palette className="h-3.5 w-3.5" />
+                        Gerenciar Artes ({item.artworks.filter((a: any) => a.status === "APPROVED").length}/{item.artworks.length} aprov.)
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      data-testid={`btn-resubmit-sac-${item.id}`}
+                      onClick={() => {
+                        setResubmitTarget(item);
+                        setResubmitNotes("");
+                        setResubmitError("");
+                      }}
+                      className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 py-2 text-xs font-bold text-white transition shadow-lg shadow-rose-600/25"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reenviar ao SAC Interno
+                    </button>
+                  </div>
                 )}
 
                 {canPrintConvertedQuotation(item) && (
@@ -729,6 +870,72 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
         quotationId={productionGroupsTargetId}
         onSaved={loadData}
       />
+
+      {/* MODAL DE EDIÇÃO DA FICHA DEVOLVIDA PELO SAC */}
+      <QuotationEditModal
+        isOpen={Boolean(editingQuotationId)}
+        onClose={() => setEditingQuotationId(null)}
+        quotationId={editingQuotationId}
+        currentUser={currentUser}
+        onOpenProductionGroups={(qid) => setProductionGroupsTargetId(qid)}
+        onSaved={async () => {
+          await loadData();
+        }}
+      />
+
+      {/* MODAL DE REENVIO AO SAC INTERNO APÓS CORREÇÃO */}
+      {resubmitTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-2xl">
+            <h3 className="text-lg font-bold text-white flex items-center gap-2 mb-1.5">
+              <RotateCcw className="h-5 w-5 text-sky-400" />
+              Reenviar {resubmitTarget.productionOrder?.opNumber || "OP"} ao SAC Interno
+            </h3>
+            <p className="text-xs text-slate-400 mb-3">
+              Motivo do retorno anterior:{" "}
+              <strong className="text-rose-300">
+                {resubmitTarget.productionOrder?.sacRejectionReason || "Ajuste solicitado pelo SAC"}
+              </strong>
+            </p>
+            {resubmitError && (
+              <div className="mb-3 rounded-lg bg-rose-500/15 border border-rose-500/40 p-2.5 text-xs text-rose-200">
+                {resubmitError}
+              </div>
+            )}
+            <form onSubmit={handleResubmitToSac} className="space-y-4">
+              <div>
+                <label className="text-xs text-slate-300 font-medium">
+                  Descreva as correções realizadas *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={resubmitNotes}
+                  onChange={(e) => setResubmitNotes(e.target.value)}
+                  placeholder="Ex: Corrigida a grade de tamanhos e observação do cliente conforme apontamento do SAC."
+                  className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setResubmitTarget(null)}
+                  className="rounded-lg bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700 transition"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isResubmitting}
+                  className="rounded-lg bg-sky-600 hover:bg-sky-500 px-4 py-2 text-xs font-bold text-white transition disabled:opacity-50"
+                >
+                  {isResubmitting ? "Reenviando..." : "Confirmar Reenvio ao SAC"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* MODAL DE IMPRESSÃO A4 DA FICHA DA OP */}
       <OpPrintSheetModal
