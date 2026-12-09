@@ -25,6 +25,7 @@ import {
   computeModelRequirementBalances,
   resolveArtworkVersionFiles,
 } from "../utils/multiArtWorkflow.js";
+import { parseMovementNotes, MovementMetricItem } from "../utils/movementFormatter.js";
 
 export const universalSheetRouter = Router();
 
@@ -293,8 +294,18 @@ function buildModelGroupsAndPersonalizations(items: any[]) {
   return { modelGroups, allPersonalizations, totalItemsQuantity };
 }
 
-function buildProductionGuidelines(op: any): Array<{ source: string; text: string }> {
-  const guidelines: Array<{ source: string; text: string }> = [];
+interface ProductionGuidelineEntry {
+  source: string;
+  text: string;
+  sectorName?: string | null;
+  batchNumber?: string | null;
+  operatorName?: string | null;
+  createdAt?: string | Date | null;
+  metrics?: MovementMetricItem[];
+}
+
+function buildProductionGuidelines(op: any): ProductionGuidelineEntry[] {
+  const guidelines: ProductionGuidelineEntry[] = [];
 
   if (op.technicalNotes && String(op.technicalNotes).trim()) {
     guidelines.push({
@@ -326,33 +337,72 @@ function buildProductionGuidelines(op: any): Array<{ source: string; text: strin
       guidelines.push({
         source: `Retrabalho - ${batch.batchNumber}`,
         text: [batch.reworkReason, batch.reworkNotes].filter(Boolean).join(" — "),
+        batchNumber: batch.batchNumber,
       });
     }
-    const latestMovementWithNote = (batch.movements || []).find(
-      (m: any) => m.notes && String(m.notes).trim().length > 0
+
+    // Percorre todas as movimentações em ordem cronológica para preservar observações de TODOS os setores
+    // (sem deixar "Iniciado pelo operador do painel." ocultar apontamentos reais de etapas anteriores).
+    const chronologicalMovements = [...(batch.movements || [])].sort(
+      (a: any, b: any) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
     );
-    if (latestMovementWithNote) {
-      let humanNote = String(latestMovementWithNote.notes).trim();
-      if (humanNote.startsWith("{") && humanNote.endsWith("}")) {
-        try {
-          const parsed = JSON.parse(humanNote);
-          if (typeof parsed?.notes === "string" && parsed.notes.trim()) {
-            humanNote = parsed.notes.trim();
-          } else if (typeof parsed?.reason === "string" && parsed.reason.trim()) {
-            humanNote = parsed.reason.trim();
-          } else {
-            humanNote = "";
-          }
-        } catch {
-          // Mantém texto original se não for JSON válido
-        }
-      }
-      if (humanNote) {
-        guidelines.push({
-          source: `Última Orientação (${batch.batchNumber})`,
-          text: humanNote,
+
+    const seenTexts = new Set<string>();
+    for (const mov of chronologicalMovements) {
+      const parsed =
+        mov.parsedDetails ||
+        parseMovementNotes(mov.notes, {
+          fromSectorCode: mov.fromSector?.code,
+          toSectorCode: mov.toSector?.code,
+          movementType: mov.movementType,
+          reworkDefectType: mov.reworkDefectType,
+          reworkQuantity: mov.reworkQuantity,
         });
-      }
+
+      const hasRealUserNote = Boolean(parsed.userNotes && !parsed.isGenericSystemNote);
+      const hasMetrics = Array.isArray(parsed.metrics) && parsed.metrics.length > 0;
+      if (!hasRealUserNote && !hasMetrics) continue;
+
+      const sectorLabel =
+        mov.movementType === "SEWING_RECEIPT" || mov.movementType === "SEWING_RECEIPT_CLOSED"
+          ? mov.toSector?.name || "Costura"
+          : mov.movementType === "REWORK_RETURN"
+          ? `Retrabalho (${mov.fromSector?.name || "Setor"} → ${mov.toSector?.name || "Destino"})`
+          : mov.fromSector?.name || mov.toSector?.name || "Produção";
+
+      const displayText = hasRealUserNote
+        ? parsed.userNotes!
+        : parsed.metrics.map((m: MovementMetricItem) => `${m.label}: ${m.value}`).join(" · ");
+
+      const dedupKey = `${sectorLabel}|${batch.batchNumber}|${displayText}`;
+      if (seenTexts.has(dedupKey)) continue;
+      seenTexts.add(dedupKey);
+
+      guidelines.push({
+        source: `${sectorLabel} (${batch.batchNumber})`,
+        text: displayText,
+        sectorName: sectorLabel,
+        batchNumber: batch.batchNumber,
+        operatorName: mov.operator?.name || null,
+        createdAt: mov.createdAt || null,
+        metrics: hasRealUserNote && hasMetrics ? parsed.metrics : [],
+      });
+    }
+
+    // Observações registradas na emissão de romaneio de entrega da Expedição (quando não duplicadas)
+    for (const dm of batch.deliveryManifests || []) {
+      const dmNotes = typeof dm?.notes === "string" ? dm.notes.trim() : "";
+      if (!dmNotes) continue;
+      const dedupKey = `Expedição|${batch.batchNumber}|${dmNotes}`;
+      if (seenTexts.has(dedupKey)) continue;
+      seenTexts.add(dedupKey);
+      guidelines.push({
+        source: `Expedição · Romaneio ${dm.manifestNumber} (${batch.batchNumber})`,
+        text: dmNotes,
+        sectorName: "Expedição",
+        batchNumber: batch.batchNumber,
+        createdAt: dm.createdAt || null,
+      });
     }
   }
 
@@ -1179,13 +1229,34 @@ async function fetchOpSheetPayload(
   const canonicalBatches = applyCanonicalBatchNumberingInMemory(op.opNumber, op.batches);
   const enrichedBatches = canonicalBatches.map((b) => {
     const comp = resolveBatchCompositionForDisplay(b, canonicalBatches, op.quotation?.items || []);
+    const enrichedMovements = (b.movements || []).map((m: any) => ({
+      ...m,
+      parsedDetails: parseMovementNotes(m.notes, {
+        fromSectorCode: m.fromSector?.code,
+        toSectorCode: m.toSector?.code,
+        movementType: m.movementType,
+        reworkDefectType: m.reworkDefectType,
+        reworkQuantity: m.reworkQuantity,
+      }),
+    }));
+    const latestMeaningful = enrichedMovements.find(
+      (m: any) =>
+        (m.parsedDetails?.userNotes && !m.parsedDetails?.isGenericSystemNote) ||
+        (Array.isArray(m.parsedDetails?.metrics) && m.parsedDetails.metrics.length > 0)
+    );
     return {
       ...b,
+      movements: enrichedMovements,
       compositionStatus: comp.status,
       compositionReason: comp.reason,
       compositionAllocations: comp.allocations,
       lastMovementAt: b.movements[0]?.createdAt || b.updatedAt,
-      lastMovementNotes: b.movements[0]?.notes || null,
+      lastMovementNotes:
+        latestMeaningful?.parsedDetails?.userNotes ||
+        latestMeaningful?.parsedDetails?.summaryText ||
+        enrichedMovements[0]?.parsedDetails?.userNotes ||
+        b.movements[0]?.notes ||
+        null,
       sewingPartnerName: b.dispatchManifests[0]?.sewingPartner?.name || null,
     };
   });
@@ -1229,7 +1300,7 @@ async function fetchOpSheetPayload(
 
   const productionGuidelines = buildProductionGuidelines({
     ...op,
-    batches: canonicalBatches,
+    batches: enrichedBatches,
   });
 
   const payload = {

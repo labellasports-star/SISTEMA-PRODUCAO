@@ -269,6 +269,31 @@ costuraRouter.post("/batches/:batchId/sewing-receipt", async (req: Authenticated
         },
       });
 
+      // Registrar na Linha do Tempo de Movimentações para visibilidade completa na Ficha Universal
+      await tx.opMovement.create({
+        data: {
+          opBatchId: batch.id,
+          fromSectorId: batch.currentSectorId,
+          toSectorId: batch.currentSectorId,
+          operatorId: user.id,
+          movementType: "SEWING_RECEIPT",
+          receivedAt: batch.updatedAt,
+          startedAt: batch.updatedAt,
+          finishedAt: new Date(),
+          digitalSignatureHash: signatureHash,
+          signerPinVerified: true,
+          notes: JSON.stringify({
+            action: "SEWING_RECEIPT",
+            receiptNumber: nextReceiptNumber,
+            manifestNumber: manifest.manifestNumber,
+            totalReceivedOk: newItemsOk,
+            totalMissing: newItemsMissing,
+            totalDamaged: newItemsDamaged,
+            notes: notes || null,
+          }),
+        },
+      });
+
       return { receipt, manifest: updatedManifest };
     });
 
@@ -368,6 +393,9 @@ costuraRouter.post("/batches/:batchId/close-receipt", async (req: AuthenticatedR
     const manifest = await prisma.dispatchManifest.findFirst({
       where: { opBatchId: batchId },
       orderBy: { createdAt: "desc" },
+      include: {
+        opBatch: { select: { id: true, currentSectorId: true, updatedAt: true } },
+      },
     });
 
     if (!manifest) {
@@ -378,15 +406,53 @@ costuraRouter.post("/batches/:batchId/close-receipt", async (req: AuthenticatedR
       return res.status(400).json({ error: "Este romaneio já está encerrado." });
     }
 
-    const updated = await prisma.dispatchManifest.update({
-      where: { id: manifest.id },
-      data: {
-        isReceiptClosed: true,
-        receiptStatus: "CLOSED_WITH_DIVERGENCE",
-        closedAt: new Date(),
-        closedById: user.id,
-        divergenceJustification: justification,
-      },
+    const nowIso = new Date().toISOString();
+    const closeSectorId = manifest.opBatch?.currentSectorId;
+    const closeSignatureHash = closeSectorId
+      ? generateDigitalSignature({
+          batchId,
+          operatorId: user.id,
+          fromSectorId: closeSectorId,
+          toSectorId: closeSectorId,
+          timestamp: nowIso,
+        })
+      : null;
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const closedManifest = await tx.dispatchManifest.update({
+        where: { id: manifest.id },
+        data: {
+          isReceiptClosed: true,
+          receiptStatus: "CLOSED_WITH_DIVERGENCE",
+          closedAt: new Date(),
+          closedById: user.id,
+          divergenceJustification: justification,
+        },
+      });
+
+      if (closeSectorId && closeSignatureHash) {
+        await tx.opMovement.create({
+          data: {
+            opBatchId: batchId,
+            fromSectorId: closeSectorId,
+            toSectorId: closeSectorId,
+            operatorId: user.id,
+            movementType: "SEWING_RECEIPT_CLOSED",
+            receivedAt: manifest.opBatch?.updatedAt || new Date(),
+            startedAt: manifest.opBatch?.updatedAt || new Date(),
+            finishedAt: new Date(),
+            digitalSignatureHash: closeSignatureHash,
+            signerPinVerified: true,
+            notes: JSON.stringify({
+              action: "SEWING_RECEIPT_CLOSED",
+              manifestNumber: manifest.manifestNumber,
+              justification,
+            }),
+          },
+        });
+      }
+
+      return closedManifest;
     });
 
     await logAudit({

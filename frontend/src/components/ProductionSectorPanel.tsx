@@ -26,6 +26,10 @@ import { getSocket, joinSectorRoom } from "../services/socket.js";
 import { User } from "../types.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
 import { UserAvatar } from "./UserAvatar.js";
+import {
+  resolveMovementDetails,
+  formatMovementHeadline,
+} from "../utils/movementDetails.js";
 
 interface ProductionSectorPanelProps {
   sectorCode: "PRE_DIAGRAMACAO" | "DIAGRAMACAO" | "IMPRESSAO" | "INFESTO" | "CALANDRA" | "SEPARACAO";
@@ -1152,57 +1156,78 @@ export function ProductionSectorPanel({
                 <p className="text-xs text-slate-500 text-center py-6">Nenhuma movimentação registrada até o momento.</p>
               ) : (
                 <div className="space-y-3">
-                  {batchHistory.movements.map((mov: any, index: number) => (
-                    <div
-                      key={mov.id || index}
-                      className="rounded-xl bg-slate-950 p-4 border border-slate-800 space-y-2 text-xs"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-sky-400 flex items-center gap-1.5">
-                          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                          {mov.fromSector?.name || "Origem"} → {mov.toSector?.name || "Destino"}
-                        </span>
-                        <span className="text-[11px] text-slate-500 font-mono">
-                          {new Date(mov.createdAt).toLocaleString("pt-BR")}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-300 items-center">
-                        <div className="flex items-center gap-2">
-                          <UserAvatar
-                            name={mov.operator?.name || "Sistema"}
-                            avatarUrl={mov.operator?.avatarUrl}
-                            size="xs"
-                          />
-                          <span>
-                            <strong>Autor:</strong> {mov.operator?.name || "Sistema"}
-                            {mov.operator?.deletedAt && (
-                              <span className="ml-1.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 border border-slate-700">
-                                Conta excluída
-                              </span>
-                            )}
+                  {batchHistory.movements.map((mov: any, index: number) => {
+                    const details = resolveMovementDetails(mov);
+                    const headline = formatMovementHeadline(mov, details);
+                    return (
+                      <div
+                        key={mov.id || index}
+                        className="rounded-xl bg-slate-950 p-4 border border-slate-800 space-y-2 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-sky-400 flex items-center gap-1.5">
+                            <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                            {headline}
+                          </span>
+                          <span className="text-[11px] text-slate-500 font-mono shrink-0">
+                            {new Date(mov.createdAt).toLocaleString("pt-BR")}
                           </span>
                         </div>
-                        <p><strong>Tipo:</strong> {mov.movementType}</p>
-                      </div>
 
-                      {mov.notes && (
-                        <p className="text-slate-400 bg-slate-900/60 p-2 rounded-lg font-mono text-[11px]">
-                          {mov.notes}
-                        </p>
-                      )}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-300 items-center">
+                          <div className="flex items-center gap-2">
+                            <UserAvatar
+                              name={mov.operator?.name || "Sistema"}
+                              avatarUrl={mov.operator?.avatarUrl}
+                              size="xs"
+                            />
+                            <span>
+                              <strong>Autor:</strong> {mov.operator?.name || "Sistema"}
+                              {mov.operator?.deletedAt && (
+                                <span className="ml-1.5 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400 border border-slate-700">
+                                  Conta excluída
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                          <p><strong>Tipo:</strong> {mov.movementType}</p>
+                        </div>
 
-                      <div className="border-t border-slate-800/80 pt-2 flex items-center justify-between text-[10px] text-slate-500 font-mono">
-                        <span className="flex items-center gap-1 text-emerald-400">
-                          <ShieldCheck className="h-3.5 w-3.5" />
-                          HMAC-SHA-256 Verificado
-                        </span>
-                        <span className="truncate max-w-[280px]" title={mov.digitalSignatureHash}>
-                          {mov.digitalSignatureHash}
-                        </span>
+                        {details.userNotes && (
+                          <div className="text-slate-200 bg-slate-900/70 border border-slate-800 p-2.5 rounded-lg text-[11px] leading-relaxed whitespace-pre-wrap break-words">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-sky-400 mr-1.5">
+                              Observação:
+                            </span>
+                            {details.userNotes}
+                          </div>
+                        )}
+
+                        {details.metrics.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {details.metrics.map((metric, metricIdx) => (
+                              <span
+                                key={`${metric.label}-${metricIdx}`}
+                                className="inline-flex items-center gap-1 rounded bg-slate-900 border border-slate-700/80 px-2 py-0.5 text-[10px] text-slate-300"
+                              >
+                                <span className="text-slate-400">{metric.label}:</span>
+                                <strong className="text-sky-300 font-semibold">{metric.value}</strong>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="border-t border-slate-800/80 pt-2 flex items-center justify-between text-[10px] text-slate-500 font-mono">
+                          <span className="flex items-center gap-1 text-emerald-400">
+                            <ShieldCheck className="h-3.5 w-3.5" />
+                            HMAC-SHA-256 Verificado
+                          </span>
+                          <span className="truncate max-w-[280px]" title={mov.digitalSignatureHash}>
+                            {mov.digitalSignatureHash}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

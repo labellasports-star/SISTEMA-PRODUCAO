@@ -520,7 +520,9 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
             finishedAt: new Date(),
             digitalSignatureHash: sigHash,
             signerPinVerified: true,
-            notes: `Retrabalho integral apontado na Qualidade para ${targetReworkCode}. Motivo: ${reworkReason}`,
+            notes: notes && notes.trim()
+              ? `Retrabalho integral apontado na Qualidade para ${targetReworkCode}. Motivo: ${reworkReason}\nObservação: ${notes.trim()}`
+              : `Retrabalho integral apontado na Qualidade para ${targetReworkCode}. Motivo: ${reworkReason}`,
           },
         });
 
@@ -708,7 +710,9 @@ qualityRouter.post("/batches/:batchId/quality-inspection", async (req: Authentic
             finishedAt: new Date(),
             digitalSignatureHash: sigDefective,
             signerPinVerified: true,
-            notes: `Sublote gerado por fracionamento de qualidade para retrabalho em ${targetReworkCode}. Motivo: ${reworkReason}`,
+            notes: notes && notes.trim()
+              ? `Sublote gerado por fracionamento de qualidade para retrabalho em ${targetReworkCode}. Motivo: ${reworkReason}\nObservação: ${notes.trim()}`
+              : `Sublote gerado por fracionamento de qualidade para retrabalho em ${targetReworkCode}. Motivo: ${reworkReason}`,
           },
         });
 

@@ -944,7 +944,7 @@ export function WorkflowTrackingPanel({ currentUser }: { currentUser: User }) {
                                             {ev.actionLabel}
                                           </p>
                                           {ev.notes && (
-                                            <p className="text-[11px] text-slate-400 mt-0.5 break-words">
+                                            <p className="text-[11px] text-slate-400 mt-0.5 whitespace-pre-wrap break-words">
                                               {ev.notes}
                                             </p>
                                           )}

@@ -560,7 +560,9 @@ expedicaoRouter.post("/delivery-manifests/:manifestId/deliver", async (req: Auth
             notes: JSON.stringify({
               action: "DELIVERY_COMPLETED",
               recipient: deliveredRecipient,
+              carrierName: manifest.carrierName || null,
               manifestNumber: manifest.manifestNumber,
+              notes: notes || null,
             }),
           },
         });

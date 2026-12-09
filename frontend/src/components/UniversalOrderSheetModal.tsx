@@ -31,6 +31,10 @@ import {
   formatCurrencyBR,
   groupItemsForDisplay,
 } from "../utils/quotationModels.js";
+import {
+  resolveMovementDetails,
+  formatMovementHeadline,
+} from "../utils/movementDetails.js";
 
 interface UniversalOrderSheetModalProps {
   isOpen: boolean;
@@ -838,6 +842,75 @@ export function UniversalOrderSheetModal({
                     </div>
                   </div>
 
+                  {/* Observações & Registros por Setor (Pré-Diagramação, Diagramação, Impressão, Infesto, Calandra, etc.) */}
+                  {(() => {
+                    const sectorGuidelines = (sheet.productionGuidelines || []).filter(
+                      (g: any) =>
+                        g &&
+                        typeof g.text === "string" &&
+                        g.text.trim().length > 0 &&
+                        g.source !== "Observações Técnicas da OP" &&
+                        g.source !== "Observações Comerciais / Pré-Venda"
+                    );
+                    if (sectorGuidelines.length === 0) return null;
+                    return (
+                      <div
+                        data-testid="overview-sector-observations"
+                        className="rounded-xl bg-slate-950/60 p-4 border border-slate-800 space-y-2.5"
+                      >
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                          <Info className="h-3.5 w-3.5 text-sky-400" />
+                          Observações & Registros por Setor ({sectorGuidelines.length})
+                        </h4>
+                        <div className="space-y-2">
+                          {sectorGuidelines.map((guide: any, gIdx: number) => (
+                            <div
+                              key={`${guide.source}-${gIdx}`}
+                              className="rounded-lg bg-slate-900/70 border border-slate-800/80 px-3 py-2 space-y-1"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                                <span className="font-bold uppercase tracking-wider text-sky-300">
+                                  {guide.source}
+                                </span>
+                                <span className="text-slate-400 font-mono">
+                                  {[
+                                    guide.operatorName,
+                                    guide.createdAt
+                                      ? new Date(guide.createdAt).toLocaleString("pt-BR", {
+                                          day: "2-digit",
+                                          month: "2-digit",
+                                          hour: "2-digit",
+                                          minute: "2-digit",
+                                        })
+                                      : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
+                                {guide.text}
+                              </p>
+                              {Array.isArray(guide.metrics) && guide.metrics.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5 pt-1">
+                                  {guide.metrics.map((metric: any, metricIdx: number) => (
+                                    <span
+                                      key={`${metric.label}-${metricIdx}`}
+                                      className="inline-flex items-center gap-1 rounded bg-slate-800/90 border border-slate-700/80 px-2 py-0.5 text-[10px] text-slate-300"
+                                    >
+                                      <span className="text-slate-400">{metric.label}:</span>
+                                      <strong className="text-sky-300 font-semibold">{metric.value}</strong>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {/* Informações Financeiras (Apenas VENDEDOR / GESTOR / ADMIN) */}
                   {!isOperator && (sheet.quotation?.budgetAmount ?? sheet.budgetAmount) !== undefined && (
                     <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-4">
@@ -1388,47 +1461,94 @@ export function UniversalOrderSheetModal({
 
                       {/* Histórico de Movimentações */}
                       {batch.movements && batch.movements.length > 0 && (
-                        <div className="mt-2 border-t border-slate-800/80 pt-2 space-y-2">
+                        <div
+                          data-testid={`batch-movements-timeline-${batch.id}`}
+                          className="mt-2 border-t border-slate-800/80 pt-2 space-y-2"
+                        >
                           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                             Linha do Tempo de Movimentações
                           </span>
-                          {batch.movements.map((mov: any, mIdx: number) => (
-                            <div
-                              key={mov.id || mIdx}
-                              className="text-[11px] text-slate-400 flex items-center justify-between gap-2 rounded-lg bg-slate-900/60 px-2.5 py-1.5 border border-slate-800/70"
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <UserAvatar
-                                  name={mov.operator?.name || "Sistema"}
-                                  avatarUrl={mov.operator?.avatarUrl}
-                                  size="xs"
-                                />
-                                <span className="truncate">
-                                  <strong className="text-white">{mov.operator?.name || "Sistema"}</strong>
-                                  {mov.operator?.deletedAt && (
-                                    <span className="ml-1 rounded bg-slate-800 px-1 py-0.2 text-[9px] text-slate-400 border border-slate-700">
-                                      Conta excluída
+                          {batch.movements.map((mov: any, mIdx: number) => {
+                            const details = resolveMovementDetails(mov);
+                            const headline = formatMovementHeadline(mov, details);
+                            const isRework = mov.movementType === "REWORK_RETURN";
+
+                            return (
+                              <div
+                                key={mov.id || mIdx}
+                                data-testid={`movement-item-${mov.id || mIdx}`}
+                                className={`text-[11px] text-slate-400 flex flex-col gap-1.5 rounded-lg bg-slate-900/60 px-3 py-2 border ${
+                                  isRework ? "border-rose-500/40" : "border-slate-800/70"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <UserAvatar
+                                      name={mov.operator?.name || "Sistema"}
+                                      avatarUrl={mov.operator?.avatarUrl}
+                                      size="xs"
+                                    />
+                                    <span className="truncate">
+                                      <strong className="text-white">{mov.operator?.name || "Sistema"}</strong>
+                                      {mov.operator?.deletedAt && (
+                                        <span className="ml-1 rounded bg-slate-800 px-1 py-0.2 text-[9px] text-slate-400 border border-slate-700">
+                                          Conta excluída
+                                        </span>
+                                      )}
+                                      {" · "}
+                                      <span className={isRework ? "text-rose-300 font-semibold" : "text-slate-300"}>
+                                        {headline}
+                                      </span>
                                     </span>
-                                  )}
-                                  {" · "}
-                                  {mov.movementType === "START"
-                                    ? `Iniciou etapa em ${mov.toSector?.name || "setor"}`
-                                    : mov.movementType === "TAKEOVER"
-                                    ? `Assumiu etapa em ${mov.toSector?.name || "setor"}`
-                                    : `${mov.fromSector?.name || "Origem"} ➔ ${mov.toSector?.name || "Destino"}`}
-                                </span>
+                                  </div>
+                                  <span className="font-mono text-[10px] text-slate-500 flex items-center gap-1 shrink-0">
+                                    <ShieldCheck className="h-3 w-3 text-emerald-400" />
+                                    {new Date(mov.createdAt).toLocaleString("pt-BR", {
+                                      day: "2-digit",
+                                      month: "2-digit",
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                    })}
+                                  </span>
+                                </div>
+
+                                {details.userNotes && !details.isGenericSystemNote && (
+                                  <div
+                                    data-testid={`movement-notes-${mov.id || mIdx}`}
+                                    className="ml-7 rounded-md bg-slate-950/80 border border-slate-800 px-2.5 py-1.5 text-[11px] text-slate-200 leading-relaxed whitespace-pre-wrap break-words"
+                                  >
+                                    <span className="text-[10px] font-bold uppercase tracking-wider text-sky-400 mr-1.5">
+                                      Obs.:
+                                    </span>
+                                    {details.userNotes}
+                                  </div>
+                                )}
+
+                                {details.userNotes && details.isGenericSystemNote && (
+                                  <p className="ml-7 text-[10px] italic text-slate-500">
+                                    {details.userNotes}
+                                  </p>
+                                )}
+
+                                {details.metrics.length > 0 && (
+                                  <div
+                                    data-testid={`movement-metrics-${mov.id || mIdx}`}
+                                    className="ml-7 flex flex-wrap gap-1.5"
+                                  >
+                                    {details.metrics.map((metric, metricIdx) => (
+                                      <span
+                                        key={`${metric.label}-${metricIdx}`}
+                                        className="inline-flex items-center gap-1 rounded bg-slate-800/90 border border-slate-700/80 px-2 py-0.5 text-[10px] text-slate-300"
+                                      >
+                                        <span className="text-slate-400">{metric.label}:</span>
+                                        <strong className="text-sky-300 font-semibold">{metric.value}</strong>
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
                               </div>
-                              <span className="font-mono text-[10px] text-slate-500 flex items-center gap-1 shrink-0">
-                                <ShieldCheck className="h-3 w-3 text-emerald-400" />
-                                {new Date(mov.createdAt).toLocaleString("pt-BR", {
-                                  day: "2-digit",
-                                  month: "2-digit",
-                                  hour: "2-digit",
-                                  minute: "2-digit",
-                                })}
-                              </span>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </div>

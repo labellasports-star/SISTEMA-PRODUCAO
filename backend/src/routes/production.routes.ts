@@ -11,6 +11,7 @@ import {
   getCanonicalDisplayForBatch,
   resolveOpBatchByIdentifier,
 } from "../utils/batchNumbering.js";
+import { parseMovementNotes } from "../utils/movementFormatter.js";
 import { io } from "../server.js";
 
 export const productionRouter = Router();
@@ -962,6 +963,17 @@ productionRouter.get("/batches/:batchId/history", async (req: AuthenticatedReque
       batch.productionOrder.batches || []
     );
 
+    const enrichedMovements = (batch.movements || []).map((m) => ({
+      ...m,
+      parsedDetails: parseMovementNotes(m.notes, {
+        fromSectorCode: m.fromSector?.code,
+        toSectorCode: m.toSector?.code,
+        movementType: m.movementType,
+        reworkDefectType: m.reworkDefectType,
+        reworkQuantity: m.reworkQuantity,
+      }),
+    }));
+
     return res.json({
       batchId: batch.id,
       batchNumber: canonical?.batchNumber || batch.batchNumber,
@@ -974,7 +986,7 @@ productionRouter.get("/batches/:batchId/history", async (req: AuthenticatedReque
       reworkReason: batch.reworkReason,
       opNumber: batch.productionOrder.opNumber,
       customerName: batch.productionOrder.customer.companyName,
-      movements: batch.movements,
+      movements: enrichedMovements,
     });
   } catch (err: any) {
     console.error("Erro ao consultar histórico do lote:", err);

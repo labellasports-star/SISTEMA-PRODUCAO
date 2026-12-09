@@ -1017,6 +1017,8 @@ function describeTrackingMovement(
         if (typeof parsed?.recipient === "string") recipient = parsed.recipient;
         if (typeof parsed?.notes === "string" && parsed.notes.trim()) {
           cleanNotes = parsed.notes.trim();
+        } else if (typeof parsed?.justification === "string" && parsed.justification.trim()) {
+          cleanNotes = parsed.justification.trim();
         } else if (typeof parsed?.reason === "string" && parsed.reason.trim()) {
           cleanNotes = parsed.reason.trim();
         }
@@ -1033,6 +1035,14 @@ function describeTrackingMovement(
     actionLabel = toName ? `Assumiu e iniciou etapa em ${toName}` : "Assumiu e iniciou etapa";
   } else if (movementType === "TAKEOVER") {
     actionLabel = toName ? `Assumiu a responsabilidade em ${toName}` : "Assumiu a responsabilidade do lote";
+  } else if (parsedAction === "SEWING_RECEIPT" || movementType === "SEWING_RECEIPT") {
+    actionLabel = manifestNumber
+      ? `Registrou recebimento da Costura (${manifestNumber})`
+      : "Registrou recebimento da Costura";
+  } else if (parsedAction === "SEWING_RECEIPT_CLOSED" || movementType === "SEWING_RECEIPT_CLOSED") {
+    actionLabel = manifestNumber
+      ? `Encerrou recebimento com divergência (${manifestNumber})`
+      : "Encerrou recebimento com divergência";
   } else if (parsedAction === "QUALITY_APPROVED_TOTAL") {
     actionLabel = `Aprovou integralmente na Qualidade → ${toName || "Expedição"}`;
   } else if (parsedAction === "QUALITY_APPROVED_PARTIAL_MAIN") {
