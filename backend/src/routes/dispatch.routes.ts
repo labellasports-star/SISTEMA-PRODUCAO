@@ -7,6 +7,7 @@ import { canUserAccessAnySector, canUserAccessSector, isRestrictedGestor } from 
 import { logAudit } from "../utils/audit.js";
 import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
 import { getCanonicalDisplayForBatch, resolveOpBatchByIdentifier } from "../utils/batchNumbering.js";
+import { resolveBatchSizeGridForOperation } from "../utils/batchComposition.js";
 import { io } from "../server.js";
 
 export const dispatchRouter = Router();
@@ -50,7 +51,7 @@ export async function generateNextManifestNumber(): Promise<string> {
 const dispatchBatchSchema = z.object({
   sewingPartnerId: z.string().uuid("ID da oficina de costura inválido."),
   expectedReturnDate: z.string().min(1, "Data prevista de retorno é obrigatória."),
-  sizeGridBreakdown: z.record(z.string(), z.number().int().min(0)),
+  sizeGridBreakdown: z.record(z.string(), z.number().int().min(0)).optional(),
   pin: z.string().min(4, "PIN de 4 a 6 dígitos é obrigatório."),
   notes: z.string().optional(),
 });
@@ -72,15 +73,23 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
       });
     }
 
-    const { sewingPartnerId, expectedReturnDate, sizeGridBreakdown, pin, notes } = parseResult.data;
+    const { sewingPartnerId, expectedReturnDate, sizeGridBreakdown: rawSizeGrid, pin, notes } = parseResult.data;
 
-    // 1. Consulta do lote
+    // 1. Consulta do lote (incluindo itens e lotes da OP para resolução automática da grade real)
     const batch = await prisma.opBatch.findUnique({
       where: { id: batchId },
       include: {
         currentSector: true,
         productionOrder: {
-          include: { customer: true },
+          include: {
+            customer: true,
+            batches: { select: { id: true, quantity: true } },
+            quotation: {
+              include: {
+                items: { orderBy: { createdAt: "asc" } },
+              },
+            },
+          },
         },
       },
     });
@@ -144,7 +153,26 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
       });
     }
 
-    // 6. Validação das quantidades por tamanho (coerência com o lote)
+    // 6. Resolução e validação das quantidades por tamanho (coerência com o lote)
+    let sizeGridBreakdown: Record<string, number> = {};
+    if (rawSizeGrid && Object.keys(rawSizeGrid).length > 0) {
+      for (const [sz, qty] of Object.entries(rawSizeGrid)) {
+        const cleanSz = String(sz).trim();
+        if (cleanSz && Number(qty) > 0) {
+          sizeGridBreakdown[cleanSz] = (sizeGridBreakdown[cleanSz] || 0) + Number(qty);
+        }
+      }
+    } else {
+      const resolved = resolveBatchSizeGridForOperation(
+        batch,
+        batch.productionOrder.batches || [],
+        batch.productionOrder.quotation?.items || []
+      );
+      if (resolved.status !== "INCOMPLETE" && Object.keys(resolved.sizeGrid).length > 0) {
+        sizeGridBreakdown = resolved.sizeGrid;
+      }
+    }
+
     const totalGrid = Object.values(sizeGridBreakdown).reduce((sum, qty) => sum + qty, 0);
     if (totalGrid !== batch.quantity) {
       return res.status(400).json({

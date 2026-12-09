@@ -71,6 +71,7 @@ async function run() {
     "test/sac-return-edit-and-artwork-preview.test.ts",
     "test/movement-timeline-observations.test.ts",
     "test/admin-sewing-edit-delete-op.test.ts",
+    "test/dispatch-auto-size-grid.test.ts",
     "test/batch-numbering-and-theme.test.ts",
     "test/profile-authorship-and-quality-concurrency.test.ts",
     "test/production-readiness-backup-and-rotation.test.ts",

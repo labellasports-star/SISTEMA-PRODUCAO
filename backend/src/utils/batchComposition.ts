@@ -352,3 +352,145 @@ export function validateSubdivisionAllocations(params: {
 
   return { ok: true, compositionsJson };
 }
+
+const CANONICAL_SIZE_ORDER = [
+  "2ANOS", "4ANOS", "6ANOS", "8ANOS", "10ANOS", "12ANOS", "14ANOS", "16ANOS",
+  "2", "4", "6", "8", "10", "12", "14", "16",
+  "PP", "P", "M", "G", "GG", "XG", "XXG", "XGG", "EG", "EGG",
+  "X1", "X2", "X3", "X4", "X5", "X6", "EXG", "G1", "G2", "G3", "U",
+];
+
+function sortSizeKeys(keys: string[]): string[] {
+  return [...keys].sort((a, b) => {
+    const ia = CANONICAL_SIZE_ORDER.indexOf(a.toUpperCase());
+    const ib = CANONICAL_SIZE_ORDER.indexOf(b.toUpperCase());
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b, "pt-BR", { numeric: true });
+  });
+}
+
+export interface OperationalBatchItemSummary {
+  id: string;
+  productModel: string;
+  colorName: string | null;
+  gender: string;
+  size: string;
+  quantity: number;
+  customName: string | null;
+  customNumber: string | null;
+  artworkCode: string | null;
+  fabricType: string | null;
+  collarType: string | null;
+}
+
+export interface BatchOperationalGridResolution {
+  status: "COMPLETE" | "LEGACY_GRID" | "INCOMPLETE";
+  sizeGrid: Record<string, number>;
+  items: OperationalBatchItemSummary[];
+}
+
+/**
+ * Resolve a grade real de tamanhos e os itens vinculados a um lote específico
+ * para preenchimento automático no Despache (Setor 11) e Expedição (Setor 14).
+ * Jamais estima ou inventa percentuais quando a composição não foi registrada.
+ */
+export function resolveBatchSizeGridForOperation(
+  batch: { id: string; quantity: number; subdivisionCode?: string | null; sizeGridJson?: string | null },
+  allBatches: Array<{ id: string; quantity: number }>,
+  quotationItems: any[]
+): BatchOperationalGridResolution {
+  const comp = resolveBatchCompositionForDisplay(batch, allBatches, quotationItems);
+
+  if (comp.status === "COMPLETE" && comp.items.length > 0) {
+    const rawMap: Record<string, number> = {};
+    const items: OperationalBatchItemSummary[] = [];
+
+    for (const it of comp.items) {
+      const qty = Number(it.quantity || 0);
+      if (qty <= 0) continue;
+      const sz = String(it.size || "").trim();
+      if (sz) {
+        rawMap[sz] = (rawMap[sz] || 0) + qty;
+      }
+      items.push({
+        id: String(it.id || ""),
+        productModel: String(
+          it.isCustomModel && it.customModelName ? it.customModelName : it.productModel || "Peça"
+        ).trim(),
+        colorName: it.colorName ? String(it.colorName).trim() : null,
+        gender: String(it.gender || "UNISSEX").trim(),
+        size: sz || "U",
+        quantity: qty,
+        customName: it.customName ? String(it.customName).trim() : null,
+        customNumber:
+          it.customNumber !== null && it.customNumber !== undefined && String(it.customNumber).trim() !== ""
+            ? String(it.customNumber).trim()
+            : null,
+        artworkCode: it.artworkCode ? String(it.artworkCode).trim() : null,
+        fabricType: it.fabricType ? String(it.fabricType).trim() : null,
+        collarType: it.collarType ? String(it.collarType).trim() : null,
+      });
+    }
+
+    const sortedGrid: Record<string, number> = {};
+    for (const k of sortSizeKeys(Object.keys(rawMap))) {
+      if (rawMap[k] > 0) sortedGrid[k] = rawMap[k];
+    }
+    const gridSum = Object.values(sortedGrid).reduce((acc, q) => acc + q, 0);
+    if (gridSum === Number(batch.quantity || 0)) {
+      return {
+        status: "COMPLETE",
+        sizeGrid: sortedGrid,
+        items,
+      };
+    }
+  }
+
+  // Fallback seguro para lotes legados que gravaram apenas um mapa simples { "P": 2, "M": 3 } em sizeGridJson
+  if (batch.sizeGridJson && typeof batch.sizeGridJson === "string") {
+    try {
+      const parsed = JSON.parse(batch.sizeGridJson);
+      const candidateMap =
+        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? parsed.version === 2 && parsed.sizeGrid && typeof parsed.sizeGrid === "object"
+            ? parsed.sizeGrid
+            : parsed.version === undefined
+            ? parsed
+            : null
+          : null;
+
+      if (candidateMap) {
+        const cleanMap: Record<string, number> = {};
+        let sum = 0;
+        for (const [k, v] of Object.entries(candidateMap)) {
+          const qty = Number(v);
+          if (typeof k === "string" && k.trim() && Number.isInteger(qty) && qty > 0) {
+            cleanMap[k.trim()] = qty;
+            sum += qty;
+          }
+        }
+        if (sum === Number(batch.quantity || 0) && sum > 0) {
+          const sortedGrid: Record<string, number> = {};
+          for (const k of sortSizeKeys(Object.keys(cleanMap))) {
+            sortedGrid[k] = cleanMap[k];
+          }
+          return {
+            status: "LEGACY_GRID",
+            sizeGrid: sortedGrid,
+            items: [],
+          };
+        }
+      }
+    } catch {
+      // Ignora JSON inválido
+    }
+  }
+
+  return {
+    status: "INCOMPLETE",
+    sizeGrid: {},
+    items: [],
+  };
+}

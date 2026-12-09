@@ -11,6 +11,7 @@ import {
   getCanonicalDisplayForBatch,
   resolveOpBatchByIdentifier,
 } from "../utils/batchNumbering.js";
+import { resolveBatchSizeGridForOperation } from "../utils/batchComposition.js";
 import { parseMovementNotes } from "../utils/movementFormatter.js";
 import { io } from "../server.js";
 
@@ -153,6 +154,16 @@ productionRouter.get("/queue/:sectorCode", async (req: AuthenticatedRequest, res
         },
         currentSector: true,
         assignedOperator: { select: { id: true, name: true, email: true, role: true, avatarUrl: true } },
+        dispatchManifests: {
+          orderBy: { createdAt: "desc" },
+          include: { sewingPartner: true },
+        },
+        packageVolumes: {
+          orderBy: { volumeNumber: "asc" },
+        },
+        deliveryManifests: {
+          orderBy: { createdAt: "desc" },
+        },
         movements: {
           orderBy: { createdAt: "desc" },
           take: 5,
@@ -174,10 +185,15 @@ productionRouter.get("/queue/:sectorCode", async (req: AuthenticatedRequest, res
       const opNumber = b.productionOrder?.opNumber || "";
       const canonical = getCanonicalDisplayForBatch(opNumber, b.id, opBatches);
       const normalizedOpBatches = applyCanonicalBatchNumberingInMemory(opNumber, opBatches);
+      const quotationItems = b.productionOrder?.quotation?.items || [];
+      const opGrid = resolveBatchSizeGridForOperation(b, opBatches, quotationItems);
       return {
         ...b,
         batchNumber: canonical?.batchNumber || b.batchNumber,
         subdivisionCode: canonical?.subdivisionCode || b.subdivisionCode,
+        compositionStatus: opGrid.status,
+        resolvedSizeGrid: opGrid.sizeGrid,
+        resolvedItems: opGrid.items,
         productionOrder: b.productionOrder
           ? {
               ...b.productionOrder,

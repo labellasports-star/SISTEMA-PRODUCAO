@@ -50,17 +50,69 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
   // Form State do Despache
   const [selectedPartnerId, setSelectedPartnerId] = useState("");
   const [expectedReturnDate, setExpectedReturnDate] = useState("");
-  const [sizeGrid, setSizeGrid] = useState<Record<string, number>>({
-    PP: 0,
-    P: 0,
-    M: 0,
-    G: 0,
-    GG: 0,
-    XG: 0,
-  });
+  const [sizeGrid, setSizeGrid] = useState<Record<string, number>>({});
+  const [gridLoadedFromSheet, setGridLoadedFromSheet] = useState(false);
+  const [customSizeToAdd, setCustomSizeToAdd] = useState("");
   const [operatorPin, setOperatorPin] = useState("");
   const [dispatchNotes, setDispatchNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  const EXTRA_SIZE_OPTIONS = [
+    "2ANOS", "4ANOS", "6ANOS", "8ANOS", "10ANOS", "12ANOS", "14ANOS", "16ANOS",
+    "PP", "P", "M", "G", "GG", "XG", "XXG", "XGG", "X1", "X2", "X3", "X4", "X5", "X6", "U",
+  ];
+
+  const GENDER_SHORT: Record<string, string> = {
+    MASCULINO: "Masc.",
+    FEMININO: "Fem.",
+    INFANTIL: "Inf.",
+    UNISSEX: "Unissex",
+  };
+
+  const extractRealBatchSizeGrid = (batch: any): { grid: Record<string, number>; fromSheet: boolean } => {
+    if (
+      batch?.resolvedSizeGrid &&
+      typeof batch.resolvedSizeGrid === "object" &&
+      Object.keys(batch.resolvedSizeGrid).length > 0
+    ) {
+      const clean: Record<string, number> = {};
+      let sum = 0;
+      for (const [k, v] of Object.entries(batch.resolvedSizeGrid)) {
+        const qty = Number(v) || 0;
+        if (k.trim() && qty > 0) {
+          clean[k.trim()] = qty;
+          sum += qty;
+        }
+      }
+      if (sum === Number(batch.quantity || 0) && sum > 0) {
+        return { grid: clean, fromSheet: true };
+      }
+    }
+
+    // Fallback defensivo para lote único 1/1 usando os itens reais da cotação
+    const opBatches = batch?.productionOrder?.batches || [];
+    const qItems = batch?.productionOrder?.quotation?.items || [];
+    if (opBatches.length <= 1 && qItems.length > 0) {
+      const clean: Record<string, number> = {};
+      let sum = 0;
+      for (const it of qItems) {
+        const qty = Number(it.quantity || 0);
+        const sz = String(it.size || "").trim();
+        if (sz && qty > 0) {
+          clean[sz] = (clean[sz] || 0) + qty;
+          sum += qty;
+        }
+      }
+      if (sum === Number(batch.quantity || 0) && sum > 0) {
+        return { grid: clean, fromSheet: true };
+      }
+    }
+
+    return {
+      grid: { PP: 0, P: 0, M: 0, G: 0, GG: 0, XG: 0 },
+      fromSheet: false,
+    };
+  };
 
   // Form State de Devolução / Retrabalho
   const [returnTargetSector, setReturnTargetSector] = useState("SEPARACAO");
@@ -164,21 +216,25 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
     }
   };
 
-  // Abrir modal de despache configurando grade inicial automática
+  // Abrir modal de despache carregando automaticamente a grade e peças reais do lote
   const handleOpenDispatchModal = (batch: any) => {
     setSelectedBatch(batch);
-    // Inicializar grade sugerida com a quantidade do lote no tamanho M
-    setSizeGrid({
-      PP: 0,
-      P: Math.floor(batch.quantity * 0.2),
-      M: Math.floor(batch.quantity * 0.4),
-      G: Math.floor(batch.quantity * 0.3),
-      GG: batch.quantity - Math.floor(batch.quantity * 0.2) - Math.floor(batch.quantity * 0.4) - Math.floor(batch.quantity * 0.3),
-      XG: 0,
-    });
+    const { grid, fromSheet } = extractRealBatchSizeGrid(batch);
+    setSizeGrid(grid);
+    setGridLoadedFromSheet(fromSheet);
+    setCustomSizeToAdd("");
     setOperatorPin("");
     setDispatchNotes("");
     setIsDispatchModalOpen(true);
+  };
+
+  const handleAddSizeToGrid = (sz: string) => {
+    const clean = sz.trim().toUpperCase();
+    if (!clean) return;
+    if (!(clean in sizeGrid)) {
+      setSizeGrid((prev) => ({ ...prev, [clean]: 0 }));
+    }
+    setCustomSizeToAdd("");
   };
 
   // Submeter Despache
@@ -196,12 +252,20 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
       return;
     }
 
+    const cleanSizeGrid: Record<string, number> = {};
+    for (const [k, v] of Object.entries(sizeGrid)) {
+      const qty = Number(v) || 0;
+      if (k.trim() && qty > 0) {
+        cleanSizeGrid[k.trim()] = qty;
+      }
+    }
+
     try {
       setSubmitting(true);
       const res = await api.post(`/production/batches/${selectedBatch.id}/dispatch`, {
         sewingPartnerId: selectedPartnerId,
         expectedReturnDate: new Date(expectedReturnDate).toISOString(),
-        sizeGridBreakdown: sizeGrid,
+        sizeGridBreakdown: cleanSizeGrid,
         pin: operatorPin,
         notes: dispatchNotes || undefined,
       });
@@ -458,9 +522,24 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
                   </div>
                 )}
 
-                <div className="mt-4 p-3 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center justify-between text-sm">
-                  <span className="text-slate-400 font-medium">Quantidade:</span>
-                  <span className="font-bold text-amber-400">{batch.quantity} peças</span>
+                <div className="mt-4 p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2 text-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400 font-medium">Quantidade:</span>
+                    <span className="font-bold text-amber-400">{batch.quantity} peças</span>
+                  </div>
+                  {batch.resolvedSizeGrid && Object.keys(batch.resolvedSizeGrid).length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/70">
+                      {Object.entries(batch.resolvedSizeGrid).map(([sz, qty]) => (
+                        <span
+                          key={sz}
+                          className="rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-[11px] font-mono text-slate-200"
+                        >
+                          <span className="text-slate-400">{sz}:</span>{" "}
+                          <strong className="text-amber-300">{String(qty)}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -586,30 +665,96 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
                 <p className="text-xs text-slate-400 mt-1">O prazo deve ser uma data e horário futuro.</p>
               </div>
 
-              {/* Grade de Tamanhos */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="text-sm font-semibold text-slate-300">
-                    Grade de Tamanhos Enviada *
-                  </label>
-                  <span
-                    className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${
-                      totalGridPieces === selectedBatch.quantity
-                        ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                        : "bg-rose-500/20 text-rose-300 border border-rose-500/30"
-                    }`}
-                  >
-                    Total: {totalGridPieces} / {selectedBatch.quantity} peças
-                  </span>
+              {/* Grade de Tamanhos (preenchida automaticamente com as peças reais do lote) */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <label className="text-sm font-semibold text-slate-300 block">
+                      Grade de Tamanhos Enviada *
+                    </label>
+                    {gridLoadedFromSheet && (
+                      <span className="text-[11px] text-emerald-400">
+                        Peças e tamanhos carregados automaticamente da ficha do lote
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {gridLoadedFromSheet && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const { grid } = extractRealBatchSizeGrid(selectedBatch);
+                          setSizeGrid(grid);
+                        }}
+                        className="text-[11px] text-sky-400 hover:text-sky-300 underline"
+                      >
+                        Restaurar da ficha
+                      </button>
+                    )}
+                    <span
+                      data-testid="dispatch-grid-total-badge"
+                      className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${
+                        totalGridPieces === selectedBatch.quantity
+                          ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                          : "bg-rose-500/20 text-rose-300 border border-rose-500/30"
+                      }`}
+                    >
+                      Total: {totalGridPieces} / {selectedBatch.quantity} peças
+                    </span>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+                {/* Resumo automático das peças reais vinculadas ao lote */}
+                {Array.isArray(selectedBatch.resolvedItems) && selectedBatch.resolvedItems.length > 0 && (
+                  <div
+                    data-testid="dispatch-auto-items-summary"
+                    className="rounded-xl bg-slate-950/90 border border-slate-800 p-3 space-y-1.5"
+                  >
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                      Peças registradas neste lote ({selectedBatch.resolvedItems.length} item(ns)):
+                    </span>
+                    <div className="space-y-1 max-h-32 overflow-y-auto pr-1">
+                      {selectedBatch.resolvedItems.map((it: any, idx: number) => (
+                        <div
+                          key={it.id || idx}
+                          className="flex items-center justify-between gap-2 text-xs text-slate-200 rounded bg-slate-900/70 px-2.5 py-1 border border-slate-800/80"
+                        >
+                          <span className="truncate">
+                            <strong>{it.productModel}</strong>
+                            {it.colorName ? ` · ${it.colorName}` : ""}
+                            {" · "}
+                            <span className="text-slate-400">{GENDER_SHORT[it.gender] || it.gender}</span>
+                            {" · "}
+                            <strong className="text-sky-300">{it.size}</strong>
+                            {(it.customName || it.customNumber) && (
+                              <span className="text-amber-300 ml-1">
+                                ({[it.customName, it.customNumber].filter(Boolean).join(" #")})
+                              </span>
+                            )}
+                          </span>
+                          <span className="font-mono font-bold text-emerald-300 shrink-0">
+                            {it.quantity} pç
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {!gridLoadedFromSheet && (
+                  <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-200">
+                    Lote legado sem composição detalhada registrada. Informe manualmente as quantidades por tamanho abaixo.
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
                   {Object.keys(sizeGrid).map((sizeKey) => (
                     <div key={sizeKey} className="p-2.5 rounded-lg border border-slate-800 bg-slate-950 text-center">
-                      <span className="block text-xs font-bold text-slate-400 mb-1">{sizeKey}</span>
+                      <span className="block text-xs font-bold text-sky-300 mb-1 uppercase">{sizeKey}</span>
                       <input
                         type="number"
                         min="0"
+                        data-testid={`dispatch-size-input-${sizeKey}`}
                         value={sizeGrid[sizeKey]}
                         onChange={(e) =>
                           setSizeGrid({
@@ -621,6 +766,24 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
                       />
                     </div>
                   ))}
+                </div>
+
+                {/* Adicionar outro tamanho manualmente se necessário */}
+                <div className="flex items-center gap-2 pt-1">
+                  <select
+                    value={customSizeToAdd}
+                    onChange={(e) => {
+                      if (e.target.value) handleAddSizeToGrid(e.target.value);
+                    }}
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-300 focus:border-amber-500 focus:outline-none"
+                  >
+                    <option value="">+ Adicionar outro tamanho à grade...</option>
+                    {EXTRA_SIZE_OPTIONS.filter((s) => !(s in sizeGrid)).map((s) => (
+                      <option key={s} value={s} className="bg-slate-900 text-white">
+                        {s}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 

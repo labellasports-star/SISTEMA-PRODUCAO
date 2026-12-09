@@ -145,12 +145,12 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
     };
   }, []);
 
-  // Abrir modal de volumes
+  // Abrir modal de volumes (carregando grade real do lote automaticamente)
   const handleOpenVolumeModal = (batch: any) => {
     setSelectedBatch(batch);
     setError("");
 
-    // Carregar volumes já existentes ou inicializar com 1 volume com o total do lote
+    // Carregar volumes já existentes ou inicializar Volume 1 com a grade real da ficha do lote
     if (batch.packageVolumes && batch.packageVolumes.length > 0) {
       const existing = batch.packageVolumes.map((pv: any) => {
         let sb = {};
@@ -165,10 +165,14 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
       });
       setVolumesList(existing);
     } else {
+      const realGrid: Record<string, number> =
+        batch?.resolvedSizeGrid && Object.keys(batch.resolvedSizeGrid).length > 0
+          ? { ...batch.resolvedSizeGrid }
+          : { M: batch.quantity };
       setVolumesList([
         {
           volumeNumber: 1,
-          sizeBreakdown: { M: batch.quantity },
+          sizeBreakdown: realGrid,
           weightKg: undefined,
         },
       ]);
@@ -179,11 +183,21 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
   // Adicionar novo volume
   const handleAddVolume = () => {
     const nextNum = volumesList.length + 1;
+    const baseKeys = Array.from(
+      new Set([
+        ...Object.keys(selectedBatch?.resolvedSizeGrid || {}),
+        ...volumesList.flatMap((v) => Object.keys(v.sizeBreakdown || {})),
+      ])
+    );
+    const emptyBreakdown: Record<string, number> = {};
+    (baseKeys.length > 0 ? baseKeys : ["P", "M", "G", "GG", "XG"]).forEach((k) => {
+      emptyBreakdown[k] = 0;
+    });
     setVolumesList([
       ...volumesList,
       {
         volumeNumber: nextNum,
-        sizeBreakdown: { M: 0 },
+        sizeBreakdown: emptyBreakdown,
         weightKg: undefined,
       },
     ]);
@@ -230,8 +244,15 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
     try {
       setIsSubmittingVolumes(true);
       setError("");
+      const cleanedVolumes = volumesList.map((v) => {
+        const cleanSb: Record<string, number> = {};
+        for (const [sz, qty] of Object.entries(v.sizeBreakdown || {})) {
+          if (sz.trim() && Number(qty) > 0) cleanSb[sz.trim()] = Number(qty);
+        }
+        return { ...v, sizeBreakdown: cleanSb };
+      });
       const res = await api.post<any>(`/production/batches/${selectedBatch.id}/volumes`, {
-        volumes: volumesList,
+        volumes: cleanedVolumes,
       });
       setSuccessMessage(res.message || "Volumes registrados com sucesso!");
       setIsVolumeModalOpen(false);
@@ -625,21 +646,35 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
                         )}
                       </div>
 
-                      {/* Grades por tamanho */}
-                      <div className="grid grid-cols-5 gap-2">
-                        {["P", "M", "G", "GG", "XG"].map((sz) => (
-                          <div key={sz}>
-                            <label className="block text-[11px] font-medium text-slate-400 mb-0.5">Tam {sz}</label>
-                            <input
-                              type="number"
-                              min="0"
-                              value={vol.sizeBreakdown[sz] ?? 0}
-                              onChange={(e) => handleUpdateVolumeSize(vIdx, sz, Number(e.target.value))}
-                              className="w-full px-2 py-1 text-xs bg-slate-900 border border-slate-700 text-white rounded font-bold focus:border-purple-500 focus:outline-none"
-                            />
+                      {/* Grades por tamanho (dinâmicas a partir da composição real do lote) */}
+                      {(() => {
+                        const dynamicSizes = Array.from(
+                          new Set([
+                            ...Object.keys(selectedBatch?.resolvedSizeGrid || {}),
+                            ...volumesList.flatMap((v) => Object.keys(v.sizeBreakdown || {})),
+                          ])
+                        );
+                        const sizesToShow =
+                          dynamicSizes.length > 0 ? dynamicSizes : ["P", "M", "G", "GG", "XG"];
+                        return (
+                          <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                            {sizesToShow.map((sz) => (
+                              <div key={sz}>
+                                <label className="block text-[11px] font-medium text-sky-300 mb-0.5 uppercase">
+                                  Tam {sz}
+                                </label>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  value={vol.sizeBreakdown[sz] ?? 0}
+                                  onChange={(e) => handleUpdateVolumeSize(vIdx, sz, Number(e.target.value))}
+                                  className="w-full px-2 py-1 text-xs bg-slate-900 border border-slate-700 text-white rounded font-bold focus:border-purple-500 focus:outline-none"
+                                />
+                              </div>
+                            ))}
                           </div>
-                        ))}
-                      </div>
+                        );
+                      })()}
 
                       <div>
                         <label className="block text-[11px] text-slate-400 mb-0.5">Peso Estimado (kg, opcional):</label>
