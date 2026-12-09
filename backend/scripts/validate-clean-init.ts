@@ -66,12 +66,12 @@ async function runCleanInitValidation() {
     console.log(`   - Setores cadastrados: ${result.sectorsCount} (esperado 14)`);
     console.log(`   - Tipos de Defeito: ${result.defectTypesCount} (esperado 6)`);
     console.log(`   - Categorias Oficiais: ${result.categoriesCount} (esperado 5)`);
-    console.log(`   - Produtos do Catálogo: ${result.productsCount} (esperado 9)`);
+    console.log(`   - Produtos do Catálogo: ${result.productsCount} (esperado 0 — sem modelagens demo)`);
     console.log(`   - Oficinas de Costura: ${result.partnersCount} (esperado 2)`);
     console.log(`   - Usuários Administradores: ${result.usersCount} (esperado 1)`);
     console.log(`   - PRAGMA integrity_check: ${result.integrityCheck}`);
 
-    if (result.sectorsCount !== 14 || result.defectTypesCount !== 6 || result.categoriesCount !== 5 || result.productsCount !== 9 || result.partnersCount !== 2 || result.usersCount !== 1) {
+    if (result.sectorsCount !== 14 || result.defectTypesCount !== 6 || result.categoriesCount !== 5 || result.productsCount !== 0 || result.partnersCount !== 2 || result.usersCount !== 1) {
       throw new Error("Cadastros iniciais divergem do pacote oficial de homologação!");
     }
     if (result.integrityCheck !== "ok") {

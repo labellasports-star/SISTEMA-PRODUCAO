@@ -475,8 +475,8 @@ test("Grade de Tamanhos, Seleção de Gênero e Regras de PIN na Pré-Venda", as
     assert.equal(created10.totalQuantity, 10);
   });
 
-  await t.test("Criação de item 'Outros' com grade de múltiplos tamanhos e cálculo de subtotal", async () => {
-    const resOutros = await fetch(`${baseUrl}/api/quotations`, {
+  await t.test("Bloqueio de item 'Outros' em nova ficha e grade múltipla em produto ativo do catálogo", async () => {
+    const resOutrosBlocked = await fetch(`${baseUrl}/api/quotations`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -489,9 +489,6 @@ test("Grade de Tamanhos, Seleção de Gênero e Regras de PIN na Pré-Venda", as
           phone: "11944445555",
         },
         teamName: "Colete Personalizado",
-        productModel: "Outros",
-        isCustomModel: true,
-        customModelName: "Colete Dupla Face Pro",
         items: [
           {
             productModel: "Outros",
@@ -502,24 +499,47 @@ test("Grade de Tamanhos, Seleção de Gênero e Regras de PIN na Pré-Venda", as
             quantity: 10,
             unitPrice: 45.0,
           },
+        ],
+      }),
+    });
+    assert.equal(resOutrosBlocked.status, 400, "Nova ficha não pode aceitar modelagem avulsa 'Outros'");
+
+    const resCatMulti = await fetch(`${baseUrl}/api/quotations`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${sellerToken}`,
+      },
+      body: JSON.stringify({
+        customer: {
+          companyName: "Cliente Grade Multi",
+          contactName: "Renata",
+          phone: "11944445555",
+        },
+        teamName: "Grade Multi Catálogo",
+        items: [
           {
-            productModel: "Outros",
-            isCustomModel: true,
-            customModelName: "Colete Dupla Face Pro",
+            catalogProductId: catalogProduct.id,
+            productModel: catalogProduct.name,
+            gender: "UNISSEX",
+            size: "G",
+            quantity: 10,
+          },
+          {
+            catalogProductId: catalogProduct.id,
+            productModel: catalogProduct.name,
             gender: "INFANTIL",
             size: "12",
             quantity: 5,
-            unitPrice: 45.0,
           },
         ],
       }),
     });
 
-    assert.equal(resOutros.status, 201);
-    const createdOutros = await resOutros.json();
-    assert.equal(createdOutros.totalQuantity, 15);
-    // 15 * 45.0 = 675.00
-    assert.equal(Number(createdOutros.budgetAmount), 675.0);
+    assert.equal(resCatMulti.status, 201);
+    const createdMulti = await resCatMulti.json();
+    assert.equal(createdMulti.totalQuantity, 15);
+    assert.equal(Number(createdMulti.budgetAmount), Number((15 * catalogProduct.basePrice).toFixed(2)));
   });
 
   await t.test("Edição da ficha: restaura grade, altera quantidades e adiciona nova linha", async () => {

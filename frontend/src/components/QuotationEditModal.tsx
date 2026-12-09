@@ -160,7 +160,7 @@ export function QuotationEditModal({
 
     setFormError("");
 
-    const built = validateAndBuildItemsPayload(models);
+    const built = validateAndBuildItemsPayload(models, { allowLegacyCustom: true });
     if (built.error) {
       setFormError(built.error);
       return;

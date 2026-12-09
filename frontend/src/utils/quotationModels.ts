@@ -174,9 +174,9 @@ export function createDefaultModelagem(
   return {
     uid,
     selectedProduct: null,
-    isCustomProduct: true,
+    isCustomProduct: false,
     customProductName: "",
-    customUnitPrice: "38,90",
+    customUnitPrice: "0,00",
     selectedFabric: DEFAULT_FABRICS[0],
     isCustomFabric: false,
     customFabricName: "",
@@ -474,7 +474,10 @@ export function groupSavedItemsIntoModels(
   return result;
 }
 
-export function validateAndBuildItemsPayload(models: ModelagemForm[]): {
+export function validateAndBuildItemsPayload(
+  models: ModelagemForm[],
+  options?: { allowLegacyCustom?: boolean }
+): {
   itemsPayload: any[];
   totalQuantity: number;
   totalAmount: number;
@@ -498,13 +501,22 @@ export function validateAndBuildItemsPayload(models: ModelagemForm[]): {
     const label = `Modelagem ${mIdx + 1}`;
 
     if (model.isCustomProduct) {
+      if (!options?.allowLegacyCustom) {
+        return {
+          itemsPayload: [],
+          totalQuantity: 0,
+          totalAmount: 0,
+          productsSummary: "",
+          error: `${label}: Cadastro de modelagem avulsa ('Outros') não é permitido. Selecione uma modelagem ativa do catálogo oficial.`,
+        };
+      }
       if (!model.customProductName.trim()) {
         return {
           itemsPayload: [],
           totalQuantity: 0,
           totalAmount: 0,
           productsSummary: "",
-          error: `${label}: Informe o nome do modelo desejado quando 'Outros' for selecionado.`,
+          error: `${label}: Informe o nome do modelo legado.`,
         };
       }
       const unitVal = parseMonetaryInput(model.customUnitPrice);
@@ -514,7 +526,7 @@ export function validateAndBuildItemsPayload(models: ModelagemForm[]): {
           totalQuantity: 0,
           totalAmount: 0,
           productsSummary: "",
-          error: `${label}: Informe um valor unitário maior que zero para o modelo personalizado.`,
+          error: `${label}: Informe um valor unitário maior que zero.`,
         };
       }
     } else if (!model.selectedProduct) {
@@ -523,7 +535,7 @@ export function validateAndBuildItemsPayload(models: ModelagemForm[]): {
         totalQuantity: 0,
         totalAmount: 0,
         productsSummary: "",
-        error: `${label}: Selecione um produto do catálogo ou a opção 'Outros'.`,
+        error: `${label}: Nenhuma modelagem cadastrada ou selecionada. Solicite o cadastro ao administrador.`,
       };
     }
 

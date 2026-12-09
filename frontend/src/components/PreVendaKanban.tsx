@@ -254,7 +254,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
         setModels((prev) => {
           if (
             prev.length === 1 &&
-            prev[0].isCustomProduct &&
+            !prev[0].selectedProduct &&
             !prev[0].customProductName &&
             prev[0].grade.length === 1 &&
             !prev[0].grade[0].quantity
@@ -266,7 +266,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
         setSimplifiedReqs((prev) => {
           if (
             prev.length === 1 &&
-            prev[0].isCustomModel &&
+            !prev[0].catalogProductId &&
             !prev[0].customModelName
           ) {
             return [createDefaultSimplifiedReq(list)];
@@ -291,10 +291,10 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
   }, []);
 
   useEffect(() => {
-    if (isModalOpen && catalogProducts.length === 0) {
+    if (isModalOpen) {
       loadCatalog();
     }
-  }, [isModalOpen, catalogProducts.length]);
+  }, [isModalOpen]);
 
   // Recálculo dinâmico do orçamento pela soma de todas as modelagens (modo simplificado ou completo)
   useEffect(() => {
@@ -315,9 +315,9 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     return {
       uid: allocModelUid(),
       catalogProductId: first?.id || "",
-      isCustomModel: !first,
+      isCustomModel: false,
       customModelName: "",
-      unitPriceInput: first ? Number(first.basePrice || 0).toFixed(2).replace(".", ",") : "45,00",
+      unitPriceInput: first ? Number(first.basePrice || 0).toFixed(2).replace(".", ",") : "0,00",
       negotiatedQuantity: "10",
       notes: "",
     };
@@ -348,14 +348,20 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
       }
     };
 
+    const handleCatalogUpdate = () => {
+      loadCatalog();
+    };
+
     socket.on("quotation_status_changed", handleUpdate);
     socket.on("artwork_version_submitted", handleUpdate);
     socket.on("client_approval_updated", handleUpdate);
+    socket.on("catalog_updated", handleCatalogUpdate);
 
     return () => {
       socket.off("quotation_status_changed", handleUpdate);
       socket.off("artwork_version_submitted", handleUpdate);
       socket.off("client_approval_updated", handleUpdate);
+      socket.off("catalog_updated", handleCatalogUpdate);
     };
   }, []);
 
@@ -588,8 +594,14 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
           return;
         }
         if (r.isCustomModel) {
+          if (!isEditMode) {
+            setFormError(
+              `Modelagem ${i + 1}: Cadastro de modelagem avulsa ('Outros') não é permitido. Selecione uma modelagem ativa cadastrada pelo administrador.`
+            );
+            return;
+          }
           if (!r.customModelName.trim()) {
-            setFormError(`Modelagem ${i + 1}: Informe o nome do modelo personalizado.`);
+            setFormError(`Modelagem ${i + 1}: Informe o nome do modelo legado.`);
             return;
           }
           const unit = parseMonetaryInput(r.unitPriceInput);
@@ -611,7 +623,26 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
         } else {
           const cat = catalogProducts.find((p) => p.id === r.catalogProductId);
           if (!cat) {
-            setFormError(`Modelagem ${i + 1}: Selecione um produto do catálogo ou escolha "Outros".`);
+            if (isEditMode && r.catalogProductId && r.customModelName) {
+              const unit = parseMonetaryInput(r.unitPriceInput);
+              reqsPayload.push({
+                catalogProductId: r.catalogProductId,
+                productModel: r.customModelName,
+                isCustomModel: false,
+                customModelName: null,
+                negotiatedQuantity: qty,
+                unitPrice: unit,
+                notes: r.notes.trim() || undefined,
+              });
+              totalQty += qty;
+              totalAmt += qty * unit;
+              continue;
+            }
+            setFormError(
+              catalogProducts.length === 0
+                ? "Nenhuma modelagem cadastrada. Solicite o cadastro ao administrador."
+                : `Modelagem ${i + 1}: Selecione uma modelagem ativa do catálogo oficial.`
+            );
             return;
           }
           const unit = Number(cat.basePrice || 0);
@@ -684,7 +715,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
       return;
     }
 
-    const built = validateAndBuildItemsPayload(models);
+    const built = validateAndBuildItemsPayload(models, { allowLegacyCustom: isEditMode });
     if (built.error) {
       setFormError(built.error);
       return;
@@ -1164,13 +1195,23 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                     <button
                       type="button"
                       onClick={handleAddSimplifiedReq}
+                      disabled={catalogProducts.length === 0}
                       data-testid="btn-add-simplified-model"
-                      className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-500 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm transition"
+                      className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed px-2.5 py-1 text-[11px] font-bold text-white shadow-sm transition"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       Adicionar modelagem
                     </button>
                   </div>
+
+                  {catalogProducts.length === 0 && !catalogLoading && (
+                    <div
+                      data-testid="empty-catalog-warning"
+                      className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-200 font-medium"
+                    >
+                      Nenhuma modelagem cadastrada. Solicite o cadastro ao administrador.
+                    </div>
+                  )}
 
                   <div className="space-y-2.5">
                     {simplifiedReqs.map((req, idx) => {
@@ -1179,7 +1220,9 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                         : null;
                       const unit = req.isCustomModel
                         ? parseMonetaryInput(req.unitPriceInput)
-                        : Number(cat?.basePrice || 0);
+                        : cat
+                        ? Number(cat.basePrice || 0)
+                        : parseMonetaryInput(req.unitPriceInput);
                       const qty = Math.max(0, Math.floor(Number(req.negotiatedQuantity) || 0));
                       const sub = qty * unit;
 
@@ -1196,38 +1239,51 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                               </label>
                               <select
                                 data-testid={`simplified-model-select-${idx}`}
-                                value={req.isCustomModel ? "OUTROS" : req.catalogProductId}
+                                value={req.isCustomModel ? "__LEGACY_CUSTOM__" : req.catalogProductId}
+                                disabled={catalogProducts.length === 0 && !req.catalogProductId && !req.isCustomModel}
                                 onChange={(e) => {
                                   const val = e.target.value;
                                   setSimplifiedReqs((prev) =>
                                     prev.map((item) => {
                                       if (item.uid !== req.uid) return item;
-                                      if (val === "OUTROS") {
-                                        return { ...item, isCustomModel: true, catalogProductId: "" };
-                                      }
                                       const prod = catalogProducts.find((p) => p.id === val);
+                                      if (!prod) return item;
                                       return {
                                         ...item,
                                         isCustomModel: false,
                                         catalogProductId: val,
                                         customModelName: "",
-                                        unitPriceInput: prod
-                                          ? Number(prod.basePrice || 0).toFixed(2).replace(".", ",")
-                                          : item.unitPriceInput,
+                                        unitPriceInput: Number(prod.basePrice || 0)
+                                          .toFixed(2)
+                                          .replace(".", ","),
                                       };
                                     })
                                   );
                                 }}
-                                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none disabled:opacity-60"
                               >
+                                {catalogProducts.length === 0 && !req.catalogProductId && !req.isCustomModel && (
+                                  <option value="">
+                                    Nenhuma modelagem cadastrada. Solicite o cadastro ao administrador.
+                                  </option>
+                                )}
+                                {req.isCustomModel && (
+                                  <option value="__LEGACY_CUSTOM__">
+                                    {req.customModelName || "Modelagem Legada"} (Legado — Preservado)
+                                  </option>
+                                )}
+                                {!req.isCustomModel &&
+                                  req.catalogProductId &&
+                                  !catalogProducts.some((p) => p.id === req.catalogProductId) && (
+                                    <option value={req.catalogProductId}>
+                                      {req.customModelName || "Modelagem desativada"} (Desativada — vínculo preservado)
+                                    </option>
+                                  )}
                                 {catalogProducts.map((p) => (
                                   <option key={p.id} value={p.id}>
                                     {p.name} — {formatCurrencyBR(Number(p.basePrice || 0))}
                                   </option>
                                 ))}
-                                <option value="OUTROS" className="text-amber-300 font-semibold">
-                                  Outros (Modelo Fora do Catálogo)
-                                </option>
                               </select>
                             </div>
 

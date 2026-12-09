@@ -93,7 +93,7 @@ test("Bloqueio de Edição da Ficha Comercial e Controle de Edição no SAC Inte
       observations: "Observacao inicial",
       items: [
         {
-          productModel: "Camisa Dry Fit",
+          productModel: "Camisa Classic Dry Fit",
           gender: "MASCULINO",
           size: "G",
           quantity: 15,
@@ -221,7 +221,7 @@ test("Bloqueio de Edição da Ficha Comercial e Controle de Edição no SAC Inte
         observations: "Observação técnica de conferência do SAC Interno",
         items: [
           {
-            productModel: "Camisa Dry Fit",
+            productModel: "Camisa Classic Dry Fit",
             gender: "MASCULINO",
             size: "GG",
             quantity: 15,

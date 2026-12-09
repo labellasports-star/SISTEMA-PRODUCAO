@@ -139,8 +139,8 @@ async function runCorrectionsTests() {
         totalQuantity: 100,
         budgetAmount: 4500,
         items: [
-          { productModel: "Camisa DryFit", gender: "UNISSEX", size: "M", quantity: 60 },
-          { productModel: "Camisa DryFit", gender: "UNISSEX", size: "G", quantity: 40 },
+          { productModel: "Camisa Classic Dry Fit", gender: "UNISSEX", size: "M", quantity: 60 },
+          { productModel: "Camisa Classic Dry Fit", gender: "UNISSEX", size: "G", quantity: 40 },
         ],
       }),
     });

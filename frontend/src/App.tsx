@@ -31,6 +31,7 @@ import {
   ChevronDown,
   Check,
   User as UserIcon,
+  Shirt,
 } from "lucide-react";
 import {
   api,
@@ -62,6 +63,7 @@ import { Sector13QualidadePanel } from "./components/Sector13QualidadePanel.tsx"
 import { Sector14ExpedicaoPanel } from "./components/Sector14ExpedicaoPanel.tsx";
 import { MyProfilePanel } from "./components/MyProfilePanel.tsx";
 import { UserAvatar } from "./components/UserAvatar.tsx";
+import { AdminCatalogPanel } from "./components/AdminCatalogPanel.tsx";
 
 export type TabType =
   | "dashboard"
@@ -81,6 +83,7 @@ export type TabType =
   | "qualidade"
   | "expedicao"
   | "sectors"
+  | "modelagens"
   | "users"
   | "sewing"
   | "audit"
@@ -164,8 +167,8 @@ export function canAccessTab(tab: TabType, user: User | null): boolean {
   if (user.role === "ADMIN") return true;
 
   if (user.role === "GESTOR") {
-    // Gestor NÃO tem acesso ao gerenciamento de usuários (apenas Administrador)
-    if (tab === "users") return false;
+    // Gestor NÃO tem acesso ao gerenciamento de usuários nem ao catálogo de modelagens (apenas Administrador)
+    if (tab === "users" || tab === "modelagens") return false;
     // Fluxo de Trabalho e Rastreio Geral (somente consulta) disponível para TODOS os Gestores
     if (tab === "tracking") return true;
     const boundCodes = getGestorBoundSectorCodes(user);
@@ -1617,6 +1620,21 @@ export function App() {
           </button>
         )}
 
+        {canAccessTab("modelagens", currentUser) && (
+          <button
+            onClick={() => setActiveTab("modelagens")}
+            data-testid="tab-admin-modelagens"
+            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
+              activeTab === "modelagens"
+                ? "border-sky-500 text-sky-400 bg-sky-500/5"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Shirt className="h-4 w-4 text-sky-400" />
+            Modelagens
+          </button>
+        )}
+
         {canAccessTab("users", currentUser) && (
           <button
             onClick={() => setActiveTab("users")}
@@ -1847,6 +1865,11 @@ export function App() {
               ))}
             </div>
           </div>
+        )}
+
+        {/* ABA MODELAGENS (EXCLUSIVO ADMINISTRADOR) */}
+        {activeTab === "modelagens" && currentUser?.role === "ADMIN" && (
+          <AdminCatalogPanel currentUser={currentUser} />
         )}
 
         {/* ABA 2: USUÁRIOS & RBAC (EXCLUSIVO ADMINISTRADOR) */}

@@ -155,8 +155,15 @@ async function run() {
   const sacToken = await login(baseUrl, sacUser.email, "SenhaMultiArt123@", sacLaunch);
   const adminToken = await login(baseUrl, adminUser.email, "SenhaMultiArt123@", adminLaunch);
 
-  const catalogProducts = await prisma.catalogProduct.findMany({ where: { isActive: true }, take: 3 });
-  assert.ok(catalogProducts.length >= 1, "Catálogo deve possuir produtos ativos.");
+  const catalogProducts = await prisma.catalogProduct.findMany({ where: { isActive: true } });
+  assert.ok(catalogProducts.length >= 3, "Catálogo deve possuir ao menos 3 produtos ativos.");
+  const prodCamisa = catalogProducts.find((p) => p.code === "CAMISA_PRIME") || catalogProducts[0];
+  const prodRegata =
+    catalogProducts.find((p) => p.code === "REGATA_CONFORT" && p.id !== prodCamisa.id) ||
+    catalogProducts.find((p) => p.id !== prodCamisa.id)!;
+  const prodCalcao =
+    catalogProducts.find((p) => p.code === "CALCAO_JOGO" && p.id !== prodCamisa.id && p.id !== prodRegata.id) ||
+    catalogProducts.find((p) => p.id !== prodCamisa.id && p.id !== prodRegata.id)!;
 
   // =========================================================================
   // 1. PRÉ-VENDA SIMPLIFICADA SEM GRADE + REGRA DE PIN < 10 PEÇAS
@@ -176,11 +183,9 @@ async function run() {
       briefingText: "Pedido pequeno de teste",
       modelRequirements: [
         {
-          productModel: "Camisa Prime Dry Fit",
-          isCustomModel: true,
-          customModelName: "Camisa Prime Dry Fit",
+          catalogProductId: prodCamisa.id,
+          productModel: prodCamisa.name,
           negotiatedQuantity: 7,
-          unitPrice: 55.0,
         },
       ],
     }),
@@ -201,11 +206,9 @@ async function run() {
       managerPin: "1234",
       modelRequirements: [
         {
-          productModel: "Camisa Prime Dry Fit",
-          isCustomModel: true,
-          customModelName: "Camisa Prime Dry Fit",
+          catalogProductId: prodCamisa.id,
+          productModel: prodCamisa.name,
           negotiatedQuantity: 7,
-          unitPrice: 55.0,
         },
       ],
     }),
@@ -213,7 +216,7 @@ async function run() {
   const pinAllowedData = await pinAllowedRes.json();
   assert.equal(pinAllowedRes.status, 201, `Criação simplificada <10 com PIN falhou: ${JSON.stringify(pinAllowedData)}`);
   assert.equal(pinAllowedData.totalQuantity, 7);
-  assert.equal(Number(pinAllowedData.budgetAmount), 385.0);
+  assert.equal(Number(pinAllowedData.budgetAmount), Number((7 * prodCamisa.basePrice).toFixed(2)));
   assert.equal(pinAllowedData.items.length, 0, "Deve salvar sem exigir grade/nomes/números.");
 
   // Criar ficha de referência completa com 3 MODELAGENS (40 peças total) + anexo de referência
@@ -242,25 +245,19 @@ async function run() {
       observations: "Separar conferência por cor e arte na expedição.",
       modelRequirements: [
         {
-          productModel: "Camisa Prime Dry Fit",
-          isCustomModel: true,
-          customModelName: "Camisa Prime Dry Fit",
+          catalogProductId: prodCamisa.id,
+          productModel: prodCamisa.name,
           negotiatedQuantity: 20,
-          unitPrice: 65.0,
         },
         {
-          productModel: "Regata Esportiva Pro",
-          isCustomModel: true,
-          customModelName: "Regata Esportiva Pro",
+          catalogProductId: prodRegata.id,
+          productModel: prodRegata.name,
           negotiatedQuantity: 12,
-          unitPrice: 52.0,
         },
         {
-          productModel: "Calção Esportivo Sublimado",
-          isCustomModel: true,
-          customModelName: "Calção Esportivo Sublimado",
+          catalogProductId: prodCalcao.id,
+          productModel: prodCalcao.name,
           negotiatedQuantity: 8,
-          unitPrice: 44.0,
         },
       ],
       attachments: [
@@ -277,7 +274,10 @@ async function run() {
   const mainQuotation = await createMainRes.json();
   assert.equal(createMainRes.status, 201, `Criação simplificada principal falhou: ${JSON.stringify(mainQuotation)}`);
   assert.equal(mainQuotation.totalQuantity, 40);
-  assert.equal(Number(mainQuotation.budgetAmount), 20 * 65 + 12 * 52 + 8 * 44);
+  const expectedMainBudget = Number(
+    (20 * prodCamisa.basePrice + 12 * prodRegata.basePrice + 8 * prodCalcao.basePrice).toFixed(2)
+  );
+  assert.equal(Number(mainQuotation.budgetAmount), expectedMainBudget);
   assert.equal(mainQuotation.modelRequirements.length, 3);
   assert.equal(mainQuotation.items.length, 0);
 
@@ -657,8 +657,8 @@ async function run() {
   assert.equal(savedGroupsData.modelBalances.allBalanced, true);
   assert.equal(savedGroupsData.modelBalances.totalAllocated, 40, "Peças com frente e costas devem ser contadas 1 única vez (40 total).");
   assert.equal(savedGroupsData.productionGroups.length, 8);
-  // 4 peças com Escudo TPU 3D (+R$15 cada = +R$60) sobre base R$ 2276 -> R$ 2336
-  assert.equal(Number(savedGroupsData.budgetAmount), 20 * 65 + 12 * 52 + 8 * 44 + 4 * 15);
+  // 4 peças com Escudo TPU 3D (+R$15 cada = +R$60) sobre base negociada das 3 modelagens do catálogo
+  assert.equal(Number(savedGroupsData.budgetAmount), Number((expectedMainBudget + 4 * 15).toFixed(2)));
 
   // =========================================================================
   // 6. CONVERSÃO EM OP + IMPRESSÃO A4 (ORÇAMENTO -> PEDIDO APROVADO) + IMPRESSÃO POR LOTE
@@ -781,15 +781,13 @@ async function run() {
       briefingText: "Ficha antiga no formato tradicional.",
       items: [
         {
-          productModel: "Camisa Legada",
-          isCustomModel: true,
-          customModelName: "Camisa Legada",
+          catalogProductId: prodCamisa.id,
+          productModel: prodCamisa.name,
           gender: "MASCULINO",
           size: "M",
           quantity: 10,
           fabricType: "Dry Fit Tradicional",
           collarType: "Gola Careca",
-          unitPrice: 45.0,
         },
       ],
     }),

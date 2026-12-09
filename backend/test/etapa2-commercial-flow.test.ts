@@ -158,10 +158,10 @@ async function runEtapa2Tests() {
         predominantColors: "Azul Royal e Dourado",
         printType: "Sublimação Total",
         items: [
-          { productModel: "Camisa DryFit", gender: "MASCULINO", size: "M", quantity: 30, fabricType: "Cacharrel Dry" },
-          { productModel: "Camisa DryFit", gender: "MASCULINO", size: "G", quantity: 20, fabricType: "Cacharrel Dry" },
-          { productModel: "Calção Poliéster", gender: "MASCULINO", size: "M", quantity: 30 },
-          { productModel: "Calção Poliéster", gender: "MASCULINO", size: "G", quantity: 20 },
+          { productModel: "Camisa Classic Dry Fit", gender: "MASCULINO", size: "M", quantity: 30, fabricType: "Cacharrel Dry" },
+          { productModel: "Camisa Classic Dry Fit", gender: "MASCULINO", size: "G", quantity: 20, fabricType: "Cacharrel Dry" },
+          { productModel: "Calção de Jogo Esportivo", gender: "MASCULINO", size: "M", quantity: 30 },
+          { productModel: "Calção de Jogo Esportivo", gender: "MASCULINO", size: "G", quantity: 20 },
         ],
       }),
     });

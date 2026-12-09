@@ -121,7 +121,11 @@ export async function verifyManagerOrAdminPin(
 async function processAndRecalculateItems(
   items: any[],
   fallbackBudget?: number,
-  fallbackTotalQty?: number
+  fallbackTotalQty?: number,
+  options?: {
+    allowExistingProductIds?: Set<string>;
+    allowExistingCustomNames?: Set<string>;
+  }
 ): Promise<{
   processedItems: any[];
   totalQuantity: number;
@@ -207,26 +211,63 @@ async function processAndRecalculateItems(
       };
     }
 
-    let isCustom =
-      it.isCustomModel === true ||
-      it.productModel === "Outros" ||
-      it.productModel?.toLowerCase() === "outros";
+    const rawModelName = (it.productModel || "").trim();
+    const rawCustomName = (it.customModelName || "").trim();
+    const wantsCustom =
+      it.isCustomModel === true || rawModelName.toLowerCase() === "outros";
 
+    let isCustom = false;
     let catalogProduct = null;
-    if (it.catalogProductId) {
-      catalogProduct = await prisma.catalogProduct.findUnique({ where: { id: it.catalogProductId } });
-    } else if (!isCustom && it.productModel) {
-      catalogProduct = await prisma.catalogProduct.findFirst({
-        where: { name: { contains: it.productModel } },
-      });
-    }
 
-    if (!catalogProduct && !isCustom) {
-      // Se não veio catalogProductId, não achou pelo nome e não é explicitamente "Outros"
-      if (it.isCustomModel === false && !it.productModel?.toLowerCase().includes("outros")) {
-        isCustom = false;
-      } else {
+    if (wantsCustom) {
+      const candidateName = rawCustomName || rawModelName;
+      if (
+        candidateName &&
+        options?.allowExistingCustomNames?.has(candidateName.toLowerCase())
+      ) {
         isCustom = true;
+      } else {
+        return {
+          processedItems: [],
+          totalQuantity: 0,
+          totalItemsAmount: 0,
+          error:
+            "Cadastro de modelagem avulsa ('Outros') não é permitido em novas fichas. Selecione uma modelagem ativa cadastrada pelo Administrador.",
+        };
+      }
+    } else {
+      if (it.catalogProductId) {
+        catalogProduct = await prisma.catalogProduct.findUnique({ where: { id: it.catalogProductId } });
+      } else if (rawModelName) {
+        catalogProduct = await prisma.catalogProduct.findFirst({
+          where: {
+            OR: [{ code: rawModelName.toUpperCase() }, { name: rawModelName }],
+          },
+        });
+      }
+
+      if (!catalogProduct) {
+        // Preservar item legado sem vínculo de catálogo APENAS quando já existia na mesma ficha em edição
+        if (rawModelName && options?.allowExistingCustomNames?.has(rawModelName.toLowerCase())) {
+          isCustom = false;
+        } else {
+          return {
+            processedItems: [],
+            totalQuantity: 0,
+            totalItemsAmount: 0,
+            error: `Modelagem '${rawModelName || it.catalogProductId || "não informada"}' não existe no catálogo oficial. Solicite o cadastro ao administrador.`,
+          };
+        }
+      } else {
+        const isAllowedExisting = Boolean(options?.allowExistingProductIds?.has(catalogProduct.id));
+        if (!catalogProduct.isActive && !isAllowedExisting) {
+          return {
+            processedItems: [],
+            totalQuantity: 0,
+            totalItemsAmount: 0,
+            error: `A modelagem '${catalogProduct.name}' está desativada e não pode ser usada em novas fichas.`,
+          };
+        }
       }
     }
 
@@ -1328,6 +1369,7 @@ quotationsRouter.put(
           customer: true,
           designBrief: true,
           items: true,
+          modelRequirements: true,
           productionOrder: {
             include: {
               batches: {
@@ -1418,6 +1460,24 @@ quotationsRouter.put(
 
       const data = parseResult.data;
 
+      // Coletar vínculos já salvos nesta ficha para preservar leitura/edição de fichas legadas ou com modelagem desativada posteriormente
+      const allowExistingProductIds = new Set<string>();
+      const allowExistingCustomNames = new Set<string>();
+      for (const existingItem of quotation.items || []) {
+        if (existingItem.catalogProductId) allowExistingProductIds.add(existingItem.catalogProductId);
+        if (existingItem.isCustomModel || !existingItem.catalogProductId) {
+          const legacyName = (existingItem.customModelName || existingItem.productModel || "").trim();
+          if (legacyName) allowExistingCustomNames.add(legacyName.toLowerCase());
+        }
+      }
+      for (const existingReq of (quotation as any).modelRequirements || []) {
+        if (existingReq.catalogProductId) allowExistingProductIds.add(existingReq.catalogProductId);
+        if (existingReq.isCustomModel || !existingReq.catalogProductId) {
+          const legacyName = (existingReq.customModelName || existingReq.productModel || "").trim();
+          if (legacyName) allowExistingCustomNames.add(legacyName.toLowerCase());
+        }
+      }
+
       // Recalcular modelRequirements se enviados na edição simplificada
       let resolvedRequirementsUpdate: Array<{
         sequenceOrder: number;
@@ -1439,7 +1499,10 @@ quotationsRouter.put(
         reqTotalAmount = 0;
         for (let idx = 0; idx < data.modelRequirements.length; idx++) {
           const rawReq = data.modelRequirements[idx];
-          const priced = await resolveRequirementPricing(rawReq);
+          const priced = await resolveRequirementPricing(rawReq, {
+            allowExistingProductIds,
+            allowExistingCustomNames,
+          });
           if (priced.error) {
             res.status(400).json({ error: priced.error });
             return;
@@ -1462,7 +1525,12 @@ quotationsRouter.put(
 
       // Recalcular a grade antes de validar a autorização por quantidade.
       const calculation = data.items?.length
-        ? await processAndRecalculateItems(data.items, data.budgetAmount || quotation.budgetAmount, data.totalQuantity || quotation.totalQuantity)
+        ? await processAndRecalculateItems(
+            data.items,
+            data.budgetAmount || quotation.budgetAmount,
+            data.totalQuantity || quotation.totalQuantity,
+            { allowExistingProductIds, allowExistingCustomNames }
+          )
         : undefined;
       if (calculation?.error) {
         res.status(400).json({ error: calculation.error });
@@ -2382,15 +2450,49 @@ quotationsRouter.put(
           });
         }
 
-        const isCustomModel = Boolean(matchedReq?.isCustomModel ?? grp.isCustomModel);
-        const catalogProductId = matchedReq?.catalogProductId ?? grp.catalogProductId ?? null;
-        const customModelName = isCustomModel
+        let isCustomModel = Boolean(matchedReq?.isCustomModel ?? grp.isCustomModel);
+        let catalogProductId = matchedReq?.catalogProductId ?? grp.catalogProductId ?? null;
+        let customModelName = isCustomModel
           ? cleanTextOrNull(matchedReq?.customModelName ?? grp.customModelName ?? grp.productModel)
           : null;
-        const productModel = (
+        let productModel = (
           matchedReq?.productModel ||
           (isCustomModel && customModelName ? customModelName : grp.productModel)
         ).trim();
+
+        // Se o grupo não vem de uma modelagem já negociada na ficha, exigir modelagem ativa do catálogo
+        let resolvedCatalogProduct: any = null;
+        if (!matchedReq) {
+          if (isCustomModel || productModel.toLowerCase() === "outros") {
+            res.status(400).json({
+              error: `${grpLabel}: Modelagem avulsa ('Outros') não é permitida. Selecione uma modelagem ativa do catálogo oficial.`,
+            });
+            return;
+          }
+          if (catalogProductId) {
+            resolvedCatalogProduct = await prisma.catalogProduct.findUnique({ where: { id: catalogProductId } });
+          } else if (productModel) {
+            resolvedCatalogProduct = await prisma.catalogProduct.findFirst({
+              where: { OR: [{ code: productModel.toUpperCase() }, { name: productModel }] },
+            });
+          }
+          if (!resolvedCatalogProduct) {
+            res.status(400).json({
+              error: `${grpLabel}: Modelagem '${productModel || catalogProductId || "não informada"}' não existe no catálogo oficial.`,
+            });
+            return;
+          }
+          if (!resolvedCatalogProduct.isActive) {
+            res.status(400).json({
+              error: `${grpLabel}: A modelagem '${resolvedCatalogProduct.name}' está desativada e não pode ser usada.`,
+            });
+            return;
+          }
+          catalogProductId = resolvedCatalogProduct.id;
+          productModel = resolvedCatalogProduct.name;
+          isCustomModel = false;
+          customModelName = null;
+        }
 
         // 2. Validar arte aprovada (quando a ficha usa multi-arte)
         let artworkRecord: any = null;

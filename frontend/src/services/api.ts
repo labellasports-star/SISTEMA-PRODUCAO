@@ -1165,6 +1165,72 @@ export const api = {
     request<any>(`/catalog/products/${encodeURIComponent(id)}`).then((res: any) =>
       res?.product || res
     ),
+  getAdminCatalogProducts: (filters?: {
+    categoryId?: string;
+    search?: string;
+    status?: "all" | "active" | "inactive";
+  }) => {
+    const params = new URLSearchParams();
+    if (filters?.categoryId) params.append("categoryId", filters.categoryId);
+    if (filters?.search) params.append("search", filters.search);
+    if (filters?.status && filters.status !== "all") params.append("status", filters.status);
+    const qs = params.toString();
+    return request<{ products: any[]; summary: { total: number; active: number; inactive: number } }>(
+      `/catalog/admin/products${qs ? `?${qs}` : ""}`
+    );
+  },
+  createCatalogProduct: (data: {
+    categoryId: string;
+    code: string;
+    name: string;
+    description?: string | null;
+    minQuantity?: number;
+    basePrice: number | string;
+    imageUrl?: string | null;
+    availableFabrics?: string[];
+    availableCollars?: string[];
+    availableGenders?: string[];
+    availableCustomizations?: Array<{ code?: string; name: string; price: number | string }>;
+    isActive?: boolean;
+  }) =>
+    request<{ message: string; product: any }>("/catalog/products", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  updateCatalogProduct: (
+    id: string,
+    data: {
+      categoryId?: string;
+      code?: string;
+      name?: string;
+      description?: string | null;
+      minQuantity?: number;
+      basePrice?: number | string;
+      imageUrl?: string | null;
+      availableFabrics?: string[];
+      availableCollars?: string[];
+      availableGenders?: string[];
+      availableCustomizations?: Array<{ code?: string; name: string; price: number | string }>;
+      isActive?: boolean;
+    }
+  ) =>
+    request<{ message: string; product: any }>(`/catalog/products/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+  toggleCatalogProductStatus: (id: string, isActive: boolean) =>
+    request<{ message: string; product: any }>(
+      `/catalog/products/${encodeURIComponent(id)}/status`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ isActive }),
+      }
+    ),
+  createCatalogCategory: (data: { code: string; name: string; description?: string | null }) =>
+    request<{ category: any }>("/catalog/categories", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
   calculateCatalogBudget: (data: {
     items: Array<{
       productId?: string;

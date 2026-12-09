@@ -70,8 +70,9 @@ async function run() {
       where: { isActive: true },
       orderBy: { name: "asc" },
     });
-    assert.ok(catalogProducts.length >= 1, "Deve existir ao menos 1 produto ativo no catálogo");
+    assert.ok(catalogProducts.length >= 2, "Deve existir ao menos 2 produtos ativos no catálogo");
     const catProd = catalogProducts[0];
+    const catProd2 = catalogProducts[1];
 
     // Criar usuários isolados
     const admin = await prisma.user.create({
@@ -161,16 +162,15 @@ async function run() {
           customizationNotes: "",
         },
         {
-          catalogProductId: null,
-          productModel: "Regata Treino Especial",
-          isCustomModel: true,
-          customModelName: "Regata Treino Especial",
+          catalogProductId: catProd2.id,
+          productModel: catProd2.name,
+          isCustomModel: false,
           fabricType: "Helanca Premium",
           collarType: "Gola Careca",
           gender: "UNISSEX",
           size: "G",
           quantity: 4,
-          unitPrice: 40.0,
+          unitPrice: catProd2.basePrice,
           customizationNotes: "",
         },
       ],
@@ -192,8 +192,8 @@ async function run() {
     const qPin = await resWithPin.json();
     assert.equal(qPin.totalQuantity, 8);
     assert.equal(qPin.minQtyApprovedQuantity, 8);
-    const expectedPinBudget = Number((4 * catProd.basePrice + 4 * 40.0).toFixed(2));
-    assert.equal(Number(qPin.budgetAmount), expectedPinBudget, "Orçamento 4+4 deve somar catálogo + Outros");
+    const expectedPinBudget = Number((4 * catProd.basePrice + 4 * catProd2.basePrice).toFixed(2));
+    assert.equal(Number(qPin.budgetAmount), expectedPinBudget, "Orçamento 4+4 deve somar as 2 modelagens ativas");
 
     // Aumentar a 2ª modelagem para 6 peças (4 + 6 = 10) dispensa novo PIN
     const resUpTo10 = await fetch(`${baseUrl}/api/quotations/${qPin.id}`, {
@@ -323,16 +323,15 @@ async function run() {
 
     const model2Items = [
       {
-        catalogProductId: null,
-        productModel: "Regata Basquete Pro",
-        isCustomModel: true,
-        customModelName: "Regata Basquete Pro",
+        catalogProductId: catProd2.id,
+        productModel: catProd2.name,
+        isCustomModel: false,
         fabricType: "Helanca Premium",
         collarType: "Gola Careca",
         gender: "UNISSEX",
         size: "G",
         quantity: 3,
-        unitPrice: 42.5,
+        unitPrice: catProd2.basePrice,
         customizationNotes: "Nome, Número",
         pieces: [
           { customName: "COSTA", customNumber: "01" },
@@ -341,16 +340,15 @@ async function run() {
         ],
       },
       {
-        catalogProductId: null,
-        productModel: "Regata Basquete Pro",
-        isCustomModel: true,
-        customModelName: "Regata Basquete Pro",
+        catalogProductId: catProd2.id,
+        productModel: catProd2.name,
+        isCustomModel: false,
         fabricType: "Helanca Premium",
         collarType: "Gola Careca",
         gender: "MASCULINO",
         size: "GG",
         quantity: 2,
-        unitPrice: 42.5,
+        unitPrice: catProd2.basePrice,
         customizationNotes: "Nome, Número",
       },
     ];
@@ -372,7 +370,7 @@ async function run() {
     const qMain = await resMain.json();
 
     const expectedSub1 = Number((5 * (catProd.basePrice + 15)).toFixed(2));
-    const expectedSub2 = Number((5 * 42.5).toFixed(2));
+    const expectedSub2 = Number((5 * catProd2.basePrice).toFixed(2));
     const expectedTotal1 = Number((expectedSub1 + expectedSub2).toFixed(2));
 
     assert.equal(qMain.totalQuantity, 10, "Total de peças deve ser 5 + 5 = 10");
@@ -382,12 +380,12 @@ async function run() {
       `Orçamento recalculado no backend deve ser ${expectedTotal1} (TPU +15 só no modelo 1, Nome/Nº R$ 0)`
     );
     assert.ok(qMain.productsSummary.includes(catProd.name), "Resumo deve conter modelo 1");
-    assert.ok(qMain.productsSummary.includes("Regata Basquete Pro"), "Resumo deve conter modelo 2");
+    assert.ok(qMain.productsSummary.includes(catProd2.name), "Resumo deve conter modelo 2");
 
     // =========================================================================
     // 4. EDITAR APENAS OBSERVAÇÃO E DEPOIS APENAS 1 MODELAGEM PRESERVANDO A OUTRA
     // =========================================================================
-    console.log("  [4/6] Editando observação e depois apenas o modelo 'Outros' preservando o modelo do catálogo...");
+    console.log("  [4/6] Editando observação e depois apenas o modelo 2 preservando o modelo 1...");
     const resEditObs = await fetch(`${baseUrl}/api/quotations/${qMain.id}`, {
       method: "PUT",
       headers: hSeller,
@@ -409,10 +407,10 @@ async function run() {
       "Personalização 01 do modelo 2 deve permanecer intacta"
     );
 
-    // Agora alterar apenas a Modelagem 2 (de 5 para 6 peças e unitário de 42.50 para 45.00), preservando Modelagem 1
+    // Agora alterar apenas a Modelagem 2 (de 5 para 6 peças), preservando Modelagem 1
     const updatedModel2Items = [
-      { ...model2Items[0], unitPrice: 45.0 },
-      { ...model2Items[1], quantity: 3, unitPrice: 45.0 },
+      { ...model2Items[0] },
+      { ...model2Items[1], quantity: 3 },
     ];
     const resEditModel2 = await fetch(`${baseUrl}/api/quotations/${qMain.id}`, {
       method: "PUT",
@@ -423,7 +421,7 @@ async function run() {
     });
     assert.equal(resEditModel2.status, 200);
     const qAfterEditM2 = await resEditModel2.json();
-    const expectedSub2After = Number((6 * 45.0).toFixed(2));
+    const expectedSub2After = Number((6 * catProd2.basePrice).toFixed(2));
     const expectedTotal2 = Number((expectedSub1 + expectedSub2After).toFixed(2));
     assert.equal(qAfterEditM2.totalQuantity, 11, "Total atualizado deve ser 5 + 6 = 11 peças");
     assert.equal(Number(qAfterEditM2.budgetAmount), expectedTotal2, "Novo total recalculado no backend deve bater exatamente");
@@ -450,7 +448,7 @@ async function run() {
     assert.ok(designCard, "Ficha deve aparecer na fila do Design");
     assert.ok(
       designCard.items.some((i: any) => i.productModel === catProd.name) &&
-        designCard.items.some((i: any) => i.productModel === "Regata Basquete Pro"),
+        designCard.items.some((i: any) => i.productModel === catProd2.name),
       "Designer deve receber todas as modelagens da ficha"
     );
 
@@ -469,7 +467,7 @@ async function run() {
       headers: hDesigner,
       body: JSON.stringify({
         previewUrl: `/api/files/artwork/${artFilename}`,
-        changeNotes: "Arte contendo as 2 modelagens (Polo + Regata)",
+        changeNotes: "Arte contendo as 2 modelagens",
       }),
     });
     assert.equal(resSubArt.status, 201);
@@ -509,7 +507,7 @@ async function run() {
     assert.ok(sacOpCard, "OP deve aparecer na fila de revisão do SAC");
     assert.ok(
       sacOpCard.quotation.items.some((i: any) => i.productModel === catProd.name) &&
-        sacOpCard.quotation.items.some((i: any) => i.productModel === "Regata Basquete Pro"),
+        sacOpCard.quotation.items.some((i: any) => i.productModel === catProd2.name),
       "SAC deve visualizar ambas as modelagens na mesma OP"
     );
 
@@ -524,8 +522,8 @@ async function run() {
     assert.equal(univSeller.modelGroups[0].isCustomModel, false);
     assert.equal(univSeller.modelGroups[0].totalQuantity, 5);
     assert.equal(univSeller.modelGroups[0].subtotalAmount, expectedSub1);
-    assert.equal(univSeller.modelGroups[1].modelName, "Regata Basquete Pro");
-    assert.equal(univSeller.modelGroups[1].isCustomModel, true);
+    assert.equal(univSeller.modelGroups[1].modelName, catProd2.name);
+    assert.equal(univSeller.modelGroups[1].isCustomModel, false);
     assert.equal(univSeller.modelGroups[1].totalQuantity, 6);
     assert.equal(univSeller.modelGroups[1].subtotalAmount, expectedSub2After);
 

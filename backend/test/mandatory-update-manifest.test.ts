@@ -35,10 +35,10 @@ async function runTests() {
     );
 
     const bodyDefault = await resDefault.json();
-    assert.strictEqual(bodyDefault.webBaseVersion, "2.3.0");
+    assert.strictEqual(bodyDefault.webBaseVersion, "2.4.0");
     assert.match(
       bodyDefault.webVersion,
-      /^2\.3\.0-r\.[0-9a-f]{8}$/,
+      /^2\.4\.0-r\.[0-9a-f]{8}$/,
       "webVersion deve incluir automaticamente o hash de revisão do build atual"
     );
     assert.strictEqual(bodyDefault.systemRevision.length, 8, "systemRevision deve ter 8 caracteres hex");

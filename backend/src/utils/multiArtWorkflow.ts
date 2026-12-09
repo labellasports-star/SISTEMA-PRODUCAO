@@ -664,16 +664,23 @@ export function buildHierarchicalPrintGroups(params: {
 }
 
 /**
- * Resolve preço unitário de uma modelagem negociada pelo catálogo oficial ou valor customizado.
+ * Resolve preço unitário de uma modelagem negociada exigindo modelagem ativa do catálogo oficial.
+ * Em edições de fichas legadas/existentes, preserva vínculos já salvos anteriormente na mesma ficha.
  */
-export async function resolveRequirementPricing(reqItem: {
-  catalogProductId?: string | null;
-  productModel?: string;
-  isCustomModel?: boolean;
-  customModelName?: string | null;
-  negotiatedQuantity?: number;
-  unitPrice?: number | string;
-}): Promise<{
+export async function resolveRequirementPricing(
+  reqItem: {
+    catalogProductId?: string | null;
+    productModel?: string;
+    isCustomModel?: boolean;
+    customModelName?: string | null;
+    negotiatedQuantity?: number;
+    unitPrice?: number | string;
+  },
+  options?: {
+    allowExistingProductIds?: Set<string>;
+    allowExistingCustomNames?: Set<string>;
+  }
+): Promise<{
   catalogProductId: string | null;
   productModel: string;
   isCustomModel: boolean;
@@ -683,63 +690,96 @@ export async function resolveRequirementPricing(reqItem: {
   error?: string;
 }> {
   const safeQty = Math.max(1, Number(reqItem.negotiatedQuantity || 1));
-  let isCustom =
-    reqItem.isCustomModel === true ||
-    reqItem.productModel?.trim().toLowerCase() === "outros";
+  const rawModelName = (reqItem.productModel || "").trim();
+  const rawCustomName = (reqItem.customModelName || "").trim();
+  const wantsCustom =
+    reqItem.isCustomModel === true || rawModelName.toLowerCase() === "outros";
 
-  let catalogProduct = null;
-  if (reqItem.catalogProductId) {
-    catalogProduct = await prisma.catalogProduct.findUnique({ where: { id: reqItem.catalogProductId } });
-  } else if (!isCustom && reqItem.productModel) {
-    catalogProduct = await prisma.catalogProduct.findFirst({
-      where: { name: { contains: reqItem.productModel.trim() } },
-    });
-  }
-
-  let finalModelName = (reqItem.productModel || "").trim();
-  let unitPrice = 0;
-
-  if (isCustom || !catalogProduct) {
-    const customName = (reqItem.customModelName || reqItem.productModel || "").trim();
-    if (!customName || customName.toLowerCase() === "outros") {
+  // Preservar modelagem customizada legada APENAS quando já existia na ficha sendo editada
+  if (wantsCustom) {
+    const candidateName = rawCustomName || rawModelName;
+    if (
+      candidateName &&
+      options?.allowExistingCustomNames?.has(candidateName.toLowerCase())
+    ) {
+      const rawNum =
+        typeof reqItem.unitPrice === "number"
+          ? reqItem.unitPrice
+          : parseFloat(String(reqItem.unitPrice || "0").replace(/\./g, "").replace(",", "."));
+      const unitPrice = Number.isFinite(rawNum) && rawNum > 0 ? Number(rawNum.toFixed(2)) : 0;
+      if (unitPrice <= 0) {
+        return {
+          catalogProductId: null,
+          productModel: candidateName,
+          isCustomModel: true,
+          customModelName: candidateName,
+          unitPrice: 0,
+          subtotal: 0,
+          error: `Informe um valor unitário maior que zero para o modelo legado '${candidateName}'.`,
+        };
+      }
       return {
         catalogProductId: null,
-        productModel: "",
+        productModel: candidateName,
         isCustomModel: true,
-        customModelName: null,
-        unitPrice: 0,
-        subtotal: 0,
-        error: "Informe o nome do modelo desejado quando 'Outros' for selecionado.",
+        customModelName: candidateName,
+        unitPrice,
+        subtotal: Number((safeQty * unitPrice).toFixed(2)),
       };
     }
-    const rawNum =
-      typeof reqItem.unitPrice === "number"
-        ? reqItem.unitPrice
-        : parseFloat(String(reqItem.unitPrice || "0").replace(/\./g, "").replace(",", "."));
-    unitPrice = Number.isFinite(rawNum) && rawNum >= 0 ? Number(rawNum.toFixed(2)) : 0;
-    if (isCustom && unitPrice <= 0) {
-      return {
-        catalogProductId: null,
-        productModel: customName,
-        isCustomModel: true,
-        customModelName: customName,
-        unitPrice: 0,
-        subtotal: 0,
-        error: `Informe um valor unitário maior que zero para o modelo personalizado '${customName}'.`,
-      };
-    }
+
     return {
       catalogProductId: null,
-      productModel: customName,
-      isCustomModel: true,
-      customModelName: customName,
-      unitPrice,
-      subtotal: Number((safeQty * unitPrice).toFixed(2)),
+      productModel: "",
+      isCustomModel: false,
+      customModelName: null,
+      unitPrice: 0,
+      subtotal: 0,
+      error:
+        "Cadastro de modelagem avulsa ('Outros') não é permitido em novas fichas. Selecione uma modelagem ativa cadastrada pelo Administrador.",
     };
   }
 
-  finalModelName = catalogProduct.name;
-  unitPrice = Number(catalogProduct.basePrice.toFixed(2));
+  let catalogProduct = null;
+  if (reqItem.catalogProductId) {
+    catalogProduct = await prisma.catalogProduct.findUnique({
+      where: { id: reqItem.catalogProductId },
+    });
+  } else if (rawModelName) {
+    catalogProduct = await prisma.catalogProduct.findFirst({
+      where: {
+        OR: [{ code: rawModelName.toUpperCase() }, { name: rawModelName }],
+      },
+    });
+  }
+
+  if (!catalogProduct) {
+    return {
+      catalogProductId: null,
+      productModel: rawModelName,
+      isCustomModel: false,
+      customModelName: null,
+      unitPrice: 0,
+      subtotal: 0,
+      error: `Modelagem '${rawModelName || reqItem.catalogProductId || "não informada"}' não existe no catálogo oficial. Solicite o cadastro ao administrador.`,
+    };
+  }
+
+  const isAllowedExisting = Boolean(options?.allowExistingProductIds?.has(catalogProduct.id));
+  if (!catalogProduct.isActive && !isAllowedExisting) {
+    return {
+      catalogProductId: null,
+      productModel: catalogProduct.name,
+      isCustomModel: false,
+      customModelName: null,
+      unitPrice: 0,
+      subtotal: 0,
+      error: `A modelagem '${catalogProduct.name}' está desativada e não pode ser selecionada em novas fichas.`,
+    };
+  }
+
+  const finalModelName = catalogProduct.name;
+  const unitPrice = Number(catalogProduct.basePrice.toFixed(2));
   return {
     catalogProductId: catalogProduct.id,
     productModel: finalModelName,

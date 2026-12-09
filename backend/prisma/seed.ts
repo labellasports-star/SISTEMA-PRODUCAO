@@ -454,34 +454,42 @@ async function main() {
     },
   ];
 
-  for (const prod of OFFICIAL_PRODUCTS) {
-    await prisma.catalogProduct.upsert({
-      where: { code: prod.code },
-      update: {
-        name: prod.name,
-        description: prod.description,
-        minQuantity: prod.minQuantity,
-        basePrice: prod.basePrice,
-        availableFabrics: prod.availableFabrics,
-        availableCollars: prod.availableCollars,
-        availableCustomizations: prod.availableCustomizations,
-        isActive: true,
-      },
-      create: {
-        categoryId: prod.categoryId,
-        code: prod.code,
-        name: prod.name,
-        description: prod.description,
-        minQuantity: prod.minQuantity,
-        basePrice: prod.basePrice,
-        availableFabrics: prod.availableFabrics,
-        availableCollars: prod.availableCollars,
-        availableCustomizations: prod.availableCustomizations,
-        isActive: true,
-      },
-    });
+  // Em produção, modelagens de demonstração nunca são semeadas nem reativadas automaticamente.
+  const shouldSeedDemoCatalog =
+    process.env.NODE_ENV !== "production" && process.env.SEED_DEMO_CATALOG !== "false";
+
+  if (shouldSeedDemoCatalog) {
+    for (const prod of OFFICIAL_PRODUCTS) {
+      await prisma.catalogProduct.upsert({
+        where: { code: prod.code },
+        update: {
+          name: prod.name,
+          description: prod.description,
+          minQuantity: prod.minQuantity,
+          basePrice: prod.basePrice,
+          availableFabrics: prod.availableFabrics,
+          availableCollars: prod.availableCollars,
+          availableCustomizations: prod.availableCustomizations,
+          isActive: true,
+        },
+        create: {
+          categoryId: prod.categoryId,
+          code: prod.code,
+          name: prod.name,
+          description: prod.description,
+          minQuantity: prod.minQuantity,
+          basePrice: prod.basePrice,
+          availableFabrics: prod.availableFabrics,
+          availableCollars: prod.availableCollars,
+          availableCustomizations: prod.availableCustomizations,
+          isActive: true,
+        },
+      });
+    }
+    console.log("9 Produtos Oficiais do Catálogo cadastrados (ambiente dev/test).");
+  } else {
+    console.log("Catálogo de demonstração ignorado em produção (gerenciado exclusivamente pelo Administrador).");
   }
-  console.log("9 Produtos Oficiais do Catálogo cadastrados com sucesso.");
 
   // 8. Registro de Auditoria do Seed
   const adminUser = await prisma.user.findUnique({ where: { email: "admin@fabrica.com" } });

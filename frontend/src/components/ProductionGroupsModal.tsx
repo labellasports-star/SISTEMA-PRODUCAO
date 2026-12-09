@@ -109,6 +109,7 @@ export function ProductionGroupsModal({
 
   const [quotationNumber, setQuotationNumber] = useState("");
   const [modelRequirements, setModelRequirements] = useState<any[]>([]);
+  const [catalogProducts, setCatalogProducts] = useState<any[]>([]);
   const [approvedArtworks, setApprovedArtworks] = useState<any[]>([]);
   const [groups, setGroups] = useState<ProductionGroupForm[]>([]);
 
@@ -180,16 +181,20 @@ export function ProductionGroupsModal({
     setLoading(true);
     setError("");
 
-    api
-      .getProductionGroups(quotationId)
-      .then((res) => {
+    Promise.all([
+      api.getProductionGroups(quotationId),
+      api.getCatalogProducts().catch(() => []),
+    ])
+      .then(([res, activeCatalog]) => {
         if (!active) return;
         const reqs = res.modelRequirements || [];
         const approved = res.approvedArtworks || [];
         const existingGroups = res.productionGroups || [];
+        const catList = Array.isArray(activeCatalog) ? activeCatalog : [];
 
         setQuotationNumber(res.quotationNumber || "");
         setModelRequirements(reqs);
+        setCatalogProducts(catList);
         setApprovedArtworks(approved);
 
         if (existingGroups.length > 0) {
@@ -729,15 +734,41 @@ export function ProductionGroupsModal({
                                   })}
                                 </select>
                               ) : (
-                                <input
-                                  type="text"
-                                  value={grp.productModel}
-                                  onChange={(e) =>
-                                    updateGroup(grp.uid, (c) => ({ ...c, productModel: e.target.value }))
-                                  }
-                                  placeholder="Nome da modelagem"
-                                  className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
-                                />
+                                <select
+                                  data-testid={`group-${gIdx}-catalog-select`}
+                                  value={grp.catalogProductId || ""}
+                                  disabled={catalogProducts.length === 0 && !grp.catalogProductId}
+                                  onChange={(e) => {
+                                    const prod = catalogProducts.find((p) => p.id === e.target.value);
+                                    if (!prod) return;
+                                    updateGroup(grp.uid, (c) => ({
+                                      ...c,
+                                      catalogProductId: prod.id,
+                                      productModel: prod.name,
+                                      isCustomModel: false,
+                                      customModelName: "",
+                                      unitPrice: Number(prod.basePrice || 0),
+                                    }));
+                                  }}
+                                  className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none disabled:opacity-60"
+                                >
+                                  {catalogProducts.length === 0 && !grp.catalogProductId && (
+                                    <option value="">
+                                      Nenhuma modelagem cadastrada. Solicite o cadastro ao administrador.
+                                    </option>
+                                  )}
+                                  {grp.catalogProductId &&
+                                    !catalogProducts.some((p) => p.id === grp.catalogProductId) && (
+                                      <option value={grp.catalogProductId}>
+                                        {grp.productModel} (Desativada — vínculo preservado)
+                                      </option>
+                                    )}
+                                  {catalogProducts.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      {p.name} — {formatCurrencyBR(Number(p.basePrice || 0))}
+                                    </option>
+                                  ))}
+                                </select>
                               )}
                             </div>
 

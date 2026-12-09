@@ -408,40 +408,9 @@ export async function initProductionDatabase(): Promise<{
         });
       }
 
-      // Semeia os 9 Produtos Oficiais do Catálogo com Preços e Opcionais
-      for (const p of OFFICIAL_PRODUCTS_REFERENCE) {
-        const catRecord = await tx.productCategory.findUnique({
-          where: { code: p.categoryCode },
-        });
-        if (catRecord) {
-          await tx.catalogProduct.upsert({
-            where: { code: p.code },
-            update: {
-              name: p.name,
-              description: p.description,
-              categoryId: catRecord.id,
-              minQuantity: p.minQuantity,
-              basePrice: p.basePrice,
-              availableFabrics: p.availableFabrics,
-              availableCollars: p.availableCollars,
-              availableCustomizations: p.availableCustomizations,
-              isActive: true,
-            },
-            create: {
-              code: p.code,
-              name: p.name,
-              description: p.description,
-              categoryId: catRecord.id,
-              minQuantity: p.minQuantity,
-              basePrice: p.basePrice,
-              availableFabrics: p.availableFabrics,
-              availableCollars: p.availableCollars,
-              availableCustomizations: p.availableCustomizations,
-              isActive: true,
-            },
-          });
-        }
-      }
+      // Catálogo de Modelagens em Produção:
+      // Modelagens de demonstração NÃO são pré-cadastradas na inicialização de produção.
+      // O Administrador gerencia exclusivamente o catálogo na aba "Modelagens".
 
       // Semeia Oficinas Iniciais de Costura
       for (const sp of INITIAL_SEWING_PARTNERS_REFERENCE) {
@@ -536,7 +505,7 @@ if (
       console.log(`Setores Cadastrados:     ${result.sectorsCount} (14 oficiais)`);
       console.log(`Tipos de Defeito:        ${result.defectTypesCount} (6 oficiais)`);
       console.log(`Categorias de Catálogo:  ${result.categoriesCount} (5 oficiais)`);
-      console.log(`Produtos do Catálogo:    ${result.productsCount} (9 oficiais)`);
+      console.log(`Produtos do Catálogo:    ${result.productsCount} (catálogo limpo — gerenciado pelo Administrador)`);
       console.log(`Oficinas Homologadas:    ${result.partnersCount}`);
       console.log(`Usuários Cadastrados:    ${result.usersCount} (1 ADMIN único)`);
       console.log(`SHA-256 do Banco:        ${result.sha256}`);

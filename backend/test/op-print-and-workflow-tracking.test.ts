@@ -1166,9 +1166,7 @@ async function run() {
         observations: "Validar 3 momentos e desmembramento com composição exata.",
         items: [
           {
-            productModel: "Camisa Polo Dry",
-            isCustomModel: true,
-            customModelName: "Camisa Polo Dry",
+            productModel: "Camisa Polo Dry Sport Favo",
             fabricType: "Dry Fit",
             collarType: "Gola Polo",
             gender: "MASCULINO",
@@ -1185,9 +1183,7 @@ async function run() {
             ],
           },
           {
-            productModel: "Regata Treino",
-            isCustomModel: true,
-            customModelName: "Regata Treino",
+            productModel: "Regata Confort Esportiva",
             fabricType: "Furadinho",
             collarType: "Gola V",
             gender: "FEMININO",
@@ -1357,10 +1353,10 @@ async function run() {
       return allocs;
     };
 
-    const poloBlankForL1 = takeBlankAllocations("Camisa Polo Dry", 2);
-    const poloBlankForL2 = takeBlankAllocations("Camisa Polo Dry", 1);
-    const poloBlankForL3 = takeBlankAllocations("Camisa Polo Dry", 1);
-    const regataBlankForL3 = takeBlankAllocations("Regata Treino", 2);
+    const poloBlankForL1 = takeBlankAllocations("Camisa Polo Dry Sport Favo", 2);
+    const poloBlankForL2 = takeBlankAllocations("Camisa Polo Dry Sport Favo", 1);
+    const poloBlankForL3 = takeBlankAllocations("Camisa Polo Dry Sport Favo", 1);
+    const regataBlankForL3 = takeBlankAllocations("Regata Confort Esportiva", 2);
 
     const subdivideRes = await fetch(`${baseUrl}/api/batches/production-orders/${cycleOp.id}/subdivide`, {
       method: "POST",
@@ -1413,8 +1409,8 @@ async function run() {
     assert.equal(p23.printSheet.batchComposition.status, "COMPLETE");
     assert.equal(p23.printSheet.totalPieces, 3, "Total do lote 2/3 deve ser 3 peças, não 10");
     assert.equal(p23.printSheet.items.length, 2);
-    assert.equal(p23.printSheet.items.find((i: any) => i.modelName === "Camisa Polo Dry")?.quantity, 2);
-    assert.equal(p23.printSheet.items.find((i: any) => i.modelName === "Regata Treino")?.quantity, 1);
+    assert.equal(p23.printSheet.items.find((i: any) => i.modelName === "Camisa Polo Dry Sport Favo")?.quantity, 2);
+    assert.equal(p23.printSheet.items.find((i: any) => i.modelName === "Regata Confort Esportiva")?.quantity, 1);
 
     const p23PersFlat = p23.printSheet.observations.personalizationsByModel.flatMap((g: any) => g.entries);
     assert.equal(p23PersFlat.length, 2, "Lote 2/3 deve exibir apenas suas 2 personalizações");
@@ -1462,7 +1458,7 @@ async function run() {
     assert.equal(p44.printSheet.batchComposition.status, "COMPLETE");
     assert.equal(p44.printSheet.totalPieces, 2);
     assert.equal(p44.printSheet.items.length, 1);
-    assert.equal(p44.printSheet.items[0].modelName, "Camisa Polo Dry");
+    assert.equal(p44.printSheet.items[0].modelName, "Camisa Polo Dry Sport Favo");
     assert.equal(p44.printSheet.items[0].quantity, 2);
     const p44Pers = p44.printSheet.observations.personalizationsByModel.flatMap((g: any) => g.entries);
     assert.equal(p44Pers.length, 1);

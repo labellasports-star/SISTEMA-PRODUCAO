@@ -109,7 +109,36 @@ test("Fluxo Completo de Pré-Venda: Isolamento de Vendedores, 'Outros', Anexos M
   //    - Opcionais: Nome e Número (R$ 0) + TPU 3D (R$ 15)
   //    - Múltiplos anexos (.cdr, .psd, .pdf)
   // ---------------------------------------------------------------------------
-  await t.test("Vendedor A cria oportunidade de pré-venda completa com campos Outros e múltiplos anexos", async () => {
+  await t.test("Vendedor A cria oportunidade de pré-venda completa com modelagem do catálogo, Outros em tecido/gola e bloqueio de Outros em modelagem", async () => {
+    // 1.0 Validar que modelagem "Outros" (avulsa) é rejeitada em novas fichas
+    const blockedCustomModelRes = await fetch(`${baseUrl}/api/quotations`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${tokenSellerA}`,
+      },
+      body: JSON.stringify({
+        customer: {
+          companyName: "Atlética Bloqueada Outros",
+          contactName: "Roberto Firmino",
+          phone: "(11) 98888-7777",
+        },
+        teamName: "Tentativa Modelagem Avulsa",
+        items: [
+          {
+            productModel: "Outros",
+            isCustomModel: true,
+            customModelName: "Regata Edição Especial Jogos",
+            gender: "UNISSEX",
+            size: "G",
+            quantity: 20,
+            unitPrice: 55.0,
+          },
+        ],
+      }),
+    });
+    assert.strictEqual(blockedCustomModelRes.status, 400, "Modelagem avulsa 'Outros' deve ser bloqueada em novas fichas");
+
     const payload = {
       customer: {
         companyName: "Atlética Medicina Unifesp",
@@ -117,17 +146,15 @@ test("Fluxo Completo de Pré-Venda: Isolamento de Vendedores, 'Outros', Anexos M
         phone: "(11) 98888-7777",
       },
       teamName: "Time Canarinhos da Medicina",
-      productsSummary: "Regata Personalizada Outros Modelos",
+      productsSummary: "Regata Confort Esportiva com Tecido/Gola Personalizados",
       totalQuantity: 20,
       budgetAmount: 1100.0,
       desiredDeadline: new Date(Date.now() + 15 * 86400000).toISOString(),
-      briefingText: "Camisa com gola especial fora do catálogo e escudo em TPU 3D no peito esquerdo.",
+      briefingText: "Camisa com gola especial e escudo em TPU 3D no peito esquerdo.",
       observations: "Cliente precisa receber antes dos jogos universitários.",
       items: [
         {
-          productModel: "Outros",
-          isCustomModel: true,
-          customModelName: "Regata Edição Especial Jogos",
+          productModel: "Regata Confort Esportiva",
           fabricType: "Outros",
           isCustomFabric: true,
           customFabricName: "Dry Fit Colmeia Tecnológico",
@@ -137,7 +164,6 @@ test("Fluxo Completo de Pré-Venda: Isolamento de Vendedores, 'Outros', Anexos M
           gender: "UNISSEX",
           size: "G",
           quantity: 20,
-          unitPrice: 55.0,
           customizations: JSON.stringify(["Escudo TPU 3D", "Nome", "Número"]),
         },
       ],
@@ -180,11 +206,11 @@ test("Fluxo Completo de Pré-Venda: Isolamento de Vendedores, 'Outros', Anexos M
     assert.strictEqual(data.customer?.contactName, "Roberto Firmino");
     assert.strictEqual(data.customer?.companyName, "Atlética Medicina Unifesp");
 
-    // Verificar itens e campos 'Outros'
+    // Verificar itens e campos 'Outros' (tecido e gola preservados, modelagem oficial do catálogo)
     assert.strictEqual(data.items.length, 1);
     const item = data.items[0];
-    assert.strictEqual(item.isCustomModel, true);
-    assert.strictEqual(item.customModelName, "Regata Edição Especial Jogos");
+    assert.strictEqual(item.isCustomModel, false);
+    assert.strictEqual(item.productModel, "Regata Confort Esportiva");
     assert.strictEqual(item.isCustomFabric, true);
     assert.strictEqual(item.customFabricName, "Dry Fit Colmeia Tecnológico");
     assert.strictEqual(item.isCustomCollar, true);
@@ -351,7 +377,7 @@ test("Fluxo Completo de Pré-Venda: Isolamento de Vendedores, 'Outros', Anexos M
     assert.strictEqual(postDesignRes.status, 200, "Designer deve conseguir acessar a ficha após encaminhada");
     const sheet = await postDesignRes.json();
     assert.strictEqual(sheet.status, "SOLICITACAO_ARTE");
-    assert.strictEqual(sheet.items[0].customModelName, "Regata Edição Especial Jogos");
+    assert.strictEqual(sheet.items[0].productModel, "Regata Confort Esportiva");
     assert.strictEqual(sheet.items[0].customFabricName, "Dry Fit Colmeia Tecnológico");
     assert.strictEqual(sheet.items[0].customCollarName, "Gola V Transpassada Dupla");
 
@@ -378,15 +404,13 @@ test("Fluxo Completo de Pré-Venda: Isolamento de Vendedores, 'Outros', Anexos M
   // ---------------------------------------------------------------------------
   // 5. Persistência dos Campos 'Outros' na Edição
   // ---------------------------------------------------------------------------
-  await t.test("Vendedor A edita os 3 campos 'Outros' e verifica a persistência", async () => {
+  await t.test("Vendedor A edita modelagem oficial e campos 'Outros' de tecido/gola e verifica a persistência", async () => {
     const editPayload = {
       teamName: "Time Canarinhos da Medicina 2026",
       productsSummary: "Regata Premium Custom",
       items: [
         {
-          productModel: "Outros",
-          isCustomModel: true,
-          customModelName: "Regata Ultra Slim Campeã",
+          productModel: "Camisa Classic Dry Fit",
           fabricType: "Outros",
           isCustomFabric: true,
           customFabricName: "Dry Fit Microfibra Prata",
@@ -396,7 +420,6 @@ test("Fluxo Completo de Pré-Venda: Isolamento de Vendedores, 'Outros', Anexos M
           gender: "UNISSEX",
           size: "GG",
           quantity: 25,
-          unitPrice: 60.0,
         },
       ],
     };
@@ -412,7 +435,7 @@ test("Fluxo Completo de Pré-Venda: Isolamento de Vendedores, 'Outros', Anexos M
     assert.strictEqual(putRes.status, 200);
     const updated = await putRes.json();
     assert.strictEqual(updated.teamName, "Time Canarinhos da Medicina 2026");
-    assert.strictEqual(updated.items[0].customModelName, "Regata Ultra Slim Campeã");
+    assert.strictEqual(updated.items[0].productModel, "Camisa Classic Dry Fit");
     assert.strictEqual(updated.items[0].customFabricName, "Dry Fit Microfibra Prata");
     assert.strictEqual(updated.items[0].customCollarName, "Gola Redonda Ribana Canelada");
   });
@@ -512,7 +535,8 @@ test("Fluxo Completo de Pré-Venda: Isolamento de Vendedores, 'Outros', Anexos M
     assert.strictEqual(sheetData.customer?.phone, "(11) 98888-7777");
     assert.strictEqual(sheetData.teamName, "Time Canarinhos da Medicina 2026");
     assert.strictEqual(sheetData.attachments.length, 3, "Todos os 3 anexos originais devem permanecer disponíveis");
-    assert.strictEqual(sheetData.items[0].customModelName, "Regata Ultra Slim Campeã");
+    assert.strictEqual(sheetData.items[0].productModel, "Camisa Classic Dry Fit");
+    assert.strictEqual(sheetData.items[0].customFabricName, "Dry Fit Microfibra Prata");
 
     // 7.5 Operador da fábrica consegue baixar arquivos após conversão em OP
     const opDlRes = await fetch(`${baseUrl}/api/files/references/${testCdrFile}`, {

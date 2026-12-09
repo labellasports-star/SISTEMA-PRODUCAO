@@ -13,6 +13,8 @@ import {
   Printer,
   Palette,
   Layers,
+  Calculator,
+  Shirt,
 } from "lucide-react";
 import { api } from "../services/api.js";
 import { getSocket } from "../services/socket.js";
@@ -24,6 +26,17 @@ import { ProductionGroupsModal } from "./ProductionGroupsModal.js";
 export function VendasPanel({ currentUser }: { currentUser?: any }) {
   const [quotations, setQuotations] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+
+  // Catálogo ativo de modelagens & simulador de orçamento em Vendas
+  const [catalogProducts, setCatalogProducts] = useState<any[]>([]);
+  const [isCatalogLoading, setIsCatalogLoading] = useState(false);
+  const [showCatalogCalculator, setShowCatalogCalculator] = useState(true);
+  const [simProductId, setSimProductId] = useState("");
+  const [simQty, setSimQty] = useState("10");
+  const [simTpu3d, setSimTpu3d] = useState(false);
+  const [simResult, setSimResult] = useState<any | null>(null);
+  const [simError, setSimError] = useState("");
+  const [isCalculatingSim, setIsCalculatingSim] = useState(false);
 
   // Ficha Universal
   const [isSheetModalOpen, setIsSheetModalOpen] = useState(false);
@@ -82,8 +95,58 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
     }
   };
 
+  const loadCatalogProducts = async () => {
+    setIsCatalogLoading(true);
+    try {
+      const list = await api.getCatalogProducts();
+      const activeList = Array.isArray(list) ? list : [];
+      setCatalogProducts(activeList);
+      setSimProductId((prev) => {
+        if (prev && activeList.some((p: any) => p.id === prev)) return prev;
+        return activeList[0]?.id || "";
+      });
+    } catch (err) {
+      console.error("Erro ao carregar catálogo ativo em Vendas:", err);
+    } finally {
+      setIsCatalogLoading(false);
+    }
+  };
+
+  const handleCalculateBudgetSim = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSimError("");
+    setSimResult(null);
+    if (!simProductId) {
+      setSimError("Nenhuma modelagem cadastrada. Solicite o cadastro ao administrador.");
+      return;
+    }
+    const qty = parseInt(simQty, 10);
+    if (!Number.isInteger(qty) || qty < 1) {
+      setSimError("Informe uma quantidade válida (mínimo 1 peça).");
+      return;
+    }
+    setIsCalculatingSim(true);
+    try {
+      const res = await api.calculateCatalogBudget({
+        items: [
+          {
+            catalogProductId: simProductId,
+            quantity: qty,
+            customizations: simTpu3d ? ["Escudo TPU 3D"] : [],
+          },
+        ],
+      });
+      setSimResult(res);
+    } catch (err: any) {
+      setSimError(err.message || "Erro ao calcular orçamento.");
+    } finally {
+      setIsCalculatingSim(false);
+    }
+  };
+
   useEffect(() => {
     loadData();
+    loadCatalogProducts();
   }, []);
 
   useEffect(() => {
@@ -91,17 +154,22 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
     const handleUpdate = () => {
       loadData();
     };
+    const handleCatalogUpdate = () => {
+      loadCatalogProducts();
+    };
 
     socket.on("artwork_version_submitted", handleUpdate);
     socket.on("client_approval_updated", handleUpdate);
     socket.on("quotation_status_changed", handleUpdate);
     socket.on("op_returned_from_sac", handleUpdate);
+    socket.on("catalog_updated", handleCatalogUpdate);
 
     return () => {
       socket.off("artwork_version_submitted", handleUpdate);
       socket.off("client_approval_updated", handleUpdate);
       socket.off("quotation_status_changed", handleUpdate);
       socket.off("op_returned_from_sac", handleUpdate);
+      socket.off("catalog_updated", handleCatalogUpdate);
     };
   }, []);
 
@@ -163,14 +231,137 @@ export function VendasPanel({ currentUser }: { currentUser?: any }) {
           </p>
         </div>
 
-        <button
-          onClick={loadData}
-          className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-700 transition border border-slate-700"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`} />
-          Atualizar Lista ({quotations.length})
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowCatalogCalculator((v) => !v)}
+            data-testid="btn-toggle-vendas-catalog"
+            className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-2 text-xs font-medium text-sky-300 hover:bg-slate-700 transition border border-slate-700"
+          >
+            <Calculator className="h-3.5 w-3.5" />
+            Catálogo & Orçamento ({catalogProducts.length})
+          </button>
+          <button
+            onClick={() => {
+              loadData();
+              loadCatalogProducts();
+            }}
+            className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-700 transition border border-slate-700"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isLoading || isCatalogLoading ? "animate-spin" : ""}`} />
+            Atualizar Lista ({quotations.length})
+          </button>
+        </div>
       </div>
+
+      {/* CONSULTA DE CATÁLOGO ATIVO & CALCULADORA DE ORÇAMENTO EM VENDAS */}
+      {showCatalogCalculator && (
+        <div
+          data-testid="vendas-catalog-section"
+          className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
+              <Shirt className="h-4 w-4" />
+              Catálogo Oficial de Modelagens Ativas — Consulta & Cálculo de Orçamento
+            </h3>
+            <span className="text-[11px] text-slate-400">
+              {catalogProducts.length} modelagem(ns) ativa(s) disponível(is)
+            </span>
+          </div>
+
+          {catalogProducts.length === 0 && !isCatalogLoading ? (
+            <div
+              data-testid="empty-catalog-warning-vendas"
+              className="rounded-xl border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-xs text-amber-200 font-medium flex items-center gap-2"
+            >
+              <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+              <span>Nenhuma modelagem cadastrada. Solicite o cadastro ao administrador.</span>
+            </div>
+          ) : (
+            <form
+              onSubmit={handleCalculateBudgetSim}
+              className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+            >
+              <div className="sm:col-span-5">
+                <label className="text-[11px] text-slate-300 font-medium block mb-1">
+                  Modelagem Ativa *
+                </label>
+                <select
+                  data-testid="vendas-select-catalog-model"
+                  value={simProductId}
+                  onChange={(e) => {
+                    setSimProductId(e.target.value);
+                    setSimResult(null);
+                  }}
+                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                >
+                  {catalogProducts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} — R$ {Number(p.basePrice || 0).toFixed(2).replace(".", ",")} ({p.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-[11px] text-slate-300 font-medium block mb-1">
+                  Quantidade *
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  data-testid="vendas-input-sim-qty"
+                  value={simQty}
+                  onChange={(e) => setSimQty(e.target.value)}
+                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs font-mono text-white"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200 cursor-pointer w-full">
+                  <input
+                    type="checkbox"
+                    checked={simTpu3d}
+                    onChange={(e) => setSimTpu3d(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  Escudo TPU 3D (+R$ 15)
+                </label>
+              </div>
+              <div className="sm:col-span-2">
+                <button
+                  type="submit"
+                  disabled={isCalculatingSim || !simProductId}
+                  data-testid="vendas-btn-calculate-budget"
+                  className="w-full rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-3 py-2 text-xs font-bold text-white transition"
+                >
+                  {isCalculatingSim ? "Calculando..." : "Calcular"}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {simError && (
+            <div className="rounded-lg bg-rose-500/15 border border-rose-500/40 px-3 py-2 text-xs text-rose-200">
+              {simError}
+            </div>
+          )}
+
+          {simResult && (
+            <div
+              data-testid="vendas-sim-result"
+              className="rounded-xl border border-emerald-500/40 bg-emerald-950/20 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+            >
+              <div className="text-slate-200">
+                <strong>{simResult.items?.[0]?.productName}</strong> · {simResult.totalQuantity} pçs × R${" "}
+                {Number(simResult.items?.[0]?.unitPrice || 0).toFixed(2).replace(".", ",")}
+              </div>
+              <div className="font-mono text-sm font-bold text-emerald-400">
+                Total: R$ {Number(simResult.finalTotal || 0).toFixed(2).replace(".", ",")}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* LISTA DE PEDIDOS */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

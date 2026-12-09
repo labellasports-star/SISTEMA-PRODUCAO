@@ -208,10 +208,8 @@ test("Campos de Personalização por Peça na Grade de Tamanhos da Pré-Venda", 
         managerId: manager.id,
         items: [
           {
-            productModel: "Outros",
-            customModelName: "Camisa Polo Especial",
-            isCustomModel: true,
-            unitPrice: 59.90,
+            catalogProductId: catalogProduct.id,
+            productModel: catalogProduct.name,
             gender: "UNISSEX",
             size: "G",
             quantity: 2,
@@ -238,8 +236,8 @@ test("Campos de Personalização por Peça na Grade de Tamanhos da Pré-Venda", 
     assert.equal(quot.items[0].quantity, 1);
     assert.equal(quot.items[0].customName, "SILVA");
     assert.equal(quot.items[0].customNumber, "07");
-    assert.equal(quot.items[0].unitPrice, 59.90);
-    assert.equal(quot.items[0].subtotal, 59.90);
+    assert.equal(quot.items[0].unitPrice, catalogProduct.basePrice);
+    assert.equal(quot.items[0].subtotal, catalogProduct.basePrice);
 
     // Peça 2: SANTOS #10
     assert.equal(quot.items[1].gender, "UNISSEX");
@@ -247,11 +245,11 @@ test("Campos de Personalização por Peça na Grade de Tamanhos da Pré-Venda", 
     assert.equal(quot.items[1].quantity, 1);
     assert.equal(quot.items[1].customName, "SANTOS");
     assert.equal(quot.items[1].customNumber, "10");
-    assert.equal(quot.items[1].unitPrice, 59.90);
-    assert.equal(quot.items[1].subtotal, 59.90);
+    assert.equal(quot.items[1].unitPrice, catalogProduct.basePrice);
+    assert.equal(quot.items[1].subtotal, catalogProduct.basePrice);
 
-    // Total orçado: 2 * 59.90 = 119.80
-    assert.equal(quot.budgetAmount, 119.80);
+    // Total orçado: 2 * basePrice
+    assert.equal(quot.budgetAmount, Number((catalogProduct.basePrice * 2).toFixed(2)));
     assert.equal(quot.minQtyAuthorizedById, manager.id);
   });
 
@@ -284,10 +282,8 @@ test("Campos de Personalização por Peça na Grade de Tamanhos da Pré-Venda", 
         managerId: manager.id,
         items: [
           {
-            productModel: "Outros",
-            customModelName: "Camisa Polo Especial",
-            isCustomModel: true,
-            unitPrice: 59.90,
+            catalogProductId: catalogProduct.id,
+            productModel: catalogProduct.name,
             gender: "UNISSEX",
             size: "G",
             quantity: 3,
@@ -312,7 +308,7 @@ test("Campos de Personalização por Peça na Grade de Tamanhos da Pré-Venda", 
     assert.equal(quot.items[1].customNumber, "99");
     assert.equal(quot.items[2].customName, "SOUZA");
     assert.equal(quot.items[2].customNumber, "01");
-    assert.equal(quot.budgetAmount, Number((59.90 * 3).toFixed(2)));
+    assert.equal(quot.budgetAmount, Number((catalogProduct.basePrice * 3).toFixed(2)));
   });
 
   // TESTE 7: Ficha Universal consolida a grade e exibe personalizações

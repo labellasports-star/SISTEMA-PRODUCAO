@@ -144,7 +144,7 @@ export async function runEndToEndPipelineTests() {
         budgetAmount: 4500,
         observations: "Sublimação total frente e verso",
         items: [
-          { productModel: "Camisa Dry-Fit", gender: "UNISSEX", size: "G", quantity: 100 },
+          { productModel: "Camisa Classic Dry Fit", gender: "UNISSEX", size: "G", quantity: 100 },
         ],
       }),
     });

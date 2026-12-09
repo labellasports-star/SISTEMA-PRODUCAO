@@ -59,16 +59,6 @@ export function QuotationModelagensEditor({
 
   const handleSelectProduct = (uid: number, prodId: string) => {
     updateModel(uid, (m) => {
-      if (prodId === "OUTROS") {
-        return {
-          ...m,
-          isCustomProduct: true,
-          selectedProduct: null,
-          selectedFabric: m.selectedFabric || DEFAULT_FABRICS[0],
-          selectedCollar: m.selectedCollar || DEFAULT_COLLARS[0],
-        };
-      }
-
       const prod = catalogProducts.find((p) => p.id === prodId) || null;
       if (!prod) return m;
 
@@ -211,14 +201,24 @@ export function QuotationModelagensEditor({
           <button
             type="button"
             onClick={onAddModelagem}
+            disabled={catalogProducts.length === 0}
             data-testid="btn-add-modelagem-top"
-            className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-500 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm transition"
+            className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed px-2.5 py-1 text-[11px] font-bold text-white shadow-sm transition"
           >
             <Plus className="h-3.5 w-3.5" />
             Adicionar modelagem
           </button>
         </div>
       </div>
+
+      {catalogProducts.length === 0 && (
+        <div
+          data-testid="empty-catalog-warning"
+          className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-200 font-medium"
+        >
+          Nenhuma modelagem cadastrada. Solicite o cadastro ao administrador.
+        </div>
+      )}
 
       {/* Lista de cards individuais de cada Modelagem */}
       <div className="space-y-3">
@@ -320,15 +320,26 @@ export function QuotationModelagensEditor({
                     <select
                       id={`model-select-${model.uid}`}
                       data-testid={`modelagem-select-product-${mIdx}`}
-                      value={model.isCustomProduct ? "OUTROS" : model.selectedProduct?.id || ""}
+                      value={model.isCustomProduct ? "__LEGACY_CUSTOM__" : model.selectedProduct?.id || ""}
                       onChange={(e) => handleSelectProduct(model.uid, e.target.value)}
-                      className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                      disabled={catalogProducts.length === 0 && !model.selectedProduct && !model.isCustomProduct}
+                      className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none disabled:opacity-60"
                     >
+                      {catalogProducts.length === 0 && !model.selectedProduct && !model.isCustomProduct && (
+                        <option value="">
+                          Nenhuma modelagem cadastrada. Solicite o cadastro ao administrador.
+                        </option>
+                      )}
+                      {model.isCustomProduct && (
+                        <option value="__LEGACY_CUSTOM__">
+                          {model.customProductName || "Modelo Legado"} (Legado — Preservado)
+                        </option>
+                      )}
                       {!model.isCustomProduct &&
                         model.selectedProduct &&
                         !catalogProducts.some((p) => p.id === model.selectedProduct.id) && (
                           <option value={model.selectedProduct.id}>
-                            {model.selectedProduct.name}
+                            {model.selectedProduct.name} (Desativada — vínculo preservado)
                           </option>
                         )}
                       {catalogProducts.map((p) => (
@@ -336,9 +347,6 @@ export function QuotationModelagensEditor({
                           {p.name} — R$ {Number(p.basePrice).toFixed(2)} (Ref: {p.code})
                         </option>
                       ))}
-                      <option value="OUTROS" className="bg-slate-900 text-amber-300 font-semibold">
-                        Outros (Modelo Fora do Catálogo / Especial)
-                      </option>
                     </select>
                   </div>
 
