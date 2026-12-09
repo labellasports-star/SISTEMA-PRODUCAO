@@ -20,11 +20,15 @@ import {
   RefreshCw,
   Image as ImageIcon,
   Printer,
+  Edit,
+  Trash2,
 } from "lucide-react";
 import { api } from "../services/api.js";
 import { getSocket } from "../services/socket.js";
 import { User as CurrentUserType } from "../types.js";
 import { OpPrintSheetModal } from "./OpPrintSheetModal.js";
+import { QuotationEditModal } from "./QuotationEditModal.js";
+import { ProductionGroupsModal } from "./ProductionGroupsModal.js";
 import { UserAvatar } from "./UserAvatar.js";
 import {
   GENDER_LABELS,
@@ -43,6 +47,9 @@ interface UniversalOrderSheetModalProps {
   batchId?: string;
   quotationId?: string;
   currentUser?: any;
+  initialAction?: "view" | "edit" | "delete" | null;
+  onOrderUpdated?: () => void;
+  onOrderDeleted?: (deletedOpId: string) => void;
 }
 
 export function UniversalOrderSheetModal({
@@ -52,6 +59,9 @@ export function UniversalOrderSheetModal({
   batchId,
   quotationId,
   currentUser,
+  initialAction = null,
+  onOrderUpdated,
+  onOrderDeleted,
 }: UniversalOrderSheetModalProps) {
   const [activeTab, setActiveTab] = useState<"OVERVIEW" | "ITEMS" | "ARTWORK" | "BATCHES">("OVERVIEW");
   const [loading, setLoading] = useState(false);
@@ -60,6 +70,26 @@ export function UniversalOrderSheetModal({
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [printBatchId, setPrintBatchId] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  // Ações exclusivas de Administrador: Editar OP em qualquer setor + Exclusão Permanente
+  const [isAdminEditModalOpen, setIsAdminEditModalOpen] = useState(false);
+  const [isAdminGroupsModalOpen, setIsAdminGroupsModalOpen] = useState(false);
+  const [isDirectOpEditModalOpen, setIsDirectOpEditModalOpen] = useState(false);
+  const [directOpTitle, setDirectOpTitle] = useState("");
+  const [directOpProductType, setDirectOpProductType] = useState("");
+  const [directOpPriority, setDirectOpPriority] = useState<"BAIXA" | "NORMAL" | "ALTA" | "URGENTE">("NORMAL");
+  const [directOpDeadline, setDirectOpDeadline] = useState("");
+  const [directOpNotes, setDirectOpNotes] = useState("");
+  const [directOpError, setDirectOpError] = useState("");
+  const [isSavingDirectOp, setIsSavingDirectOp] = useState(false);
+
+  const [isDeleteOpModalOpen, setIsDeleteOpModalOpen] = useState(false);
+  const [deleteOpConfirmInput, setDeleteOpConfirmInput] = useState("");
+  const [deleteOpReason, setDeleteOpReason] = useState("");
+  const [deleteOpError, setDeleteOpError] = useState("");
+  const [isDeletingOp, setIsDeletingOp] = useState(false);
+  const [consumedInitialAction, setConsumedInitialAction] = useState(false);
 
   // Desmembramento de OP (com alocação explícita de modelagens/peças por sublote)
   const [isSubdivideModalOpen, setIsSubdivideModalOpen] = useState(false);
@@ -318,7 +348,15 @@ export function UniversalOrderSheetModal({
     socket.on("op_batches_renumbered", handleBatchChange);
     socket.on("batch_started", handleBatchChange);
     socket.on("batch_moved", handleBatchChange);
+    socket.on("op_status_changed", handleBatchChange);
     socket.on("user_profile_updated", handleBatchChange);
+
+    const handleOpDeleted = (payload: any) => {
+      if (payload?.opId && (payload.opId === opId || payload.opId === sheet?.orderId)) {
+        onClose();
+      }
+    };
+    socket.on("op_deleted", handleOpDeleted);
 
     return () => {
       socket.off("batch_split", handleBatchChange);
@@ -326,13 +364,63 @@ export function UniversalOrderSheetModal({
       socket.off("op_batches_renumbered", handleBatchChange);
       socket.off("batch_started", handleBatchChange);
       socket.off("batch_moved", handleBatchChange);
+      socket.off("op_status_changed", handleBatchChange);
       socket.off("user_profile_updated", handleBatchChange);
+      socket.off("op_deleted", handleOpDeleted);
     };
+  }, [isOpen, opId, batchId, quotationId, reloadTick]);
+
+  // Reinicia estados dos submodais quando fechar ou mudar de OP
+  useEffect(() => {
+    if (!isOpen) {
+      setIsAdminEditModalOpen(false);
+      setIsAdminGroupsModalOpen(false);
+      setIsDirectOpEditModalOpen(false);
+      setIsDeleteOpModalOpen(false);
+      setDeleteOpConfirmInput("");
+      setDeleteOpReason("");
+      setDeleteOpError("");
+      setConsumedInitialAction(false);
+    }
   }, [isOpen, opId, batchId, quotationId]);
+
+  // Executa ação inicial solicitada por painéis externos (ex.: botão Editar ou Excluir no Rastreamento/Dashboard)
+  useEffect(() => {
+    if (!isOpen || loading || !sheet || consumedInitialAction || currentUser?.role !== "ADMIN") {
+      return;
+    }
+    const targetOpId = sheet?.orderId || sheet?.productionOrder?.id || opId;
+    if (!targetOpId) return;
+
+    if (initialAction === "edit") {
+      setConsumedInitialAction(true);
+      const qId = sheet?.quotationId || sheet?.quotation?.id || quotationId;
+      if (qId) {
+        setIsAdminEditModalOpen(true);
+      } else {
+        setDirectOpTitle(sheet?.title || "");
+        setDirectOpProductType(sheet?.productType || "");
+        setDirectOpPriority((sheet?.priority as any) || "NORMAL");
+        setDirectOpDeadline(
+          sheet?.promisedDeliveryDate ? String(sheet.promisedDeliveryDate).substring(0, 10) : ""
+        );
+        setDirectOpNotes(sheet?.technicalNotes || "");
+        setDirectOpError("");
+        setIsDirectOpEditModalOpen(true);
+      }
+    } else if (initialAction === "delete") {
+      setConsumedInitialAction(true);
+      setDeleteOpConfirmInput("");
+      setDeleteOpReason("");
+      setDeleteOpError("");
+      setIsDeleteOpModalOpen(true);
+    }
+  }, [isOpen, loading, sheet, initialAction, consumedInitialAction, currentUser?.role, opId, quotationId]);
 
   if (!isOpen) return null;
 
   const isOperator = currentUser?.role === "OPERADOR";
+  const isAdmin = currentUser?.role === "ADMIN";
   const formatFileSize = (bytes?: number): string => {
     if (!bytes || bytes === 0) return "";
     const k = 1024;
@@ -354,6 +442,76 @@ export function UniversalOrderSheetModal({
   const resolvedQuotationId = sheet?.quotationId || sheet?.quotation?.id || quotationId || undefined;
   const canPrintOp = Boolean(sheet?.canPrint && (resolvedOpId || resolvedQuotationId));
   const printDocStatus: string = sheet?.printDocumentStatus || (sheet?.isSacReviewed ? "PEDIDO APROVADO" : "ORÇAMENTO");
+
+  const handleOpenAdminEditOp = () => {
+    if (!isAdmin || !resolvedOpId) return;
+    if (resolvedQuotationId) {
+      setIsAdminEditModalOpen(true);
+    } else {
+      setDirectOpTitle(sheet?.title || "");
+      setDirectOpProductType(sheet?.productType || "");
+      setDirectOpPriority((sheet?.priority as any) || "NORMAL");
+      setDirectOpDeadline(
+        sheet?.promisedDeliveryDate ? String(sheet.promisedDeliveryDate).substring(0, 10) : ""
+      );
+      setDirectOpNotes(sheet?.technicalNotes || "");
+      setDirectOpError("");
+      setIsDirectOpEditModalOpen(true);
+    }
+  };
+
+  const handleSaveDirectOp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resolvedOpId) return;
+    setDirectOpError("");
+    setIsSavingDirectOp(true);
+    try {
+      await api.updateProductionOrder(resolvedOpId, {
+        title: directOpTitle.trim(),
+        productType: directOpProductType.trim() || undefined,
+        priority: directOpPriority,
+        promisedDeliveryDate: directOpDeadline ? new Date(directOpDeadline).toISOString() : null,
+        technicalNotes: directOpNotes,
+      });
+      setIsDirectOpEditModalOpen(false);
+      setReloadTick((t) => t + 1);
+      if (onOrderUpdated) onOrderUpdated();
+    } catch (err: any) {
+      setDirectOpError(err.message || "Erro ao salvar alterações da OP.");
+    } finally {
+      setIsSavingDirectOp(false);
+    }
+  };
+
+  const handleOpenDeleteOpModal = () => {
+    if (!isAdmin || !resolvedOpId) return;
+    setDeleteOpConfirmInput("");
+    setDeleteOpReason("");
+    setDeleteOpError("");
+    setIsDeleteOpModalOpen(true);
+  };
+
+  const expectedOpConfirmText = String(sheet?.opNumber || "").trim();
+  const isDeleteOpConfirmed =
+    expectedOpConfirmText.length > 0 &&
+    deleteOpConfirmInput.trim().toLowerCase() === expectedOpConfirmText.toLowerCase();
+
+  const handleConfirmDeleteOp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !resolvedOpId || !isDeleteOpConfirmed) return;
+    setDeleteOpError("");
+    setIsDeletingOp(true);
+    try {
+      await api.deleteProductionOrder(resolvedOpId, deleteOpReason.trim() || undefined);
+      setIsDeleteOpModalOpen(false);
+      if (onOrderDeleted) onOrderDeleted(resolvedOpId);
+      onClose();
+    } catch (err: any) {
+      setDeleteOpError(err.message || "Erro ao excluir permanentemente a OP.");
+    } finally {
+      setIsDeletingOp(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-4 backdrop-blur-sm animate-fadeIn">
@@ -392,7 +550,32 @@ export function UniversalOrderSheetModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            {isAdmin && resolvedOpId && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleOpenAdminEditOp}
+                  data-testid="btn-admin-edit-op-sheet"
+                  className="flex items-center gap-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600 border border-amber-500/40 px-3 py-2 text-xs font-bold text-amber-300 hover:text-white transition"
+                  title="Editar Ficha da OP em qualquer setor (Exclusivo Administrador)"
+                >
+                  <Edit className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Editar Ficha</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenDeleteOpModal}
+                  data-testid="btn-admin-delete-op"
+                  className="flex items-center gap-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 px-3 py-2 text-xs font-bold text-rose-300 hover:text-white transition"
+                  title="Excluir permanentemente esta OP (Exclusivo Administrador)"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Excluir OP</span>
+                </button>
+              </>
+            )}
+
             {canPrintOp && (
               <button
                 type="button"
@@ -1923,10 +2106,232 @@ export function UniversalOrderSheetModal({
           </div>
         )}
 
+        {/* MODAL DE EDIÇÃO DIRETA DE OP SEM ORÇAMENTO (EXCLUSIVO ADMIN) */}
+        {isDirectOpEditModalOpen && isAdmin && resolvedOpId && (
+          <div
+            data-testid="modal-direct-op-edit"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          >
+            <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-amber-500/40 p-6 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <Edit className="h-4 w-4 text-amber-400" />
+                  Editar OP {sheet?.opNumber} (Administrador)
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setIsDirectOpEditModalOpen(false)}
+                  className="rounded-lg bg-slate-800 p-1.5 text-slate-400 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              {directOpError && (
+                <div className="mb-3 rounded-lg bg-rose-500/15 border border-rose-500/30 p-2.5 text-xs text-rose-300">
+                  {directOpError}
+                </div>
+              )}
+              <form onSubmit={handleSaveDirectOp} className="space-y-3">
+                <div>
+                  <label className="text-xs text-slate-300 font-medium">Título / Projeto *</label>
+                  <input
+                    type="text"
+                    required
+                    value={directOpTitle}
+                    onChange={(e) => setDirectOpTitle(e.target.value)}
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs text-slate-300 font-medium">Tipo de Produto</label>
+                    <input
+                      type="text"
+                      value={directOpProductType}
+                      onChange={(e) => setDirectOpProductType(e.target.value)}
+                      className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-300 font-medium">Prioridade</label>
+                    <select
+                      value={directOpPriority}
+                      onChange={(e) => setDirectOpPriority(e.target.value as any)}
+                      className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                    >
+                      <option value="BAIXA">BAIXA</option>
+                      <option value="NORMAL">NORMAL</option>
+                      <option value="ALTA">ALTA</option>
+                      <option value="URGENTE">URGENTE</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="text-xs text-slate-300 font-medium">Prazo de Entrega Prometido</label>
+                  <input
+                    type="date"
+                    value={directOpDeadline}
+                    onChange={(e) => setDirectOpDeadline(e.target.value)}
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-slate-300 font-medium">Observações Técnicas da OP</label>
+                  <textarea
+                    rows={3}
+                    value={directOpNotes}
+                    onChange={(e) => setDirectOpNotes(e.target.value)}
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 p-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setIsDirectOpEditModalOpen(false)}
+                    className="rounded-lg bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingDirectOp}
+                    className="rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 px-4 py-2 text-xs font-bold text-white"
+                  >
+                    {isSavingDirectOp ? "Salvando..." : "Salvar Alterações"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* MODAL DE CONFIRMAÇÃO DE EXCLUSÃO PERMANENTE DE OP (EXCLUSIVO ADMIN) */}
+        {isDeleteOpModalOpen && isAdmin && resolvedOpId && (
+          <div
+            data-testid="modal-confirm-delete-op"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+          >
+            <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-rose-500/50 p-6 shadow-2xl space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-400 shrink-0">
+                  <Trash2 className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-white">Exclusão Permanente de OP</h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Ação exclusiva do Administrador — válida em qualquer setor.
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-rose-950/40 border border-rose-500/40 p-3.5 space-y-1.5 text-xs text-rose-200">
+                <p className="font-bold text-rose-100 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                  <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" />
+                  Atenção: Esta ação é irreversível!
+                </p>
+                <p className="leading-relaxed">
+                  Serão removidos permanentemente a OP <strong className="text-white">{sheet?.opNumber}</strong>,
+                  todos os seus <strong>{batches.length} lote(s)</strong> ({sheet?.totalQuantityOrdered || 0} pcs),
+                  movimentações, romaneios, recebimentos, inspeções, volumes e o orçamento vinculado.
+                </p>
+                {batches.length > 0 && (
+                  <p className="text-[11px] text-rose-300">
+                    Setor(es) atual(is):{" "}
+                    <strong>
+                      {Array.from(new Set(batches.map((b: any) => b.currentSector?.name).filter(Boolean))).join(", ")}
+                    </strong>
+                  </p>
+                )}
+              </div>
+
+              <form onSubmit={handleConfirmDeleteOp} className="space-y-3">
+                <div>
+                  <label className="text-xs text-slate-300 font-medium">
+                    Motivo da exclusão (opcional, registrado na auditoria)
+                  </label>
+                  <input
+                    type="text"
+                    data-testid="input-delete-op-reason"
+                    value={deleteOpReason}
+                    onChange={(e) => setDeleteOpReason(e.target.value)}
+                    placeholder="Ex: Pedido duplicado / OP de teste"
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-rose-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs text-slate-300 font-medium">
+                    Digite <strong className="font-mono text-rose-300">{expectedOpConfirmText}</strong> para confirmar *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    data-testid="input-delete-op-confirm"
+                    value={deleteOpConfirmInput}
+                    onChange={(e) => setDeleteOpConfirmInput(e.target.value)}
+                    placeholder={expectedOpConfirmText}
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-rose-500/40 px-3 py-2 text-xs font-mono text-white focus:border-rose-500 focus:outline-none"
+                  />
+                </div>
+
+                {deleteOpError && (
+                  <div className="rounded-lg bg-rose-500/15 border border-rose-500/30 p-2.5 text-xs text-rose-300">
+                    {deleteOpError}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                  <button
+                    type="button"
+                    disabled={isDeletingOp}
+                    onClick={() => setIsDeleteOpModalOpen(false)}
+                    className="rounded-lg bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700 transition"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!isDeleteOpConfirmed || isDeletingOp}
+                    data-testid="btn-confirm-delete-op"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed px-4 py-2 text-xs font-bold text-white transition"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {isDeletingOp ? "Excluindo..." : "Excluir Permanentemente"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
         {/* RODAPÉ DO MODAL */}
-        <div className="border-t border-slate-800 bg-slate-950/70 px-4 py-3 sm:px-6 flex items-center justify-between text-xs text-slate-400">
-          <span>Consulta somente leitura · Ficha Universal do Pedido</span>
-          <div className="flex items-center gap-2">
+        <div className="border-t border-slate-800 bg-slate-950/70 px-4 py-3 sm:px-6 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+          <span>
+            {isAdmin
+              ? "Modo Administrador · Edição e exclusão habilitadas em qualquer setor"
+              : "Consulta somente leitura · Ficha Universal do Pedido"}
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && resolvedOpId && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleOpenAdminEditOp}
+                  className="flex items-center gap-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600 border border-amber-500/40 px-3 py-2 font-semibold text-amber-300 hover:text-white transition"
+                >
+                  <Edit className="h-3.5 w-3.5" />
+                  Editar Ficha
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenDeleteOpModal}
+                  className="flex items-center gap-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 px-3 py-2 font-semibold text-rose-300 hover:text-white transition"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Excluir OP
+                </button>
+              </>
+            )}
             {canPrintOp && (
               <button
                 type="button"
@@ -1949,6 +2354,42 @@ export function UniversalOrderSheetModal({
           </div>
         </div>
       </div>
+
+      {/* MODAL DE EDIÇÃO COMPLETA DA FICHA (EXCLUSIVO ADMIN EM QUALQUER SETOR) */}
+      {isAdmin && resolvedQuotationId && (
+        <QuotationEditModal
+          isOpen={isAdminEditModalOpen}
+          onClose={() => setIsAdminEditModalOpen(false)}
+          quotationId={resolvedQuotationId}
+          currentUser={currentUser}
+          contextLabel={
+            sheet?.opNumber
+              ? `Editar Ficha da OP — Administrador (${sheet.opNumber})`
+              : "Editar Ficha da OP — Administrador"
+          }
+          onOpenProductionGroups={() => {
+            setIsAdminEditModalOpen(false);
+            setIsAdminGroupsModalOpen(true);
+          }}
+          onSaved={() => {
+            setReloadTick((t) => t + 1);
+            if (onOrderUpdated) onOrderUpdated();
+          }}
+        />
+      )}
+
+      {/* MODAL DE GRUPOS DE PRODUÇÃO (MODELAGEM -> COR -> ARTE -> GRADE) PARA ADMIN */}
+      {isAdmin && resolvedQuotationId && (
+        <ProductionGroupsModal
+          isOpen={isAdminGroupsModalOpen}
+          onClose={() => setIsAdminGroupsModalOpen(false)}
+          quotationId={resolvedQuotationId}
+          onSaved={() => {
+            setReloadTick((t) => t + 1);
+            if (onOrderUpdated) onOrderUpdated();
+          }}
+        />
+      )}
 
       {/* MODAL DE IMPRESSÃO A4 DA FICHA (ORÇAMENTO OU PEDIDO APROVADO) */}
       <OpPrintSheetModal

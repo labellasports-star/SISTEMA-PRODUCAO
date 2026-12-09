@@ -60,6 +60,7 @@ export interface SewingPartner {
   notes?: string;
   _count?: {
     dispatches: number;
+    dispatchManifests?: number;
   };
 }
 

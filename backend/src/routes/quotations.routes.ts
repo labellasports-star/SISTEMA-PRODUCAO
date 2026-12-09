@@ -517,6 +517,8 @@ const createQuotationSchema = z.object({
   frozenPriceSnapshot: z.string().optional(),
   desiredDeadline: z.string().optional(),
   observations: z.string().optional(),
+  technicalNotes: z.string().optional(),
+  priority: z.enum(["BAIXA", "NORMAL", "ALTA", "URGENTE"]).optional(),
   briefingText: z.string().optional(),
   predominantColors: z.string().optional(),
   printType: z.string().optional(),
@@ -1349,6 +1351,8 @@ const updateQuotationSchema = z.object({
   discountAmount: z.number().min(0).optional(),
   desiredDeadline: z.string().optional(),
   observations: z.string().optional(),
+  technicalNotes: z.string().optional(),
+  priority: z.enum(["BAIXA", "NORMAL", "ALTA", "URGENTE"]).optional(),
   briefingText: z.string().optional(),
   frozenPriceSnapshot: z.string().optional(),
   modelRequirements: z.array(modelRequirementInputSchema).optional(),
@@ -1622,6 +1626,20 @@ quotationsRouter.put(
         modifiedFields.push("Observações");
       }
       if (
+        data.technicalNotes !== undefined &&
+        data.technicalNotes !== (quotation.productionOrder?.technicalNotes || "")
+      ) {
+        modifiedFields.push("Observações Técnicas da OP");
+      }
+      if (
+        req.user!.role === "ADMIN" &&
+        data.priority &&
+        quotation.productionOrder &&
+        data.priority !== quotation.productionOrder.priority
+      ) {
+        modifiedFields.push("Prioridade da OP");
+      }
+      if (
         data.desiredDeadline &&
         String(data.desiredDeadline).substring(0, 10) !==
           (quotation.desiredDeadline ? quotation.desiredDeadline.toISOString().substring(0, 10) : "")
@@ -1846,6 +1864,12 @@ quotationsRouter.put(
       if (quotation.productionOrder) {
         const syncedTotalQty = updatedTotalQuantity ?? quotation.productionOrder.totalQuantityOrdered;
         const syncedTeamName = data.teamName || quotation.teamName;
+        const syncedTechnicalNotes =
+          data.technicalNotes !== undefined
+            ? data.technicalNotes
+            : data.observations !== undefined
+            ? data.observations
+            : undefined;
         await prisma.productionOrder.update({
           where: { id: quotation.productionOrder.id },
           data: {
@@ -1855,7 +1879,8 @@ quotationsRouter.put(
                 ? `${syncedTeamName} - ${syncedTotalQty} pcs`
                 : undefined,
             productType: resolvedProductsSummary || undefined,
-            technicalNotes: data.observations !== undefined ? data.observations : undefined,
+            priority: req.user!.role === "ADMIN" && data.priority ? data.priority : undefined,
+            technicalNotes: syncedTechnicalNotes,
             promisedDeliveryDate: data.desiredDeadline ? new Date(data.desiredDeadline) : undefined,
           },
         });
@@ -1888,13 +1913,16 @@ quotationsRouter.put(
           });
         }
 
-        io.emit("op_status_changed", {
+        const opEditEvent = {
           opId: quotation.productionOrder.id,
           opNumber: quotation.productionOrder.opNumber,
-          type: "SHEET_EDITED_BY_SAC",
+          type: req.user!.role === "ADMIN" ? "SHEET_EDITED_BY_ADMIN" : "SHEET_EDITED_BY_SAC",
           updatedBy: req.user!.name,
           modifiedFields,
-        });
+        };
+        io.emit("op_status_changed", opEditEvent);
+        io.emit("batch_moved", opEditEvent);
+        io.emit("op_tracking_updated", opEditEvent);
       }
 
       if (minQtyUpdate.minQtyAuthorizedById && authorizedManagerObj) {
@@ -1921,6 +1949,8 @@ quotationsRouter.put(
         userId: req.user!.id,
         action: isReturnedFromSacToSales
           ? "QUOTATION_SHEET_EDITED_AFTER_SAC_RETURN"
+          : isConvertedToOp && req.user!.role === "ADMIN"
+          ? "ADMIN_OP_SHEET_EDITED"
           : isConvertedToOp
           ? "SAC_QUOTATION_SHEET_UPDATED"
           : "QUOTATION_UPDATED",
@@ -1952,9 +1982,25 @@ quotationsRouter.delete(
   async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       const { id } = req.params;
-      const quotation = await prisma.quotation.findUnique({ where: { id } });
+      const quotation = await prisma.quotation.findUnique({
+        where: { id },
+        include: { productionOrder: { select: { id: true, opNumber: true } } },
+      });
       if (!quotation) {
         res.status(404).json({ error: "Orçamento não encontrado." });
+        return;
+      }
+
+      if (quotation.productionOrder) {
+        if (req.user!.role !== "ADMIN") {
+          res.status(403).json({
+            error: "Acesso negado: Apenas o Administrador pode excluir permanentemente pedidos que já possuem Ordem de Produção (OP).",
+          });
+          return;
+        }
+        res.status(400).json({
+          error: `Este orçamento já foi convertido na OP ${quotation.productionOrder.opNumber}. Utilize a exclusão permanente de OP (DELETE /api/production-orders/${quotation.productionOrder.id}).`,
+        });
         return;
       }
 
@@ -2921,10 +2967,39 @@ quotationsRouter.put(
               sizeGridJson: syncedCompositionJson,
             },
           });
+        } else if (
+          quotation.productionOrder &&
+          Array.isArray(quotation.productionOrder.batches) &&
+          quotation.productionOrder.batches.length > 1
+        ) {
+          await tx.productionOrder.update({
+            where: { id: quotation.productionOrder.id },
+            data: {
+              totalQuantityOrdered: nextTotalQuantity,
+              title: `${quotation.teamName} - ${nextTotalQuantity} pcs`,
+              productType: resolvedSummary || quotation.productionOrder.productType,
+            },
+          });
+          await tx.opBatch.updateMany({
+            where: { productionOrderId: quotation.productionOrder.id },
+            data: { sizeGridJson: null },
+          });
         }
 
         return { savedGroups, allSyncedItems, updatedQuotation };
       });
+
+      if (quotation.productionOrder) {
+        const groupsEvent = {
+          opId: quotation.productionOrder.id,
+          opNumber: quotation.productionOrder.opNumber,
+          type: req.user!.role === "ADMIN" ? "SHEET_EDITED_BY_ADMIN" : "PRODUCTION_GROUPS_UPDATED",
+          updatedBy: req.user!.name,
+        };
+        io.emit("op_status_changed", groupsEvent);
+        io.emit("batch_moved", groupsEvent);
+        io.emit("op_tracking_updated", groupsEvent);
+      }
 
       const modelBalances = computeModelRequirementBalances(modelReqs, txResult.savedGroups);
 

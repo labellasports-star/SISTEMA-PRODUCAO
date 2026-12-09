@@ -130,6 +130,8 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
     socket.on("op_subdivided", handleRealtimeUpdate);
     socket.on("op_batches_renumbered", handleRealtimeUpdate);
     socket.on("user_profile_updated", handleRealtimeUpdate);
+    socket.on("sewing_partners_updated", handleRealtimeUpdate);
+    socket.on("op_deleted", handleRealtimeUpdate);
 
     return () => {
       // Remove apenas os listeners deste painel, preservando a conexão Socket.IO compartilhada
@@ -142,6 +144,8 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
       socket.off("op_subdivided", handleRealtimeUpdate);
       socket.off("op_batches_renumbered", handleRealtimeUpdate);
       socket.off("user_profile_updated", handleRealtimeUpdate);
+      socket.off("sewing_partners_updated", handleRealtimeUpdate);
+      socket.off("op_deleted", handleRealtimeUpdate);
     };
   }, []);
 

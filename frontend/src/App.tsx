@@ -447,14 +447,20 @@ export function App() {
   const [newUserPin, setNewUserPin] = useState("");
   const [userModalError, setUserModalError] = useState("");
 
-  // Modal nova oficina
+  // Modal nova oficina e remoção de oficina (EXCLUSIVO ADMIN)
   const [isSewingModalOpen, setIsSewingModalOpen] = useState(false);
   const [newPartnerName, setNewPartnerName] = useState("");
   const [newPartnerType, setNewPartnerType] = useState<"INTERNAL" | "EXTERNAL">("EXTERNAL");
+  const [newPartnerDoc, setNewPartnerDoc] = useState("");
   const [newPartnerPerson, setNewPartnerPerson] = useState("");
   const [newPartnerPhone, setNewPartnerPhone] = useState("");
+  const [newPartnerAddress, setNewPartnerAddress] = useState("");
   const [newPartnerPrice, setNewPartnerPrice] = useState("4.50");
   const [sewingModalError, setSewingModalError] = useState("");
+  const [deletingPartner, setDeletingPartner] = useState<SewingPartner | null>(null);
+  const [deletePartnerError, setDeletePartnerError] = useState("");
+  const [isDeletingPartner, setIsDeletingPartner] = useState(false);
+  const [sewingFeedbackMsg, setSewingFeedbackMsg] = useState("");
 
   // Teste de PIN
   const [testPinInput, setTestPinInput] = useState("");
@@ -860,19 +866,48 @@ export function App() {
     setSewingModalError("");
     try {
       await api.createSewingPartner({
-        name: newPartnerName,
+        name: newPartnerName.trim(),
         type: newPartnerType,
-        contactPerson: newPartnerPerson,
-        phone: newPartnerPhone,
+        documentNumber: newPartnerDoc.trim() || undefined,
+        contactPerson: newPartnerPerson.trim() || undefined,
+        phone: newPartnerPhone.trim() || undefined,
+        address: newPartnerAddress.trim() || undefined,
         basePricePerPc: parseFloat(newPartnerPrice) || 0,
       });
       setIsSewingModalOpen(false);
       setNewPartnerName("");
+      setNewPartnerDoc("");
       setNewPartnerPerson("");
       setNewPartnerPhone("");
+      setNewPartnerAddress("");
+      setNewPartnerPrice("4.50");
+      setSewingFeedbackMsg("Oficina de costura cadastrada com sucesso.");
+      setTimeout(() => setSewingFeedbackMsg(""), 5000);
       await loadData();
     } catch (err: any) {
       setSewingModalError(err.message || "Erro ao cadastrar oficina.");
+    }
+  };
+
+  const handleOpenDeleteSewingPartner = (partner: SewingPartner) => {
+    setDeletingPartner(partner);
+    setDeletePartnerError("");
+  };
+
+  const handleConfirmDeleteSewingPartner = async () => {
+    if (!deletingPartner) return;
+    setDeletePartnerError("");
+    setIsDeletingPartner(true);
+    try {
+      const res = await api.deleteSewingPartner(deletingPartner.id);
+      setDeletingPartner(null);
+      setSewingFeedbackMsg(res.message || "Oficina removida com sucesso.");
+      setTimeout(() => setSewingFeedbackMsg(""), 6000);
+      await loadData();
+    } catch (err: any) {
+      setDeletePartnerError(err.message || "Erro ao remover oficina de costura.");
+    } finally {
+      setIsDeletingPartner(false);
     }
   };
 
@@ -2054,47 +2089,113 @@ export function App() {
                   Gerenciamento de células internas e parceiros terceirizados com valor por peça e rastreio.
                 </p>
               </div>
-              <button
-                onClick={() => setIsSewingModalOpen(true)}
-                className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-sky-600/30 hover:bg-sky-500 transition"
+              {currentUser?.role === "ADMIN" && (
+                <button
+                  type="button"
+                  data-testid="btn-new-sewing-partner"
+                  onClick={() => {
+                    setSewingModalError("");
+                    setIsSewingModalOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-sky-600/30 hover:bg-sky-500 transition"
+                >
+                  <Plus className="h-4 w-4" />
+                  Nova Oficina
+                </button>
+              )}
+            </div>
+
+            {sewingFeedbackMsg && (
+              <div
+                data-testid="sewing-feedback-banner"
+                className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-4 py-3 text-xs text-emerald-300 flex items-center gap-2"
               >
-                <Plus className="h-4 w-4" />
-                Nova Oficina
-              </button>
-            </div>
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                <span>{sewingFeedbackMsg}</span>
+              </div>
+            )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {sewingPartners.map((p) => (
-                <div key={p.id} className="rounded-xl bg-slate-900 border border-slate-800 p-5 shadow-lg">
-                  <div className="flex items-start justify-between">
-                    <span
-                      className={`rounded px-2 py-0.5 text-[10px] font-bold ${
-                        p.type === "INTERNAL"
-                          ? "bg-sky-500/20 text-sky-400 border border-sky-500/30"
-                          : "bg-indigo-500/20 text-indigo-400 border border-indigo-500/30"
-                      }`}
+            {sewingPartners.length === 0 ? (
+              <div className="rounded-xl bg-slate-900 border border-slate-800 p-8 text-center text-sm text-slate-400">
+                Nenhuma oficina de costura ativa cadastrada.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {sewingPartners.map((p) => {
+                  const totalDispatches = Math.max(
+                    p._count?.dispatches || 0,
+                    p._count?.dispatchManifests || 0
+                  );
+                  return (
+                    <div
+                      key={p.id}
+                      data-testid={`sewing-partner-card-${p.id}`}
+                      className="rounded-xl bg-slate-900 border border-slate-800 p-5 shadow-lg flex flex-col justify-between"
                     >
-                      {p.type === "INTERNAL" ? "Célula Interna" : "Oficina Terceirizada"}
-                    </span>
-                    <span className="text-emerald-400 font-bold text-sm">
-                      R$ {p.basePricePerPc.toFixed(2)} / pc
-                    </span>
-                  </div>
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <span
+                            className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                              p.type === "INTERNAL"
+                                ? "bg-sky-500/20 text-sky-400 border border-sky-500/30"
+                                : "bg-indigo-500/20 text-indigo-400 border border-indigo-500/30"
+                            }`}
+                          >
+                            {p.type === "INTERNAL" ? "Célula Interna" : "Oficina Terceirizada"}
+                          </span>
+                          <span className="text-emerald-400 font-bold text-sm">
+                            R$ {Number(p.basePricePerPc || 0).toFixed(2)} / pc
+                          </span>
+                        </div>
 
-                  <h3 className="mt-3 text-base font-bold text-white">{p.name}</h3>
-                  <div className="mt-2 space-y-1 text-xs text-slate-400">
-                    {p.contactPerson && <p>Contato: <span className="text-slate-300">{p.contactPerson}</span></p>}
-                    {p.phone && <p>Telefone: <span className="text-slate-300">{p.phone}</span></p>}
-                    {p.address && <p>Endereço: <span className="text-slate-300">{p.address}</span></p>}
-                  </div>
+                        <h3 className="mt-3 text-base font-bold text-white">{p.name}</h3>
+                        <div className="mt-2 space-y-1 text-xs text-slate-400">
+                          {p.documentNumber && (
+                            <p>
+                              CNPJ/CPF: <span className="text-slate-300">{p.documentNumber}</span>
+                            </p>
+                          )}
+                          {p.contactPerson && (
+                            <p>
+                              Contato: <span className="text-slate-300">{p.contactPerson}</span>
+                            </p>
+                          )}
+                          {p.phone && (
+                            <p>
+                              Telefone: <span className="text-slate-300">{p.phone}</span>
+                            </p>
+                          )}
+                          {p.address && (
+                            <p>
+                              Endereço: <span className="text-slate-300">{p.address}</span>
+                            </p>
+                          )}
+                        </div>
+                      </div>
 
-                  <div className="mt-4 pt-3 border-t border-slate-800 flex justify-between text-xs text-slate-400">
-                    <span>Remessas Realizadas:</span>
-                    <strong className="text-white">{p._count?.dispatches || 0}</strong>
-                  </div>
-                </div>
-              ))}
-            </div>
+                      <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-400">
+                        <div>
+                          <span>Remessas: </span>
+                          <strong className="text-white">{totalDispatches}</strong>
+                        </div>
+                        {currentUser?.role === "ADMIN" && (
+                          <button
+                            type="button"
+                            data-testid={`btn-delete-sewing-partner-${p.id}`}
+                            onClick={() => handleOpenDeleteSewingPartner(p)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-rose-500/10 hover:bg-rose-600 border border-rose-500/30 px-2.5 py-1 text-[11px] font-semibold text-rose-300 hover:text-white transition"
+                            title="Remover oficina de costura (Exclusivo Administrador)"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Remover
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -2403,9 +2504,12 @@ export function App() {
         </div>
       )}
 
-      {/* MODAL CRIAR OFICINA DE COSTURA */}
-      {isSewingModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+      {/* MODAL CRIAR OFICINA DE COSTURA (EXCLUSIVO ADMIN) */}
+      {isSewingModalOpen && currentUser?.role === "ADMIN" && (
+        <div
+          data-testid="modal-create-sewing-partner"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+        >
           <div className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-2xl">
             <h3 className="text-lg font-bold text-white mb-4">Cadastrar Oficina de Costura</h3>
             {sewingModalError && (
@@ -2415,10 +2519,11 @@ export function App() {
             )}
             <form onSubmit={handleCreateSewingPartner} className="space-y-3">
               <div>
-                <label className="text-xs text-slate-300 font-medium">Nome da Oficina / Célula</label>
+                <label className="text-xs text-slate-300 font-medium">Nome da Oficina / Célula *</label>
                 <input
                   type="text"
                   required
+                  data-testid="input-sewing-name"
                   value={newPartnerName}
                   onChange={(e) => setNewPartnerName(e.target.value)}
                   className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
@@ -2430,6 +2535,7 @@ export function App() {
                 <div>
                   <label className="text-xs text-slate-300 font-medium">Tipo</label>
                   <select
+                    data-testid="select-sewing-type"
                     value={newPartnerType}
                     onChange={(e) => setNewPartnerType(e.target.value as any)}
                     className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
@@ -2443,7 +2549,9 @@ export function App() {
                   <input
                     type="number"
                     step="0.01"
+                    min="0"
                     required
+                    data-testid="input-sewing-price"
                     value={newPartnerPrice}
                     onChange={(e) => setNewPartnerPrice(e.target.value)}
                     className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
@@ -2456,6 +2564,7 @@ export function App() {
                   <label className="text-xs text-slate-300 font-medium">Responsável / Contato</label>
                   <input
                     type="text"
+                    data-testid="input-sewing-person"
                     value={newPartnerPerson}
                     onChange={(e) => setNewPartnerPerson(e.target.value)}
                     className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
@@ -2465,9 +2574,35 @@ export function App() {
                   <label className="text-xs text-slate-300 font-medium">Telefone</label>
                   <input
                     type="text"
+                    data-testid="input-sewing-phone"
                     value={newPartnerPhone}
                     onChange={(e) => setNewPartnerPhone(e.target.value)}
                     className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs text-slate-300 font-medium">CNPJ / CPF (opcional)</label>
+                  <input
+                    type="text"
+                    data-testid="input-sewing-doc"
+                    value={newPartnerDoc}
+                    onChange={(e) => setNewPartnerDoc(e.target.value)}
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                    placeholder="00.000.000/0001-00"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-slate-300 font-medium">Endereço (opcional)</label>
+                  <input
+                    type="text"
+                    data-testid="input-sewing-address"
+                    value={newPartnerAddress}
+                    onChange={(e) => setNewPartnerAddress(e.target.value)}
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                    placeholder="Rua, nº, bairro"
                   />
                 </div>
               </div>
@@ -2482,12 +2617,77 @@ export function App() {
                 </button>
                 <button
                   type="submit"
+                  data-testid="btn-submit-sewing-partner"
                   className="rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 transition shadow-lg shadow-sky-600/30"
                 >
                   Salvar Oficina
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CONFIRMAR REMOÇÃO DE OFICINA DE COSTURA (EXCLUSIVO ADMIN) */}
+      {deletingPartner && currentUser?.role === "ADMIN" && (
+        <div
+          data-testid="modal-confirm-delete-sewing-partner"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-rose-500/40 p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-500/20 border border-rose-500/30 text-rose-400 shrink-0">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-white">Remover Oficina de Costura</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Confirme a remoção de <strong className="text-white">{deletingPartner.name}</strong>.
+                </p>
+              </div>
+            </div>
+
+            {Math.max(
+              deletingPartner._count?.dispatches || 0,
+              deletingPartner._count?.dispatchManifests || 0
+            ) > 0 ? (
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-200 leading-relaxed">
+                Esta oficina possui romaneios/remessas históricos vinculados a OPs existentes. Ela será{" "}
+                <strong>removida da lista ativa e do despache</strong>, preservando o histórico dos romaneios já emitidos.
+              </div>
+            ) : (
+              <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-200 leading-relaxed">
+                Esta oficina não possui remessas vinculadas e será{" "}
+                <strong>excluída permanentemente</strong> do sistema.
+              </div>
+            )}
+
+            {deletePartnerError && (
+              <div className="rounded-lg bg-rose-500/15 p-3 text-xs text-rose-300 border border-rose-500/30">
+                {deletePartnerError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={isDeletingPartner}
+                onClick={() => setDeletingPartner(null)}
+                className="rounded-lg bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700 transition"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingPartner}
+                data-testid="btn-confirm-delete-sewing-partner"
+                onClick={handleConfirmDeleteSewingPartner}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-60 px-4 py-2 text-xs font-bold text-white transition"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {isDeletingPartner ? "Removendo..." : "Confirmar Remoção"}
+              </button>
+            </div>
           </div>
         </div>
       )}

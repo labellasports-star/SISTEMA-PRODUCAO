@@ -58,6 +58,8 @@ export function QuotationEditModal({
   const [structuredTotalPieces, setStructuredTotalPieces] = useState(0);
   const [sacRejectionReason, setSacRejectionReason] = useState<string | null>(null);
   const [opNumberLabel, setOpNumberLabel] = useState<string | null>(null);
+  const [opPriority, setOpPriority] = useState<"BAIXA" | "NORMAL" | "ALTA" | "URGENTE">("NORMAL");
+  const [technicalNotes, setTechnicalNotes] = useState("");
 
   const [catalogProducts, setCatalogProducts] = useState<any[]>([]);
   const [models, setModels] = useState<ModelagemForm[]>([]);
@@ -78,6 +80,7 @@ export function QuotationEditModal({
   const allocGradeKey = () => ++nextGradeKey.current;
 
   const isOperator = currentUser?.role === "OPERADOR";
+  const isAdmin = currentUser?.role === "ADMIN";
 
   // Carregar dados da cotação e catálogos ao abrir
   useEffect(() => {
@@ -123,6 +126,8 @@ export function QuotationEditModal({
             : null
         );
         setOpNumberLabel(quotation.productionOrder?.opNumber || null);
+        setOpPriority((quotation.productionOrder?.priority as any) || "NORMAL");
+        setTechnicalNotes(quotation.productionOrder?.technicalNotes || "");
 
         setManagerPin("");
         setSelectedManagerId(quotation.minQtyAuthorizedById || "");
@@ -240,12 +245,16 @@ export function QuotationEditModal({
         teamName,
         desiredDeadline: desiredDeadline ? new Date(desiredDeadline).toISOString() : undefined,
         observations,
+        technicalNotes: isAdmin && opNumberLabel ? technicalNotes : undefined,
+        priority: isAdmin && opNumberLabel ? opPriority : undefined,
         briefingText,
         attachments: newAttachmentsData.length > 0 ? newAttachmentsData : undefined,
         managerPin: managerPin.trim() || undefined,
         managerId: selectedManagerId || undefined,
         notes: sacRejectionReason
           ? `Ficha corrigida após retorno do SAC Interno por ${currentUser?.name || "Comercial"}.`
+          : isAdmin && opNumberLabel
+          ? `Ficha da OP ${opNumberLabel} editada pelo Administrador ${currentUser?.name || "Admin"}.`
           : `Ficha conferida e editada por ${currentUser?.name || "Operador SAC"}.`,
       };
 
@@ -271,7 +280,10 @@ export function QuotationEditModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+    <div
+      data-testid="quotation-edit-modal"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+    >
       <div className="w-full max-w-3xl rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between mb-4 border-b border-slate-800 pb-3">
           <h3 className="text-lg font-bold text-white flex items-center gap-2">
@@ -279,6 +291,8 @@ export function QuotationEditModal({
             {contextLabel ||
               (sacRejectionReason
                 ? `Editar Ficha Devolvida pelo SAC${opNumberLabel ? ` (${opNumberLabel})` : ""}`
+                : isAdmin && opNumberLabel
+                ? `Editar Ficha da OP — Administrador (${opNumberLabel})`
                 : "Editar Ficha da OP — SAC Interno")}
           </h3>
           <button
@@ -389,6 +403,36 @@ export function QuotationEditModal({
                 />
               </div>
             </div>
+
+            {isAdmin && opNumberLabel && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl bg-amber-500/10 border border-amber-500/30 p-3.5">
+                <div>
+                  <label className="text-xs text-amber-200 font-semibold">Prioridade da OP (Administrador)</label>
+                  <select
+                    data-testid="select-admin-op-priority"
+                    value={opPriority}
+                    onChange={(e) => setOpPriority(e.target.value as any)}
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                  >
+                    <option value="BAIXA">BAIXA</option>
+                    <option value="NORMAL">NORMAL</option>
+                    <option value="ALTA">ALTA</option>
+                    <option value="URGENTE">URGENTE</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs text-amber-200 font-semibold">Observações Técnicas da OP</label>
+                  <input
+                    type="text"
+                    data-testid="input-admin-op-technical-notes"
+                    value={technicalNotes}
+                    onChange={(e) => setTechnicalNotes(e.target.value)}
+                    placeholder="Instruções técnicas diretas na ficha da OP..."
+                    className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
 
             {/* EDITOR DE MODELAGENS OU AVISO DE GRUPOS ESTRUTURADOS (PRESERVANDO VÍNCULOS COR/ARTE) */}
             {hasStructuredGroups ? (

@@ -22,6 +22,8 @@ import {
   ArrowUpRight,
   Sparkles,
   Printer,
+  Edit,
+  Trash2,
 } from "lucide-react";
 import { api } from "../services/api.js";
 import { getSocket } from "../services/socket.js";
@@ -137,6 +139,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
   const [sheetOpId, setSheetOpId] = useState<string | null>(null);
+  const [sheetInitialAction, setSheetInitialAction] = useState<"view" | "edit" | "delete" | null>(null);
   const [printOpId, setPrintOpId] = useState<string | null>(null);
 
   // Filtros de busca no pipeline
@@ -179,12 +182,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     socket.on("batch_split", handleLiveUpdate);
     socket.on("op_subdivided", handleLiveUpdate);
     socket.on("op_batches_renumbered", handleLiveUpdate);
+    socket.on("op_status_changed", handleLiveUpdate);
+    socket.on("op_deleted", handleLiveUpdate);
     return () => {
       socket.off("op_tracking_updated", handleLiveUpdate);
       socket.off("batch_moved", handleLiveUpdate);
       socket.off("batch_split", handleLiveUpdate);
       socket.off("op_subdivided", handleLiveUpdate);
       socket.off("op_batches_renumbered", handleLiveUpdate);
+      socket.off("op_status_changed", handleLiveUpdate);
+      socket.off("op_deleted", handleLiveUpdate);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [period]);
@@ -1067,6 +1074,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
+                                      setSheetInitialAction("view");
                                       setSheetOpId(op.id);
                                     }}
                                     className="inline-flex items-center gap-1 rounded-lg bg-sky-950 hover:bg-sky-900 border border-sky-800 px-2.5 py-1 text-[11px] font-semibold text-sky-300 transition"
@@ -1074,6 +1082,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     <Eye className="h-3.5 w-3.5" />
                                     Ficha Universal
                                   </button>
+                                  {currentUser?.role === "ADMIN" && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setSheetInitialAction("edit");
+                                          setSheetOpId(op.id);
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded-lg bg-amber-600/20 hover:bg-amber-600 border border-amber-500/40 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:text-white transition"
+                                      >
+                                        <Edit className="h-3.5 w-3.5" />
+                                        Editar OP
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setSheetInitialAction("delete");
+                                          setSheetOpId(op.id);
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded-lg bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 px-2.5 py-1 text-[11px] font-semibold text-rose-300 hover:text-white transition"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                        Excluir OP
+                                      </button>
+                                    </>
+                                  )}
                                   {(op as any).canPrintSheet && (
                                     <button
                                       type="button"
@@ -1166,6 +1202,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <th className="py-2 px-3">Lead Time Fabril</th>
                   <th className="py-2 px-3">Data de Conclusão</th>
                   <th className="py-2 px-3">Romaneio de Entrega</th>
+                  {currentUser?.role === "ADMIN" && <th className="py-2 px-3 text-right">Ações Admin</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
@@ -1196,6 +1233,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <td className="py-2.5 px-3 font-mono text-sky-400">
                       {item.deliveryManifestNumber || "Direto / Balcão"}
                     </td>
+                    {currentUser?.role === "ADMIN" && (
+                      <td className="py-2.5 px-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSheetInitialAction("edit");
+                              setSheetOpId(item.id);
+                            }}
+                            className="inline-flex items-center gap-1 rounded bg-amber-600/20 hover:bg-amber-600 border border-amber-500/40 px-2 py-1 text-[10px] font-semibold text-amber-300 hover:text-white transition"
+                            title="Editar OP concluída (Exclusivo Administrador)"
+                          >
+                            <Edit className="h-3 w-3" />
+                            Editar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSheetInitialAction("delete");
+                              setSheetOpId(item.id);
+                            }}
+                            className="inline-flex items-center gap-1 rounded bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 px-2 py-1 text-[10px] font-semibold text-rose-300 hover:text-white transition"
+                            title="Excluir OP permanentemente (Exclusivo Administrador)"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Excluir
+                          </button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -1211,9 +1278,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* MODAIS DE FICHA UNIVERSAL E IMPRESSÃO A4 DA OP */}
       <UniversalOrderSheetModal
         isOpen={Boolean(sheetOpId)}
-        onClose={() => setSheetOpId(null)}
+        onClose={() => {
+          setSheetOpId(null);
+          setSheetInitialAction(null);
+        }}
         opId={sheetOpId || undefined}
         currentUser={currentUser}
+        initialAction={sheetInitialAction}
+        onOrderUpdated={() => loadDashboardData(period, true)}
+        onOrderDeleted={() => loadDashboardData(period, true)}
       />
 
       <OpPrintSheetModal

@@ -25,11 +25,12 @@ import {
   validateSplitAllocations,
   validateSubdivisionAllocations,
 } from "../utils/batchComposition.js";
+import { permanentlyDeleteProductionOrder } from "../utils/permanentOrderDelete.js";
 import { io } from "../server.js";
 
 export const batchesRouter = Router();
 
-batchesRouter.use(["/production-orders", "/batches"], authenticateToken);
+batchesRouter.use(["/production-orders", "/production/orders", "/batches"], authenticateToken);
 
 const createBatchSchema = z.object({
   quantity: z.number().int().min(1, "A quantidade do lote deve ser no mínimo 1 peça."),
@@ -813,6 +814,210 @@ batchesRouter.post(
       }
       console.error("Erro ao desmembrar OP:", err);
       return res.status(500).json({ error: err.message || "Erro interno ao desmembrar OP." });
+    }
+  }
+);
+
+const adminUpdateOpSchema = z.object({
+  title: z.string().trim().min(2, "Título da OP deve ter ao menos 2 caracteres.").optional(),
+  productType: z.string().trim().min(1).optional(),
+  priority: z.enum(["BAIXA", "NORMAL", "ALTA", "URGENTE"]).optional(),
+  promisedDeliveryDate: z.string().optional().nullable(),
+  technicalNotes: z.string().optional().nullable(),
+  customer: z
+    .object({
+      companyName: z.string().trim().min(1).optional(),
+      contactName: z.string().trim().min(1).optional(),
+      phone: z.string().trim().min(1).optional(),
+      email: z.string().trim().optional().nullable(),
+    })
+    .optional(),
+});
+
+// -----------------------------------------------------------------------------
+// PUT /api/production-orders/:opId (alias: /api/production/orders/:opId)
+// Edição administrativa direta da ficha da OP em QUALQUER setor (EXCLUSIVO ADMIN)
+// -----------------------------------------------------------------------------
+batchesRouter.put(
+  ["/production-orders/:opId", "/production/orders/:opId"],
+  requireRole("ADMIN"),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { opId } = req.params;
+      const parseResult = adminUpdateOpSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        return res.status(400).json({ error: parseResult.error.errors[0].message });
+      }
+
+      const op = await prisma.productionOrder.findFirst({
+        where: { OR: [{ id: opId }, { opNumber: opId }] },
+        include: {
+          customer: true,
+          quotation: true,
+          batches: { include: { currentSector: true } },
+        },
+      });
+
+      if (!op) {
+        return res.status(404).json({ error: "Ordem de Produção não encontrada." });
+      }
+
+      const data = parseResult.data;
+      const parsedDate =
+        data.promisedDeliveryDate === undefined
+          ? undefined
+          : data.promisedDeliveryDate && data.promisedDeliveryDate.trim()
+          ? new Date(data.promisedDeliveryDate)
+          : null;
+
+      if (parsedDate && Number.isNaN(parsedDate.getTime())) {
+        return res.status(400).json({ error: "Data de prazo de entrega inválida." });
+      }
+
+      const updatedOp = await prisma.$transaction(async (tx) => {
+        if (data.customer && op.customerId) {
+          await tx.customer.update({
+            where: { id: op.customerId },
+            data: {
+              companyName: data.customer.companyName ?? undefined,
+              contactName: data.customer.contactName ?? undefined,
+              phone: data.customer.phone ?? undefined,
+              email:
+                data.customer.email !== undefined
+                  ? data.customer.email && data.customer.email.trim()
+                    ? data.customer.email.trim()
+                    : null
+                  : undefined,
+            },
+          });
+        }
+
+        const nextOp = await tx.productionOrder.update({
+          where: { id: op.id },
+          data: {
+            title: data.title ?? undefined,
+            productType: data.productType ?? undefined,
+            priority: data.priority ?? undefined,
+            promisedDeliveryDate: parsedDate,
+            technicalNotes:
+              data.technicalNotes !== undefined ? data.technicalNotes || null : undefined,
+          },
+          include: {
+            customer: true,
+            batches: { include: { currentSector: true } },
+          },
+        });
+
+        if (op.quotationId) {
+          await tx.quotation.update({
+            where: { id: op.quotationId },
+            data: {
+              desiredDeadline: parsedDate === null ? null : parsedDate,
+              observations:
+                data.technicalNotes !== undefined ? data.technicalNotes || null : undefined,
+              timeline: {
+                create: {
+                  fromStatus: op.quotation?.status || "CONVERTIDA_VENDA",
+                  toStatus: op.quotation?.status || "CONVERTIDA_VENDA",
+                  userId: req.user!.id,
+                  notes: `Ficha da OP ${op.opNumber} editada pelo Administrador ${req.user!.name}.`,
+                },
+              },
+            },
+          });
+        }
+
+        return nextOp;
+      });
+
+      await logAudit({
+        userId: req.user!.id,
+        action: "ADMIN_OP_UPDATED",
+        entityName: "ProductionOrder",
+        entityId: op.id,
+        oldValues: {
+          opNumber: op.opNumber,
+          title: op.title,
+          productType: op.productType,
+          priority: op.priority,
+          promisedDeliveryDate: op.promisedDeliveryDate,
+          technicalNotes: op.technicalNotes,
+        },
+        newValues: {
+          opNumber: updatedOp.opNumber,
+          title: updatedOp.title,
+          productType: updatedOp.productType,
+          priority: updatedOp.priority,
+          promisedDeliveryDate: updatedOp.promisedDeliveryDate,
+          technicalNotes: updatedOp.technicalNotes,
+          updatedBy: req.user!.name,
+        },
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+      });
+
+      const rtPayload = {
+        opId: updatedOp.id,
+        opNumber: updatedOp.opNumber,
+        type: "SHEET_EDITED_BY_ADMIN",
+        updatedBy: req.user!.name,
+      };
+      io.emit("op_status_changed", rtPayload);
+      io.emit("batch_moved", rtPayload);
+      io.emit("op_tracking_updated", rtPayload);
+
+      return res.json({
+        success: true,
+        message: `Ficha da OP ${updatedOp.opNumber} atualizada com sucesso.`,
+        productionOrder: updatedOp,
+      });
+    } catch (err: any) {
+      console.error("Erro ao atualizar OP como administrador:", err);
+      return res.status(500).json({ error: "Erro interno ao atualizar a Ordem de Produção." });
+    }
+  }
+);
+
+// -----------------------------------------------------------------------------
+// DELETE /api/production-orders/:opId (alias: /api/production/orders/:opId)
+// Exclusão PERMANENTE de qualquer OP independente do setor (EXCLUSIVO ADMIN)
+// -----------------------------------------------------------------------------
+batchesRouter.delete(
+  ["/production-orders/:opId", "/production/orders/:opId"],
+  requireRole("ADMIN"),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { opId } = req.params;
+      const reason =
+        typeof req.body?.reason === "string" && req.body.reason.trim()
+          ? req.body.reason.trim()
+          : null;
+
+      const result = await permanentlyDeleteProductionOrder({
+        opIdOrNumber: opId,
+        adminUser: {
+          id: req.user!.id,
+          name: req.user!.name,
+          role: req.user!.role,
+        },
+        reason,
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+      });
+
+      if (!result) {
+        return res.status(404).json({ error: "Ordem de Produção não encontrada." });
+      }
+
+      return res.json({
+        success: true,
+        permanentlyDeleted: true,
+        message: `OP ${result.opNumber} excluída permanentemente do sistema.`,
+        ...result,
+      });
+    } catch (err: any) {
+      console.error("Erro ao excluir OP permanentemente:", err);
+      return res.status(500).json({ error: "Erro interno ao excluir permanentemente a Ordem de Produção." });
     }
   }
 );

@@ -17,6 +17,8 @@ import {
   GitBranch,
   Package,
   History,
+  Edit,
+  Trash2,
 } from "lucide-react";
 import { api } from "../services/api.js";
 import { getSocket } from "../services/socket.js";
@@ -202,6 +204,7 @@ export function WorkflowTrackingPanel({ currentUser }: { currentUser: User }) {
 
   // Modais condicionais (apenas para OPs permitidas pelas regras existentes)
   const [sheetOpId, setSheetOpId] = useState<string | null>(null);
+  const [sheetInitialAction, setSheetInitialAction] = useState<"view" | "edit" | "delete" | null>(null);
   const [printOpId, setPrintOpId] = useState<string | null>(null);
   const [printBatchId, setPrintBatchId] = useState<string | null>(null);
 
@@ -288,6 +291,8 @@ export function WorkflowTrackingPanel({ currentUser }: { currentUser: User }) {
     socket.on("op_batches_renumbered", handleTrackingUpdate);
     socket.on("batch_started", handleTrackingUpdate);
     socket.on("batch_moved", handleTrackingUpdate);
+    socket.on("op_status_changed", handleTrackingUpdate);
+    socket.on("op_deleted", handleTrackingUpdate);
     socket.on("user_profile_updated", handleSilentRefresh);
 
     return () => {
@@ -299,6 +304,8 @@ export function WorkflowTrackingPanel({ currentUser }: { currentUser: User }) {
       socket.off("op_batches_renumbered", handleTrackingUpdate);
       socket.off("batch_started", handleTrackingUpdate);
       socket.off("batch_moved", handleTrackingUpdate);
+      socket.off("op_status_changed", handleTrackingUpdate);
+      socket.off("op_deleted", handleTrackingUpdate);
       socket.off("user_profile_updated", handleSilentRefresh);
     };
   }, [fetchTracking]);
@@ -772,7 +779,10 @@ export function WorkflowTrackingPanel({ currentUser }: { currentUser: User }) {
                               {op.canOpenFullSheet && (
                                 <button
                                   type="button"
-                                  onClick={() => setSheetOpId(op.id)}
+                                  onClick={() => {
+                                    setSheetInitialAction("view");
+                                    setSheetOpId(op.id);
+                                  }}
                                   data-testid={`tracking-btn-sheet-${op.opNumber}`}
                                   className="inline-flex items-center gap-1 rounded-lg bg-sky-950 hover:bg-sky-900 border border-sky-800 px-2.5 py-1.5 text-[11px] font-semibold text-sky-300 transition"
                                   title="Abrir Ficha Universal da OP"
@@ -780,6 +790,36 @@ export function WorkflowTrackingPanel({ currentUser }: { currentUser: User }) {
                                   <Eye className="h-3.5 w-3.5" />
                                   Ficha
                                 </button>
+                              )}
+                              {currentUser?.role === "ADMIN" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSheetInitialAction("edit");
+                                      setSheetOpId(op.id);
+                                    }}
+                                    data-testid={`tracking-btn-edit-${op.opNumber}`}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-amber-600/20 hover:bg-amber-600 border border-amber-500/40 px-2 py-1.5 text-[11px] font-semibold text-amber-300 hover:text-white transition"
+                                    title="Editar Ficha da OP em qualquer setor (Exclusivo Administrador)"
+                                  >
+                                    <Edit className="h-3.5 w-3.5" />
+                                    Editar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSheetInitialAction("delete");
+                                      setSheetOpId(op.id);
+                                    }}
+                                    data-testid={`tracking-btn-delete-${op.opNumber}`}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-rose-600/20 hover:bg-rose-600 border border-rose-500/40 px-2 py-1.5 text-[11px] font-semibold text-rose-300 hover:text-white transition"
+                                    title="Excluir OP permanentemente (Exclusivo Administrador)"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    Excluir
+                                  </button>
+                                </>
                               )}
                               {op.canPrintSheet && (
                                 <button
@@ -975,9 +1015,15 @@ export function WorkflowTrackingPanel({ currentUser }: { currentUser: User }) {
       {/* MODAL FICHA UNIVERSAL (ABRE APENAS QUANDO op.canOpenFullSheet === true) */}
       <UniversalOrderSheetModal
         isOpen={Boolean(sheetOpId)}
-        onClose={() => setSheetOpId(null)}
+        onClose={() => {
+          setSheetOpId(null);
+          setSheetInitialAction(null);
+        }}
         opId={sheetOpId || undefined}
         currentUser={currentUser}
+        initialAction={sheetInitialAction}
+        onOrderUpdated={() => fetchTracking(true)}
+        onOrderDeleted={() => fetchTracking(true)}
       />
 
       {/* MODAL DE IMPRESSÃO A4 (ABRE APENAS QUANDO op.canPrintSheet === true) */}

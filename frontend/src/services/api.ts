@@ -651,12 +651,43 @@ export const api = {
       method: "DELETE",
     }),
 
-  // Sewing
-  getSewingPartners: () => request<any[]>("/sewing-partners"),
+  // Sewing (Adicionar/Editar/Remover exclusivo ADMIN)
+  getSewingPartners: (includeInactive = false) =>
+    request<any[]>(`/sewing-partners${includeInactive ? "?includeInactive=true" : ""}`),
   createSewingPartner: (partnerData: any) =>
     request<any>("/sewing-partners", {
       method: "POST",
       body: JSON.stringify(partnerData),
+    }),
+  updateSewingPartner: (id: string, partnerData: any) =>
+    request<any>(`/sewing-partners/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(partnerData),
+    }),
+  deleteSewingPartner: (id: string) =>
+    request<{ success: boolean; deleted: boolean; deactivated: boolean; id: string; message: string }>(
+      `/sewing-partners/${id}`,
+      {
+        method: "DELETE",
+      }
+    ),
+
+  // Administração de Ordens de Produção (Exclusivo ADMIN)
+  updateProductionOrder: (opId: string, data: any) =>
+    request<any>(`/production-orders/${opId}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+  deleteProductionOrder: (opId: string, reason?: string) =>
+    request<{
+      success: boolean;
+      permanentlyDeleted: boolean;
+      opId: string;
+      opNumber: string;
+      message: string;
+    }>(`/production-orders/${opId}`, {
+      method: "DELETE",
+      body: JSON.stringify({ reason: reason || undefined }),
     }),
 
   // Audit Logs
