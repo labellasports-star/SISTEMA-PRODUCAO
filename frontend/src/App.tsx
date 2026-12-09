@@ -32,6 +32,8 @@ import {
   Check,
   User as UserIcon,
   Shirt,
+  Menu,
+  X,
 } from "lucide-react";
 import {
   api,
@@ -483,6 +485,9 @@ export function App() {
   const [deleteUserError, setDeleteUserError] = useState("");
   const [isDeletingUser, setIsDeletingUser] = useState(false);
 
+  // Menu hambúrguer lateral esquerdo de navegação de setores
+  const [isNavMenuOpen, setIsNavMenuOpen] = useState(false);
+
   const toggleSectorSelection = (
     sectorId: string,
     setter: React.Dispatch<React.SetStateAction<string[]>>
@@ -528,6 +533,20 @@ export function App() {
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [isUserMenuOpen]);
+
+  // Fechar menu hambúrguer lateral ao pressionar Escape
+  useEffect(() => {
+    if (!isNavMenuOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsNavMenuOpen(false);
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isNavMenuOpen]);
 
   const handleSelectTheme = async (nextTheme: "DARK" | "LIGHT") => {
     if (isSavingTheme) return;
@@ -1180,28 +1199,263 @@ export function App() {
     );
   }
 
-  // TELA LOGADA COM NAVEGAÇÃO E PAINÉIS
+  // Definição estruturada das seções do menu lateral hambúrguer (filtradas por RBAC)
+  const navSections: Array<{
+    title: string;
+    items: Array<{
+      id: TabType;
+      label: string;
+      icon: React.ReactNode;
+      badge?: number;
+      testId?: string;
+      activeClass: string;
+    }>;
+  }> = [
+    {
+      title: "Acompanhamento & Gestão",
+      items: [
+        {
+          id: "dashboard",
+          label: "Dashboard Geral",
+          icon: <TrendingUp className="h-4 w-4 text-amber-400 shrink-0" />,
+          activeClass: "bg-amber-500/15 border-amber-400/50 text-amber-300",
+        },
+        {
+          id: "tracking",
+          label: "Fluxo de Trabalho & Rastreio",
+          icon: <MapPin className="h-4 w-4 text-cyan-400 shrink-0" />,
+          testId: "tab-workflow-tracking",
+          activeClass: "bg-cyan-500/15 border-cyan-400/50 text-cyan-300",
+        },
+      ],
+    },
+    {
+      title: "Comercial, Arte & SAC (01–04)",
+      items: [
+        {
+          id: "prevenda",
+          label: "01. Pré-Venda (Kanban)",
+          icon: <Kanban className="h-4 w-4 text-sky-400 shrink-0" />,
+          activeClass: "bg-sky-500/15 border-sky-400/50 text-sky-300",
+        },
+        {
+          id: "design",
+          label: "02. Designer / Arte",
+          icon: <Palette className="h-4 w-4 text-pink-400 shrink-0" />,
+          activeClass: "bg-pink-500/15 border-pink-400/50 text-pink-300",
+        },
+        {
+          id: "vendas",
+          label: "03. Vendas & OP",
+          icon: <ShoppingBag className="h-4 w-4 text-emerald-400 shrink-0" />,
+          activeClass: "bg-emerald-500/15 border-emerald-400/50 text-emerald-300",
+        },
+        {
+          id: "sac",
+          label: "04. SAC Interno",
+          icon: <ShieldAlert className="h-4 w-4 text-amber-400 shrink-0" />,
+          activeClass: "bg-amber-500/15 border-amber-400/50 text-amber-300",
+        },
+      ],
+    },
+    {
+      title: "Produção Fabril (05–14)",
+      items: [
+        {
+          id: "pre_diagramacao",
+          label: "05. Pré-Diagramação",
+          icon: <Layers className="h-4 w-4 text-sky-400 shrink-0" />,
+          activeClass: "bg-sky-500/15 border-sky-400/50 text-sky-300",
+        },
+        {
+          id: "diagramacao",
+          label: "06. Diagramação",
+          icon: <FileCheck className="h-4 w-4 text-indigo-400 shrink-0" />,
+          activeClass: "bg-indigo-500/15 border-indigo-400/50 text-indigo-300",
+        },
+        {
+          id: "impressao",
+          label: "07. Impressão",
+          icon: <Printer className="h-4 w-4 text-blue-400 shrink-0" />,
+          activeClass: "bg-blue-500/15 border-blue-400/50 text-blue-300",
+        },
+        {
+          id: "infesto",
+          label: "08. Infesto",
+          icon: <Scissors className="h-4 w-4 text-teal-400 shrink-0" />,
+          activeClass: "bg-teal-500/15 border-teal-400/50 text-teal-300",
+        },
+        {
+          id: "calandra",
+          label: "09. Calandra",
+          icon: <Flame className="h-4 w-4 text-amber-400 shrink-0" />,
+          activeClass: "bg-amber-500/15 border-amber-400/50 text-amber-300",
+        },
+        {
+          id: "separacao",
+          label: "10. Separação",
+          icon: <Boxes className="h-4 w-4 text-emerald-400 shrink-0" />,
+          activeClass: "bg-emerald-500/15 border-emerald-400/50 text-emerald-300",
+        },
+        {
+          id: "despache",
+          label: "11. Despache Oficina",
+          icon: <Truck className="h-4 w-4 text-purple-400 shrink-0" />,
+          activeClass: "bg-purple-500/15 border-purple-400/50 text-purple-300",
+        },
+        {
+          id: "costura",
+          label: "12. Costura",
+          icon: <Scissors className="h-4 w-4 text-pink-400 shrink-0" />,
+          activeClass: "bg-pink-500/15 border-pink-400/50 text-pink-300",
+        },
+        {
+          id: "qualidade",
+          label: "13. Qualidade",
+          icon: <ShieldCheck className="h-4 w-4 text-indigo-400 shrink-0" />,
+          activeClass: "bg-indigo-500/15 border-indigo-400/50 text-indigo-300",
+        },
+        {
+          id: "expedicao",
+          label: "14. Expedição",
+          icon: <Truck className="h-4 w-4 text-purple-400 shrink-0" />,
+          activeClass: "bg-purple-500/15 border-purple-400/50 text-purple-300",
+        },
+      ],
+    },
+    {
+      title: "Administração & Cadastros",
+      items: [
+        {
+          id: "sectors",
+          label: "14 Setores Fabris",
+          icon: <Building2 className="h-4 w-4 text-slate-300 shrink-0" />,
+          badge: sectors.length,
+          activeClass: "bg-sky-500/15 border-sky-400/50 text-sky-300",
+        },
+        {
+          id: "modelagens",
+          label: "Modelagens",
+          icon: <Shirt className="h-4 w-4 text-sky-400 shrink-0" />,
+          testId: "tab-admin-modelagens",
+          activeClass: "bg-sky-500/15 border-sky-400/50 text-sky-300",
+        },
+        {
+          id: "users",
+          label: "Usuários & RBAC",
+          icon: <Users className="h-4 w-4 text-slate-300 shrink-0" />,
+          badge: usersList.length,
+          activeClass: "bg-sky-500/15 border-sky-400/50 text-sky-300",
+        },
+        {
+          id: "sewing",
+          label: "Oficinas de Costura",
+          icon: <Scissors className="h-4 w-4 text-slate-300 shrink-0" />,
+          badge: sewingPartners.length,
+          activeClass: "bg-sky-500/15 border-sky-400/50 text-sky-300",
+        },
+        {
+          id: "audit",
+          label: "Auditoria",
+          icon: <History className="h-4 w-4 text-slate-300 shrink-0" />,
+          badge: auditLogs.length,
+          activeClass: "bg-sky-500/15 border-sky-400/50 text-sky-300",
+        },
+      ],
+    },
+    {
+      title: "Minha Conta",
+      items: [
+        {
+          id: "profile",
+          label: "Meu Perfil",
+          icon: <UserIcon className="h-4 w-4 text-sky-400 shrink-0" />,
+          testId: "tab-my-profile",
+          activeClass: "bg-sky-500/15 border-sky-400/50 text-sky-300",
+        },
+        {
+          id: "pin",
+          label: "Validação do PIN",
+          icon: <KeyRound className="h-4 w-4 text-amber-400 shrink-0" />,
+          activeClass: "bg-amber-500/15 border-amber-400/50 text-amber-300",
+        },
+      ],
+    },
+  ];
+
+  const visibleNavSections = navSections
+    .map((sec) => ({
+      ...sec,
+      items: sec.items.filter((it) => canAccessTab(it.id, currentUser)),
+    }))
+    .filter((sec) => sec.items.length > 0);
+
+  const activeNavItem =
+    visibleNavSections.flatMap((s) => s.items).find((it) => it.id === activeTab) || null;
+
+  const handleSelectNavTab = (tab: TabType) => {
+    setActiveTab(tab);
+    setIsNavMenuOpen(false);
+  };
+
+  // TELA LOGADA COM NAVEGAÇÃO EM MENU HAMBÚRGUER LATERAL E PAINÉIS
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* NAVBAR SUPERIOR */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/90 backdrop-blur-md px-4 sm:px-8 py-3 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="pcp-keep-dark flex h-11 w-11 items-center justify-center rounded-xl overflow-hidden border border-slate-700/60 shadow-sm">
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/95 backdrop-blur-md px-3 sm:px-6 py-3 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          {/* Botão Menu Hambúrguer (Superior Esquerdo) */}
+          <button
+            type="button"
+            data-testid="btn-hamburger-menu"
+            onClick={() => setIsNavMenuOpen((prev) => !prev)}
+            aria-label="Abrir menu de setores e navegação"
+            aria-expanded={isNavMenuOpen}
+            aria-controls="pcp-nav-drawer"
+            title="Menu de Setores e Módulos"
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition cursor-pointer ${
+              isNavMenuOpen
+                ? "bg-sky-600 text-white border-sky-500 shadow-lg shadow-sky-600/25"
+                : "bg-slate-800/90 hover:bg-slate-700 text-slate-200 border-slate-700"
+            }`}
+          >
+            {isNavMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
+
+          <div className="pcp-keep-dark flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-xl overflow-hidden border border-slate-700/60 shadow-sm">
             <img
               src="/logo-pcp-v2.png"
               alt="Logo PCP Labella Sports"
               className="h-full w-full object-contain"
             />
           </div>
-          <div>
-            <h1 className="text-base sm:text-lg font-bold tracking-tight text-white flex items-center gap-2">
-              PCP Industrial
-              <span className="rounded bg-red-600/20 px-2 py-0.5 text-xs font-medium text-red-400 border border-red-500/30">
+
+          <div className="min-w-0">
+            <h1 className="text-sm sm:text-base font-bold tracking-tight text-white flex items-center gap-2 truncate">
+              <span className="truncate">PCP Industrial</span>
+              <span className="hidden xs:inline-flex rounded bg-red-600/20 px-2 py-0.5 text-[11px] font-medium text-red-400 border border-red-500/30 shrink-0">
                 Labella Sports
               </span>
             </h1>
-            <p className="text-xs text-slate-400 hidden sm:block">Gestão de Produção, Rastreabilidade & Operação por Setor</p>
+            <p className="text-[11px] text-slate-400 hidden lg:block truncate">
+              Gestão de Produção, Rastreabilidade & Operação por Setor
+            </p>
           </div>
+
+          {/* Indicador da Tela / Setor Atual (clique também abre o menu) */}
+          {activeNavItem && (
+            <button
+              type="button"
+              data-testid="active-tab-indicator"
+              onClick={() => setIsNavMenuOpen(true)}
+              title="Clique para trocar de setor"
+              className="hidden sm:inline-flex items-center gap-2 ml-1 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-100 transition cursor-pointer max-w-[240px]"
+            >
+              {activeNavItem.icon}
+              <span className="truncate">{activeNavItem.label}</span>
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-3">
@@ -1413,334 +1667,115 @@ export function App() {
         </div>
       </header>
 
-      {/* ABAS DE NAVEGAÇÃO CONDICIONAIS POR RBAC */}
-      <div className="border-b border-slate-800 bg-slate-900 px-4 sm:px-8 flex overflow-x-auto gap-2">
-        {canAccessTab("dashboard", currentUser) && (
-          <button
-            onClick={() => setActiveTab("dashboard")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "dashboard"
-                ? "border-amber-400 text-amber-400 bg-amber-400/5"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <TrendingUp className="h-4 w-4 text-amber-400" />
-            📊 Dashboard Geral
-          </button>
-        )}
+      {/* MENU LATERAL HAMBÚRGUER (DRAWER À ESQUERDA COM TODOS OS SETORES PERMITIDOS) */}
+      {isNavMenuOpen && (
+        <div className="fixed inset-0 z-40 flex" role="dialog" aria-modal="true" aria-label="Menu de setores">
+          {/* Backdrop */}
+          <div
+            data-testid="nav-drawer-backdrop"
+            onClick={() => setIsNavMenuOpen(false)}
+            className="fixed inset-0 bg-black/60 backdrop-blur-[2px] transition-opacity"
+          />
 
-        {canAccessTab("tracking", currentUser) && (
-          <button
-            onClick={() => setActiveTab("tracking")}
-            data-testid="tab-workflow-tracking"
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "tracking"
-                ? "border-cyan-400 text-cyan-300 bg-cyan-400/5"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
+          {/* Painel Lateral Esquerdo */}
+          <aside
+            id="pcp-nav-drawer"
+            data-testid="nav-drawer"
+            className="relative z-50 w-72 sm:w-80 max-w-[85vw] h-full bg-slate-900 border-r border-slate-800 shadow-2xl flex flex-col"
           >
-            <MapPin className="h-4 w-4 text-cyan-400" />
-            Fluxo de Trabalho & Rastreio
-          </button>
-        )}
+            {/* Cabeçalho do Drawer */}
+            <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-800 bg-slate-950/60">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="pcp-keep-dark flex h-9 w-9 shrink-0 items-center justify-center rounded-lg overflow-hidden border border-slate-700/60">
+                  <img
+                    src="/logo-pcp-v2.png"
+                    alt="PCP Labella Sports"
+                    className="h-full w-full object-contain"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white uppercase tracking-wider truncate">
+                    Menu de Setores
+                  </p>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    {currentUser.name} · {currentUser.role}
+                  </p>
+                </div>
+              </div>
 
-        {canAccessTab("prevenda", currentUser) && (
-          <button
-            onClick={() => setActiveTab("prevenda")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "prevenda"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Kanban className="h-4 w-4 text-sky-400" />
-            01. Pré-Venda (Kanban)
-          </button>
-        )}
+              <button
+                type="button"
+                data-testid="btn-close-nav-drawer"
+                onClick={() => setIsNavMenuOpen(false)}
+                aria-label="Fechar menu"
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
 
-        {canAccessTab("design", currentUser) && (
-          <button
-            onClick={() => setActiveTab("design")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "design"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Palette className="h-4 w-4 text-pink-400" />
-            02. Designer / Arte
-          </button>
-        )}
+            {/* Lista Vertical de Setores e Módulos */}
+            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+              {visibleNavSections.map((section) => (
+                <div key={section.title} className="space-y-1">
+                  <p className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    {section.title}
+                  </p>
+                  <div className="space-y-1">
+                    {section.items.map((item) => {
+                      const isActive = activeTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          data-testid={item.testId || `nav-item-${item.id}`}
+                          onClick={() => handleSelectNavTab(item.id)}
+                          className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-xs font-semibold border transition text-left cursor-pointer ${
+                            isActive
+                              ? `${item.activeClass} shadow-sm`
+                              : "border-transparent text-slate-300 hover:bg-slate-800/80 hover:text-white"
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            {item.icon}
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            {typeof item.badge === "number" && (
+                              <span className="rounded-md bg-slate-800/90 border border-slate-700 px-1.5 py-0.5 text-[10px] font-mono text-slate-300">
+                                {item.badge}
+                              </span>
+                            )}
+                            {isActive && (
+                              <span className="h-2 w-2 rounded-full bg-current" />
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </nav>
 
-        {canAccessTab("vendas", currentUser) && (
-          <button
-            onClick={() => setActiveTab("vendas")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "vendas"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <ShoppingBag className="h-4 w-4 text-emerald-400" />
-            03. Vendas & OP
-          </button>
-        )}
-
-        {canAccessTab("sac", currentUser) && (
-          <button
-            onClick={() => setActiveTab("sac")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "sac"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <ShieldAlert className="h-4 w-4 text-amber-400" />
-            04. SAC Interno
-          </button>
-        )}
-
-        {/* SETORES INDUSTRIAIS (ETAPA 3: 05 A 10) */}
-        {canAccessTab("pre_diagramacao", currentUser) && (
-          <button
-            onClick={() => setActiveTab("pre_diagramacao")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "pre_diagramacao"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Layers className="h-4 w-4 text-sky-400" />
-            05. Pré-Diag
-          </button>
-        )}
-
-        {canAccessTab("diagramacao", currentUser) && (
-          <button
-            onClick={() => setActiveTab("diagramacao")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "diagramacao"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <FileCheck className="h-4 w-4 text-indigo-400" />
-            06. Diagramação
-          </button>
-        )}
-
-        {canAccessTab("impressao", currentUser) && (
-          <button
-            onClick={() => setActiveTab("impressao")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "impressao"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Printer className="h-4 w-4 text-blue-400" />
-            07. Impressão
-          </button>
-        )}
-
-        {canAccessTab("infesto", currentUser) && (
-          <button
-            onClick={() => setActiveTab("infesto")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "infesto"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Scissors className="h-4 w-4 text-teal-400" />
-            08. Infesto
-          </button>
-        )}
-
-        {canAccessTab("calandra", currentUser) && (
-          <button
-            onClick={() => setActiveTab("calandra")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "calandra"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Flame className="h-4 w-4 text-amber-400" />
-            09. Calandra
-          </button>
-        )}
-
-        {canAccessTab("separacao", currentUser) && (
-          <button
-            onClick={() => setActiveTab("separacao")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "separacao"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Boxes className="h-4 w-4 text-emerald-400" />
-            10. Separação
-          </button>
-        )}
-
-        {canAccessTab("despache", currentUser) && (
-          <button
-            onClick={() => setActiveTab("despache")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "despache"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Truck className="h-4 w-4 text-purple-400" />
-            11. Despache Oficina
-          </button>
-        )}
-
-        {canAccessTab("costura", currentUser) && (
-          <button
-            onClick={() => setActiveTab("costura")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "costura"
-                ? "border-pink-500 text-pink-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Scissors className="h-4 w-4 text-pink-400" />
-            12. Costura
-          </button>
-        )}
-
-        {canAccessTab("qualidade", currentUser) && (
-          <button
-            onClick={() => setActiveTab("qualidade")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "qualidade"
-                ? "border-indigo-500 text-indigo-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <ShieldCheck className="h-4 w-4 text-indigo-400" />
-            13. Qualidade
-          </button>
-        )}
-
-        {canAccessTab("expedicao", currentUser) && (
-          <button
-            onClick={() => setActiveTab("expedicao")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "expedicao"
-                ? "border-purple-500 text-purple-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Truck className="h-4 w-4 text-purple-400" />
-            14. Expedição
-          </button>
-        )}
-
-        {canAccessTab("sectors", currentUser) && (
-          <button
-            onClick={() => setActiveTab("sectors")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "sectors"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Building2 className="h-4 w-4" />
-            14 Setores Fabris ({sectors.length})
-          </button>
-        )}
-
-        {canAccessTab("modelagens", currentUser) && (
-          <button
-            onClick={() => setActiveTab("modelagens")}
-            data-testid="tab-admin-modelagens"
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "modelagens"
-                ? "border-sky-500 text-sky-400 bg-sky-500/5"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Shirt className="h-4 w-4 text-sky-400" />
-            Modelagens
-          </button>
-        )}
-
-        {canAccessTab("users", currentUser) && (
-          <button
-            onClick={() => setActiveTab("users")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "users"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Users className="h-4 w-4" />
-            Usuários & RBAC ({usersList.length})
-          </button>
-        )}
-
-        {canAccessTab("sewing", currentUser) && (
-          <button
-            onClick={() => setActiveTab("sewing")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "sewing"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Scissors className="h-4 w-4" />
-            Oficinas de Costura ({sewingPartners.length})
-          </button>
-        )}
-
-        {canAccessTab("audit", currentUser) && (
-          <button
-            onClick={() => setActiveTab("audit")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "audit"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <History className="h-4 w-4" />
-            Auditoria ({auditLogs.length})
-          </button>
-        )}
-
-        {canAccessTab("profile", currentUser) && (
-          <button
-            onClick={() => setActiveTab("profile")}
-            data-testid="tab-my-profile"
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "profile"
-                ? "border-sky-500 text-sky-400 bg-sky-500/5"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <UserIcon className="h-4 w-4 text-sky-400" />
-            Meu Perfil
-          </button>
-        )}
-
-        {canAccessTab("pin", currentUser) && (
-          <button
-            onClick={() => setActiveTab("pin")}
-            className={`flex items-center gap-2 py-3 px-4 text-xs font-semibold uppercase tracking-wider border-b-2 transition whitespace-nowrap ${
-              activeTab === "pin"
-                ? "border-sky-500 text-sky-400"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <KeyRound className="h-4 w-4" />
-            Validação do PIN
-          </button>
-        )}
-      </div>
+            {/* Rodapé do Drawer */}
+            <div className="px-4 py-3 border-t border-slate-800 bg-slate-950/50 flex items-center justify-between text-[11px] text-slate-400">
+              <span>Labella Sports · PCP</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsNavMenuOpen(false);
+                  handleLogout();
+                }}
+                className="inline-flex items-center gap-1 text-rose-400 hover:text-rose-300 font-semibold transition"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sair
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
 
       {/* CONTEÚDO PRINCIPAL */}
       <main className={`flex-1 p-4 sm:p-8 ${activeTab === "dashboard" || activeTab === "tracking" ? "max-w-[1700px]" : "max-w-7xl"} mx-auto w-full`}>
