@@ -697,35 +697,37 @@ export function DesignerPanel({ currentUser }: { currentUser?: any }) {
       {/* MODAL MULTI-ARTE: CADASTRAR VÁRIAS ARTES, MÚLTIPLOS ARQUIVOS COM PROGRESSO POR ARQUIVO E RETRY */}
       {isArtworkModalOpen && selectedQuotation && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-5 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2.5 sm:p-5 backdrop-blur-sm"
           data-testid="designer-multi-artwork-modal"
         >
-          <div className="w-full max-w-5xl max-h-[94vh] flex flex-col rounded-2xl bg-slate-900 border border-pink-500/40 shadow-2xl overflow-hidden">
+          <div className="pcp-modal-shell w-full max-w-5xl flex flex-col rounded-2xl bg-slate-900 border border-pink-500/40 shadow-2xl overflow-hidden">
             {/* Topo */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/90 px-5 py-3.5">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-pink-500/20 text-pink-300 border border-pink-500/40">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 bg-slate-950/90 px-4 sm:px-5 py-3.5 shrink-0">
+              <div className="flex items-start gap-3 min-w-0 flex-1">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-pink-500/20 text-pink-300 border border-pink-500/40">
                   <Palette className="h-5 w-5" />
                 </div>
-                <div>
-                  <h3 className="text-base font-bold text-white">
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm sm:text-base font-bold text-white leading-snug break-words">
                     Artes da Ficha — {selectedQuotation.quotationNumber} ({selectedQuotation.teamName})
                   </h3>
-                  <p className="text-xs text-slate-400">
+                  <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
                     Envie várias prévias (PNG, JPG) e arquivos de produção (PDF, CDR, PSD, AI) juntos por arte (Frente, Costas, Detalhes). Histórico de versões e download individual preservados.
                   </p>
                 </div>
               </div>
               <button
                 type="button"
+                aria-label="Fechar janela Artes da Ficha"
+                title="Fechar"
                 onClick={() => setIsArtworkModalOpen(false)}
-                className="rounded-lg bg-slate-800 p-2 text-slate-400 hover:text-white transition"
+                className="shrink-0 rounded-lg border border-slate-700/70 bg-slate-800 p-2 text-slate-300 hover:bg-slate-700 hover:text-white transition"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+            <div className="pcp-modal-body flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
               {/* LISTA DE ARTES JÁ CADASTRADAS NA FICHA */}
               {(selectedQuotation.artworks || []).length > 0 && (
                 <div className="space-y-2.5">
@@ -994,7 +996,7 @@ export function DesignerPanel({ currentUser }: { currentUser?: any }) {
                               <span className="text-[10px] text-slate-500">({formatFileSize(item.size)})</span>
                             </div>
 
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <select
                                 value={item.fileRole}
                                 onChange={(e) =>

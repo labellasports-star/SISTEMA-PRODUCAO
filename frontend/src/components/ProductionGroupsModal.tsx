@@ -527,21 +527,21 @@ export function ProductionGroupsModal({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-3 sm:p-5 backdrop-blur-sm"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-2.5 sm:p-5 backdrop-blur-sm"
       data-testid="production-groups-modal"
     >
-      <div className="w-full max-w-6xl max-h-[94vh] flex flex-col rounded-2xl bg-slate-900 border border-sky-500/40 shadow-2xl overflow-hidden">
+      <div className="pcp-modal-shell w-full max-w-6xl flex flex-col rounded-2xl bg-slate-900 border border-sky-500/40 shadow-2xl overflow-hidden">
         {/* Cabeçalho */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/90 px-5 py-3.5">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/20 text-sky-300 border border-sky-500/40">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-800 bg-slate-950/90 px-4 sm:px-5 py-3.5 shrink-0">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-500/20 text-sky-300 border border-sky-500/40">
               <Layers className="h-5 w-5" />
             </div>
-            <div>
-              <h3 className="text-base font-bold text-white">
+            <div className="min-w-0 flex-1">
+              <h3 className="text-sm sm:text-base font-bold text-white leading-snug break-words">
                 Grupos de Produção — Vincular Modelagem, Cor, Arte Aprovada e Personalizações
               </h3>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
                 {quotationNumber ? `${quotationNumber} · ` : ""}
                 Monte um grupo para cada combinação de modelagem + cor + arte aprovada. Uma mesma arte pode ser reutilizada em vários grupos. Frente e costas na mesma peça contam 1 única vez.
               </p>
@@ -550,8 +550,10 @@ export function ProductionGroupsModal({
 
           <button
             type="button"
+            aria-label="Fechar janela Grupos de Produção"
+            title="Fechar"
             onClick={onClose}
-            className="rounded-lg bg-slate-800 p-2 text-slate-400 hover:text-white transition"
+            className="shrink-0 rounded-lg border border-slate-700/70 bg-slate-800 p-2 text-slate-300 hover:bg-slate-700 hover:text-white transition"
           >
             <X className="h-4 w-4" />
           </button>
@@ -561,7 +563,7 @@ export function ProductionGroupsModal({
           <div className="py-16 text-center text-slate-400 text-sm">Carregando modelagens e artes aprovadas...</div>
         ) : (
           <form onSubmit={handleSave} className="flex-1 flex flex-col min-h-0">
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+            <div className="pcp-modal-body flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
               {/* PAINEL DE SALDO POR DISTRIBUIR DE CADA MODELAGEM */}
               {modelRequirements.length > 0 && (
                 <div
@@ -1105,7 +1107,7 @@ export function ProductionGroupsModal({
             </div>
 
             {/* Rodapé */}
-            <div className="border-t border-slate-800 bg-slate-950/90 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="border-t border-slate-800 bg-slate-950/90 px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
               <div className="text-xs text-slate-300">
                 Total nos grupos: <strong className="text-white font-mono">{totalAllocated} peças</strong>
                 {modelRequirements.length > 0 && (
@@ -1120,7 +1122,7 @@ export function ProductionGroupsModal({
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={onClose}

@@ -139,48 +139,60 @@ export function MultiArtworkApprovalModal({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-3 sm:p-5 backdrop-blur-sm"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-2.5 sm:p-5 backdrop-blur-sm"
       data-testid="multi-artwork-approval-modal"
     >
-      <div className="w-full max-w-6xl max-h-[94vh] flex flex-col rounded-2xl bg-slate-900 border border-purple-500/40 shadow-2xl overflow-hidden">
+      <div className="pcp-modal-shell w-full max-w-6xl flex flex-col rounded-2xl bg-slate-900 border border-purple-500/40 shadow-2xl overflow-hidden">
         {/* Cabeçalho */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/80 px-5 py-3.5">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/20 text-purple-300 border border-purple-500/40">
-              <Palette className="h-5 w-5" />
+        <div className="border-b border-slate-800 bg-slate-950/90 px-4 sm:px-5 py-3.5 shrink-0 space-y-2.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0 flex-1">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-purple-500/20 text-purple-300 border border-purple-500/40">
+                <Palette className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm sm:text-base font-bold text-white leading-snug break-words">
+                  Aprovação de Artes Lado a Lado — {quotation.quotationNumber} ({quotation.teamName})
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                  Marque uma ou mais artes aprovadas pelo cliente (com versão exata). As demais permanecem no histórico e podem voltar para ajuste sem perder aprovações já registradas.
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-base font-bold text-white">
-                Aprovação de Artes Lado a Lado — {quotation.quotationNumber} ({quotation.teamName})
-              </h3>
-              <p className="text-xs text-slate-400">
-                Marque uma ou mais artes aprovadas pelo cliente (com versão exata). As demais permanecem no histórico e podem voltar para ajuste sem perder aprovações já registradas.
-              </p>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={selectAllPendingToApprove}
+                data-testid="btn-select-all-pending-artworks"
+                className="hidden sm:inline-flex rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 px-3 py-1.5 text-xs font-semibold transition"
+              >
+                Marcar Todas Pendentes como Aprovadas
+              </button>
+              <button
+                type="button"
+                aria-label="Fechar janela Aprovação de Artes"
+                title="Fechar"
+                onClick={onClose}
+                className="shrink-0 rounded-lg border border-slate-700/70 bg-slate-800 p-2 text-slate-300 hover:bg-slate-700 hover:text-white transition"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={selectAllPendingToApprove}
-              data-testid="btn-select-all-pending-artworks"
-              className="rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 px-3 py-1.5 text-xs font-semibold transition"
-            >
-              Marcar Todas Pendentes como Aprovadas
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg bg-slate-800 p-2 text-slate-400 hover:text-white transition"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={selectAllPendingToApprove}
+            className="sm:hidden w-full rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 px-3 py-1.5 text-xs font-semibold transition"
+          >
+            Marcar Todas Pendentes como Aprovadas
+          </button>
         </div>
 
         {/* Corpo com galeria lado a lado */}
         <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
-          <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          <div className="pcp-modal-body flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
             {/* Resumo superior */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-4 py-2.5 text-xs">
               <div className="flex flex-wrap items-center gap-3">
@@ -430,7 +442,7 @@ export function MultiArtworkApprovalModal({
           </div>
 
           {/* Rodapé de confirmação */}
-          <div className="border-t border-slate-800 bg-slate-950/90 px-5 py-4 space-y-3">
+          <div className="border-t border-slate-800 bg-slate-950/90 px-4 sm:px-5 py-4 space-y-3 shrink-0">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="text-xs text-slate-300 font-medium block mb-1">
@@ -472,7 +484,7 @@ export function MultiArtworkApprovalModal({
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={onClose}

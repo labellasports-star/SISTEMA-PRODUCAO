@@ -1107,17 +1107,18 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
 
       {/* MODAL CRIAÇÃO / EDIÇÃO DE PRÉ-VENDA */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-3xl rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
-            <div className="flex items-center justify-between mb-4 border-b border-slate-800 pb-3">
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                {isEditMode ? <Edit className="h-5 w-5 text-sky-400" /> : <Plus className="h-5 w-5 text-sky-400" />}
-                {isEditMode ? `Editar Pré-Venda — ${teamName || "Ficha Comercial"}` : "Nova Oportunidade Comercial (Pré-Venda)"}
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2.5 sm:p-4 backdrop-blur-sm">
+          <div className="w-full max-w-3xl rounded-2xl bg-slate-900 border border-slate-800 p-4 sm:p-6 shadow-2xl max-h-[94dvh] overflow-y-auto overscroll-contain">
+            <div className="flex items-start justify-between gap-3 mb-4 border-b border-slate-800 pb-3">
+              <h3 className="text-base sm:text-lg font-bold text-white flex items-center gap-2 min-w-0 flex-1">
+                {isEditMode ? <Edit className="h-5 w-5 text-sky-400 shrink-0" /> : <Plus className="h-5 w-5 text-sky-400 shrink-0" />}
+                <span className="break-words">{isEditMode ? `Editar Pré-Venda — ${teamName || "Ficha Comercial"}` : "Nova Oportunidade Comercial (Pré-Venda)"}</span>
               </h3>
               <button
                 type="button"
+                aria-label="Fechar"
                 onClick={() => setIsModalOpen(false)}
-                className="rounded-lg bg-slate-800 p-1.5 text-slate-400 hover:text-white transition"
+                className="shrink-0 rounded-lg border border-slate-700/70 bg-slate-800 px-2 py-1 text-slate-300 hover:bg-slate-700 hover:text-white transition"
               >
                 ✕
               </button>
@@ -1743,11 +1744,11 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
 
       {/* MODAL DETALHES COMPLETOS DA OPORTUNIDADE (EXIBE TODOS OS DADOS DA IMAGEM) */}
       {selectedQuotation && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-3xl rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-2xl max-h-[92vh] overflow-y-auto space-y-5">
-            <div className="flex items-start justify-between border-b border-slate-800 pb-4">
-              <div>
-                <div className="flex items-center gap-2">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2.5 sm:p-4 backdrop-blur-sm">
+          <div className="w-full max-w-3xl rounded-2xl bg-slate-900 border border-slate-800 p-4 sm:p-6 shadow-2xl max-h-[94dvh] overflow-y-auto overscroll-contain space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-800 pb-4">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-xs font-bold text-sky-400 bg-sky-950 px-2 py-0.5 rounded border border-sky-800">
                     {selectedQuotation.quotationNumber}
                   </span>
@@ -1755,13 +1756,13 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                     Status: <strong className="text-sky-300">{selectedQuotation.status}</strong>
                   </span>
                 </div>
-                <h3 className="text-xl font-bold text-white mt-1.5">{selectedQuotation.teamName}</h3>
+                <h3 className="text-lg sm:text-xl font-bold text-white mt-1.5 break-words">{selectedQuotation.teamName}</h3>
                 <p className="text-xs text-slate-400">
                   Vendedor Responsável: <strong className="text-slate-200">{selectedQuotation.seller?.name || "Eu"}</strong>
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center justify-end gap-2">
+              <div className="flex flex-wrap items-center justify-start sm:justify-end gap-2">
                 {(selectedQuotation.status !== "CONVERTIDA_VENDA" && !selectedQuotation.productionOrder) ||
                 isReturnedFromSac(selectedQuotation) ? (
                   <button
@@ -1810,8 +1811,10 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                 </button>
 
                 <button
+                  type="button"
+                  aria-label="Fechar"
                   onClick={() => setSelectedQuotation(null)}
-                  className="rounded-lg bg-slate-800 p-2 text-slate-400 hover:text-white transition"
+                  className="shrink-0 rounded-lg border border-slate-700/70 bg-slate-800 px-2.5 py-1.5 text-slate-300 hover:bg-slate-700 hover:text-white transition"
                 >
                   ✕
                 </button>

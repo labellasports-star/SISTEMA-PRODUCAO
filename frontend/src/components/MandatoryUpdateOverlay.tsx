@@ -37,9 +37,9 @@ export function MandatoryUpdateOverlay({
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="mandatory-update-title"
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/95 backdrop-blur-md p-4"
+      className="fixed inset-0 z-[100] flex items-center pcp-modal-backdrop justify-center bg-slate-950/95 backdrop-blur-md p-3 sm:p-4 overflow-y-auto"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-sky-500/40 bg-slate-900 p-6 sm:p-7 shadow-2xl space-y-5">
+      <div className="w-full max-w-lg max-h-[94dvh] overflow-y-auto rounded-2xl border border-sky-500/40 bg-slate-900 p-5 sm:p-7 shadow-2xl space-y-5">
         <div className="flex items-start gap-4">
           <div className="pcp-keep-dark flex h-14 w-14 shrink-0 items-center justify-center rounded-xl overflow-hidden border border-slate-700 shadow-inner">
             <img

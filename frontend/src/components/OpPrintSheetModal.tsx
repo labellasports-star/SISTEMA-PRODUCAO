@@ -274,19 +274,19 @@ export function OpPrintSheetModal({
     const promptPortal = (
       <div
         id="pcp-print-portal"
-        className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm"
+        className="fixed inset-0 z-[70] pcp-modal-backdrop flex items-center justify-center bg-slate-950/85 p-3 sm:p-4 backdrop-blur-sm overflow-y-auto"
         role="dialog"
         aria-modal="true"
         aria-label="Opções de Impressão da Ficha da OP"
         data-testid="op-print-value-prompt"
       >
-        <div className="no-print w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 text-slate-100 shadow-2xl">
+        <div className="no-print w-full max-w-md max-h-[94dvh] overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-5 sm:p-6 text-slate-100 shadow-2xl">
           <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-4">
-            <div className="flex items-center gap-3">
+            <div className="flex items-start gap-3 min-w-0 flex-1">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 shrink-0">
                 <Printer className="h-5 w-5" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-base font-bold text-white">Imprimir Ficha da OP</h2>
                 <p className="text-xs text-slate-400">
                   A escolha será aplicada tanto na impressão quanto no PDF.
@@ -296,7 +296,8 @@ export function OpPrintSheetModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg bg-slate-800 p-1.5 text-slate-400 hover:bg-slate-700 hover:text-white transition"
+              aria-label="Cancelar"
+              className="shrink-0 rounded-lg border border-slate-700/70 bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700 hover:text-white transition"
               title="Cancelar"
             >
               <X className="h-4 w-4" />
@@ -356,14 +357,14 @@ export function OpPrintSheetModal({
   const portalContent = (
     <div
       id="pcp-print-portal"
-      className="fixed inset-0 z-[70] overflow-y-auto bg-slate-950/90 p-2 sm:p-5 backdrop-blur-sm"
+      className="fixed inset-0 z-[70] pcp-modal-backdrop overflow-y-auto bg-slate-950/90 p-2 sm:p-5 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label="Impressão da Ficha de Ordem de Produção"
     >
       {/* BARRA SUPERIOR DE AÇÕES (OCULTA NA IMPRESSÃO / PDF) */}
-      <div className="no-print sticky top-0 z-20 mx-auto mb-3 flex w-full max-w-[210mm] flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-900/95 px-4 py-2.5 text-slate-100 shadow-2xl">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="no-print sticky top-0 z-20 mx-auto mb-3 flex w-full max-w-[210mm] flex-wrap items-center justify-between gap-2.5 sm:gap-3 rounded-xl border border-slate-700 bg-slate-900/95 px-3 sm:px-4 py-2.5 text-slate-100 shadow-2xl">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 shrink-0">
             <Printer className="h-4 w-4" />
           </div>
@@ -517,8 +518,9 @@ export function OpPrintSheetModal({
 
       {/* DOCUMENTO A4 OFICIAL — 4 BLOCOS PRESERVADOS (COMPACTO PARA ATÉ 2 PÁGINAS COM 3 MODELAGENS E 8 ARTES) */}
       {!loading && !error && sheet && ps && orderInfo && orderBlock && !isIncompleteBatchComposition && (
+        <div className="mx-auto w-full max-w-[210mm] overflow-x-auto pb-2 print:overflow-visible print:max-w-none print:pb-0">
         <div
-          className={`pcp-op-print-document mx-auto w-full max-w-[210mm] rounded-xl border border-slate-300 bg-white text-slate-900 shadow-2xl ${
+          className={`pcp-op-print-document mx-auto w-full min-w-[680px] md:min-w-0 print:min-w-0 max-w-[210mm] rounded-xl border border-slate-300 bg-white text-slate-900 shadow-2xl ${
             hasStructuredGroups ? "p-3 sm:p-4 space-y-2" : "p-4 sm:p-5 space-y-3"
           }`}
           data-testid="op-print-document"
@@ -1366,6 +1368,7 @@ export function OpPrintSheetModal({
               </div>
             </div>
           </section>
+        </div>
         </div>
       )}
     </div>

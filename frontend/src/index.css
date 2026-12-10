@@ -37,15 +37,18 @@ body {
   }
 
   /* ---- Fundos base e superfícies (painéis, Kanban, filas, tabelas e modais) ---- */
+  html,
+  body {
+    overflow-x: clip;
+  }
+
   :where(html[data-theme="light"]) .bg-slate-950:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *):not(.pcp-keep-dark):not(.pcp-keep-dark *)) {
     background-color: #f1f5f9 !important;
   }
 
   :where(html[data-theme="light"]) .bg-slate-950\/95:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
-  :where(html[data-theme="light"]) .bg-slate-950\/90:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)) {
-    background-color: rgba(15, 23, 42, 0.52) !important;
-  }
-
+  :where(html[data-theme="light"]) .bg-slate-950\/90:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
+  :where(html[data-theme="light"]) .bg-slate-950\/85:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
   :where(html[data-theme="light"]) .bg-slate-950\/80:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
   :where(html[data-theme="light"]) .bg-slate-950\/70:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
   :where(html[data-theme="light"]) .bg-slate-950\/60:where(:not(.pcp-op-print-document):not(.pcp-op-print-document *)),
@@ -89,12 +92,19 @@ body {
     background-color: #e2e8f0 !important;
   }
 
-  /* Backdrops de modais */
+  /* Backdrops de modais (especificidade 0,2,1 em .pcp-modal-backdrop para vencer .bg-slate-950/*) */
+  html[data-theme="light"] .pcp-modal-backdrop {
+    background-color: rgba(15, 23, 42, 0.52) !important;
+  }
+
+  :where(html[data-theme="light"]) .bg-black\/90:where(:not(.pcp-keep-dark)),
+  :where(html[data-theme="light"]) .bg-black\/85:where(:not(.pcp-keep-dark)),
   :where(html[data-theme="light"]) .bg-black\/80:where(:not(.pcp-keep-dark)),
   :where(html[data-theme="light"]) .bg-black\/75:where(:not(.pcp-keep-dark)),
   :where(html[data-theme="light"]) .bg-black\/70:where(:not(.pcp-keep-dark)),
-  :where(html[data-theme="light"]) .bg-black\/60:where(:not(.pcp-keep-dark)) {
-    background-color: rgba(15, 23, 42, 0.5) !important;
+  :where(html[data-theme="light"]) .bg-black\/60:where(:not(.pcp-keep-dark)),
+  :where(html[data-theme="light"]) .bg-black\/50:where(:not(.pcp-keep-dark)) {
+    background-color: rgba(15, 23, 42, 0.52) !important;
   }
 
   /* Gradientes de cards escuros -> claros sutis */
@@ -404,6 +414,29 @@ body {
   :where(html[data-theme="light"]) .shadow-xl:where(:not(.pcp-op-print-document)),
   :where(html[data-theme="light"]) .shadow-2xl:where(:not(.pcp-op-print-document)) {
     box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.08), 0 4px 10px -4px rgba(15, 23, 42, 0.05) !important;
+  }
+
+  /* ---- Responsividade de modais (celular retrato, paisagem e teclado virtual aberto) ---- */
+  .pcp-modal-shell {
+    max-height: 94vh;
+    max-height: 94dvh;
+    overscroll-behavior: contain;
+  }
+
+  @media (max-width: 639px), (max-height: 540px) {
+    .pcp-modal-shell {
+      max-height: 94vh;
+      max-height: 94dvh;
+      overflow-y: auto !important;
+      scroll-padding-bottom: 24px;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .pcp-modal-shell .pcp-modal-body {
+      overflow-y: visible !important;
+      flex: none !important;
+      padding-bottom: max(1.5rem, env(safe-area-inset-bottom)) !important;
+    }
   }
 }
 

@@ -498,7 +498,7 @@ export function AdminCatalogPanel({ currentUser }: { currentUser?: any }) {
             </option>
           ))}
         </select>
-        <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs">
+        <div className="grid grid-cols-3 sm:inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs">
           {(
             [
               { id: "all", label: `Todas (${summary.total})` },
@@ -642,29 +642,35 @@ export function AdminCatalogPanel({ currentUser }: { currentUser?: any }) {
       {isModalOpen && (
         <div
           data-testid="admin-catalog-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2.5 sm:p-4 backdrop-blur-sm"
         >
-          <div className="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl max-h-[92vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
-              <div>
-                <h3 className="text-base font-bold text-white flex items-center gap-2">
-                  <Shirt className="h-5 w-5 text-sky-400" />
-                  {editingProduct ? `Editar Modelagem — ${editingProduct.code}` : "Cadastrar Nova Modelagem"}
-                </h3>
-                <p className="text-[11px] text-slate-400">
-                  Campos utilizados automaticamente no cálculo do orçamento, na Pré-Venda e na ficha de produção.
-                </p>
+          <div className="pcp-modal-shell w-full max-w-2xl flex flex-col rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 bg-slate-950/90 px-4 sm:px-6 py-4 shrink-0">
+              <div className="flex items-start gap-3 min-w-0 flex-1">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-500/20 text-sky-400 border border-sky-500/30">
+                  <Shirt className="h-5 w-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm sm:text-base font-bold text-white leading-snug break-words">
+                    {editingProduct ? `Editar Modelagem — ${editingProduct.code}` : "Cadastrar Nova Modelagem"}
+                  </h3>
+                  <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5 leading-relaxed">
+                    Campos utilizados automaticamente no cálculo do orçamento, na Pré-Venda e na ficha de produção.
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
+                aria-label="Fechar janela Modelagem"
+                title="Fechar"
                 onClick={() => setIsModalOpen(false)}
-                className="rounded-lg bg-slate-800 p-1.5 text-slate-400 hover:text-white"
+                className="shrink-0 rounded-lg border border-slate-700/70 bg-slate-800 p-2 text-slate-300 hover:bg-slate-700 hover:text-white transition"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveProduct} className="p-6 space-y-4">
+            <form onSubmit={handleSaveProduct} className="pcp-modal-body flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
               {formError && (
                 <div className="rounded-lg border border-rose-500/40 bg-rose-950/30 p-3 text-xs text-rose-200 flex items-center gap-2">
                   <AlertCircle className="h-4 w-4 text-rose-400 shrink-0" />
@@ -903,14 +909,15 @@ export function AdminCatalogPanel({ currentUser }: { currentUser?: any }) {
 
       {/* MODAL NOVA CATEGORIA */}
       {showCategoryModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md max-h-[94dvh] overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-3">
               <h3 className="text-sm font-bold text-white">Nova Categoria do Catálogo</h3>
               <button
                 type="button"
+                aria-label="Fechar"
                 onClick={() => setShowCategoryModal(false)}
-                className="rounded-lg bg-slate-800 p-1 text-slate-400 hover:text-white"
+                className="shrink-0 rounded-lg border border-slate-700/70 bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700 hover:text-white transition"
               >
                 <X className="h-4 w-4" />
               </button>

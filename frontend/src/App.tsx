@@ -1402,8 +1402,8 @@ export function App() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* NAVBAR SUPERIOR */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/95 backdrop-blur-md px-3 sm:px-6 py-3 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900/95 backdrop-blur-md px-2.5 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           {/* Botão Menu Hambúrguer (Superior Esquerdo) */}
           <button
             type="button"
@@ -1458,7 +1458,7 @@ export function App() {
           )}
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           {/* Status do Servidor Local */}
           <button
             type="button"
@@ -1485,7 +1485,7 @@ export function App() {
               aria-haspopup="menu"
               aria-expanded={isUserMenuOpen}
               title="Abrir menu da conta, Meu Perfil e escolha de Tema"
-              className="flex items-center gap-2 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 px-2.5 py-1.5 text-xs text-slate-200 border border-slate-700 transition cursor-pointer"
+              className="flex items-center gap-1.5 sm:gap-2 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 px-2 sm:px-2.5 py-1.5 text-xs text-slate-200 border border-slate-700 transition cursor-pointer"
             >
               <div className="relative shrink-0">
                 <UserAvatar
@@ -1496,8 +1496,8 @@ export function App() {
                 />
                 <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 border-2 border-slate-900" />
               </div>
-              <span className="font-semibold">{currentUser.name}</span>
-              <span className="rounded bg-slate-700 px-1.5 py-0.5 text-[10px] uppercase font-bold text-slate-300">
+              <span className="hidden sm:inline font-semibold max-w-[140px] truncate">{currentUser.name}</span>
+              <span className="hidden md:inline rounded bg-slate-700 px-1.5 py-0.5 text-[10px] uppercase font-bold text-slate-300">
                 {currentUser.role}
               </span>
               {currentUser.role === "GESTOR" && currentUser.sectors && currentUser.sectors.length > 0 ? (
@@ -1532,7 +1532,7 @@ export function App() {
               <div
                 role="menu"
                 data-testid="user-menu-dropdown"
-                className="absolute right-0 mt-2 w-72 rounded-xl border border-slate-700 bg-slate-900 shadow-2xl z-50 overflow-hidden"
+                className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-1rem)] rounded-xl border border-slate-700 bg-slate-900 shadow-2xl z-50 overflow-hidden"
               >
                 <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/60">
                   <div className="flex items-center gap-3">
@@ -1681,7 +1681,7 @@ export function App() {
           <aside
             id="pcp-nav-drawer"
             data-testid="nav-drawer"
-            className="relative z-50 w-72 sm:w-80 max-w-[85vw] h-full bg-slate-900 border-r border-slate-800 shadow-2xl flex flex-col"
+            className="relative z-50 w-72 sm:w-80 max-w-[85vw] h-full max-h-[100dvh] bg-slate-900 border-r border-slate-800 shadow-2xl flex flex-col"
           >
             {/* Cabeçalho do Drawer */}
             <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-800 bg-slate-950/60">
@@ -1708,7 +1708,7 @@ export function App() {
                 data-testid="btn-close-nav-drawer"
                 onClick={() => setIsNavMenuOpen(false)}
                 aria-label="Fechar menu"
-                className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition"
+                className="shrink-0 flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700/70 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition"
               >
                 <X className="h-4 w-4" />
               </button>

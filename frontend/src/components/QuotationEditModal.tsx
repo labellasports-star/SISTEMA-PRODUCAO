@@ -282,23 +282,26 @@ export function QuotationEditModal({
   return (
     <div
       data-testid="quotation-edit-modal"
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-2.5 sm:p-4 backdrop-blur-sm"
     >
-      <div className="w-full max-w-3xl rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between mb-4 border-b border-slate-800 pb-3">
-          <h3 className="text-lg font-bold text-white flex items-center gap-2">
-            <Edit className="h-5 w-5 text-sky-400" />
+      <div className="w-full max-w-3xl rounded-2xl bg-slate-900 border border-slate-800 p-4 sm:p-6 shadow-2xl max-h-[94dvh] overflow-y-auto overscroll-contain">
+        <div className="flex items-start justify-between gap-3 mb-4 border-b border-slate-800 pb-3">
+          <h3 className="text-base sm:text-lg font-bold text-white flex items-center gap-2 min-w-0 flex-1">
+            <Edit className="h-5 w-5 text-sky-400 shrink-0" />
+            <span className="break-words">
             {contextLabel ||
               (sacRejectionReason
                 ? `Editar Ficha Devolvida pelo SAC${opNumberLabel ? ` (${opNumberLabel})` : ""}`
                 : isAdmin && opNumberLabel
                 ? `Editar Ficha da OP — Administrador (${opNumberLabel})`
                 : "Editar Ficha da OP — SAC Interno")}
+            </span>
           </h3>
           <button
             type="button"
+            aria-label="Fechar"
             onClick={onClose}
-            className="rounded-lg bg-slate-800 p-1.5 text-slate-400 hover:text-white transition"
+            className="shrink-0 rounded-lg border border-slate-700/70 bg-slate-800 px-2 py-1 text-slate-300 hover:bg-slate-700 hover:text-white transition"
           >
             ✕
           </button>
