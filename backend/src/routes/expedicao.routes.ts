@@ -4,7 +4,8 @@ import crypto from "crypto";
 import { prisma } from "../prisma.js";
 import { authenticateToken, AuthenticatedRequest } from "../middleware/auth.js";
 import { verifyPin, generateDigitalSignature, assertAndVerifyUserPin } from "../utils/security.js";
-import { canUserAccessSector } from "../utils/sectorAccess.js";
+import { canUserAccessSector, canUserViewOrderValues } from "../utils/sectorAccess.js";
+import { generateXlsxBuffer } from "../utils/xlsxGenerator.js";
 import { logAudit } from "../utils/audit.js";
 import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
 import { io } from "../server.js";
@@ -764,5 +765,200 @@ expedicaoRouter.post("/orders/:orderId/reopen", async (req: AuthenticatedRequest
   } catch (err: any) {
     console.error("Erro ao reabrir OP:", err);
     return res.status(500).json({ error: "Erro interno ao reabrir Ordem de Produção." });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// 6. RELATÓRIO E EXPORTAÇÃO XLSX DE PEDIDOS ENTREGUES (VISUALIZAÇÃO + DOWNLOAD)
+// -----------------------------------------------------------------------------
+
+async function buildDeliveredOrdersData(includeValues: boolean) {
+  const deliveredManifests = await prisma.deliveryManifest.findMany({
+    where: { isDelivered: true },
+    orderBy: [{ deliveredAt: "desc" }, { createdAt: "desc" }],
+    include: {
+      customer: true,
+      volumes: true,
+      opBatch: { select: { id: true, batchNumber: true, subdivisionCode: true } },
+      productionOrder: {
+        include: {
+          customer: true,
+          quotation: {
+            select: {
+              quotationNumber: true,
+              teamName: true,
+              budgetAmount: true,
+              discountAmount: true,
+              depositAmount: true,
+              depositConfirmed: true,
+              remainingPaid: true,
+            },
+          },
+        },
+      },
+    },
+  });
+
+  const rows = deliveredManifests.map((m) => {
+    const op = m.productionOrder;
+    const customerName = m.customer?.companyName || op?.customer?.companyName || "Não informado";
+    const finalVal = Number(op?.finalValue ?? op?.quotation?.budgetAmount ?? 0);
+    const depositVal = Number(op?.depositAmount ?? op?.quotation?.depositAmount ?? 0);
+    const depositConf = Boolean(op?.depositConfirmed || op?.quotation?.depositConfirmed);
+    const remPaid = Boolean(op?.remainingPaid || op?.quotation?.remainingPaid);
+    const remBal = remPaid ? 0 : Math.max(0, Number((finalVal - (depositConf ? depositVal : 0)).toFixed(2)));
+
+    return {
+      manifestId: m.id,
+      manifestNumber: m.manifestNumber,
+      opId: m.productionOrderId,
+      opNumber: op?.opNumber || "—",
+      quotationNumber: op?.quotation?.quotationNumber || "—",
+      title: op?.title || "—",
+      productType: op?.productType || "—",
+      customerName,
+      teamName: op?.quotation?.teamName || "—",
+      batchNumber: m.opBatch?.batchNumber || "—",
+      subdivisionCode: m.opBatch?.subdivisionCode || "1/1",
+      totalQuantityOrdered: Number(op?.totalQuantityOrdered || m.totalQuantity || 0),
+      totalQuantityDelivered: Number(m.totalQuantity || 0),
+      volumesCount: m.volumes?.length || 0,
+      carrierName: m.carrierName || "—",
+      deliveredRecipient: m.deliveredRecipient || "—",
+      deliveredAt: m.deliveredAt ? new Date(m.deliveredAt).toISOString() : null,
+      deliveredNotes: m.deliveredNotes || "",
+      digitalSignatureHash: m.digitalSignatureHash || "",
+      ...(includeValues
+        ? {
+            finalValue: finalVal,
+            depositAmount: depositVal,
+            depositConfirmed: depositConf,
+            remainingBalance: remBal,
+            remainingPaid: remPaid,
+          }
+        : {}),
+    };
+  });
+
+  return rows;
+}
+
+expedicaoRouter.get("/expedicao/delivered-orders", async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    if (!hasExpedicaoAccess(user)) {
+      return res.status(403).json({ error: "Acesso negado para consultar pedidos entregues." });
+    }
+    const includeValues = canUserViewOrderValues(user);
+    const items = await buildDeliveredOrdersData(includeValues);
+    return res.json({ items, includeValues });
+  } catch (err: any) {
+    console.error("Erro ao consultar pedidos entregues:", err);
+    return res.status(500).json({ error: "Erro interno ao consultar pedidos entregues." });
+  }
+});
+
+expedicaoRouter.get("/expedicao/delivered-export-xlsx", async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    if (!hasExpedicaoAccess(user)) {
+      return res.status(403).json({ error: "Acesso negado para exportar pedidos entregues." });
+    }
+    const includeValues = canUserViewOrderValues(user);
+    const items = await buildDeliveredOrdersData(includeValues);
+
+    const fmtTs = (d: string | null) =>
+      d
+        ? new Date(d).toLocaleString("pt-BR", {
+            timeZone: "America/Sao_Paulo",
+            day: "2-digit",
+            month: "2-digit",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          })
+        : "";
+
+    const headers1 = [
+      "OP",
+      "Orçamento",
+      "Cliente",
+      "Equipe",
+      "Projeto / Produto",
+      "Lote",
+      "Qtd. Entregue",
+      "Volumes",
+      "Romaneio Entrega",
+      "Transporte / Entrega",
+      "Recebedor",
+      "Data da Entrega",
+      ...(includeValues ? ["Valor Final (R$)", "Entrada Recebida (R$)", "Saldo Retirada (R$)", "Quitação"] : []),
+      "Observações",
+    ];
+
+    const rows1 = items.map((it: any) => [
+      it.opNumber,
+      it.quotationNumber,
+      it.customerName,
+      it.teamName,
+      it.title,
+      it.subdivisionCode,
+      it.totalQuantityDelivered,
+      it.volumesCount,
+      it.manifestNumber,
+      it.carrierName,
+      it.deliveredRecipient,
+      fmtTs(it.deliveredAt),
+      ...(includeValues
+        ? [
+            Number(it.finalValue || 0),
+            it.depositConfirmed ? Number(it.depositAmount || 0) : 0,
+            Number(it.remainingBalance || 0),
+            it.remainingPaid ? "Quitado" : "Pendente",
+          ]
+        : []),
+      it.deliveredNotes,
+    ]);
+
+    const buffer = generateXlsxBuffer([
+      {
+        name: "Pedidos Entregues",
+        headers: headers1,
+        rows: rows1,
+      },
+      {
+        name: "Romaneios de Entrega",
+        headers: [
+          "Romaneio",
+          "OP",
+          "Lote",
+          "Cliente",
+          "Qtd. Peças",
+          "Volumes",
+          "Recebedor",
+          "Data da Entrega",
+          "Assinatura HMAC",
+        ],
+        rows: items.map((it) => [
+          it.manifestNumber,
+          it.opNumber,
+          it.batchNumber,
+          it.customerName,
+          it.totalQuantityDelivered,
+          it.volumesCount,
+          it.deliveredRecipient,
+          fmtTs(it.deliveredAt),
+          it.digitalSignatureHash,
+        ]),
+      },
+    ]);
+
+    const fileName = `pedidos-entregues-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+    return res.send(buffer);
+  } catch (err: any) {
+    console.error("Erro ao exportar pedidos entregues (.xlsx):", err);
+    return res.status(500).json({ error: "Erro interno ao gerar planilha de pedidos entregues." });
   }
 });

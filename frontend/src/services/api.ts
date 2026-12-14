@@ -1144,6 +1144,36 @@ export const api = {
     URL.revokeObjectURL(url);
   },
 
+  getDeliveredOrdersReport: () => request<{ items: any[]; includeValues: boolean }>("/production/expedicao/delivered-orders"),
+
+  downloadDeliveredOrdersXlsx: async () => {
+    const token = getToken();
+    const apiBase = getEffectiveApiUrl();
+    const headers: Record<string, string> = { "X-PCP-Launch-Id": CURRENT_LAUNCH_ID };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const response = await fetch(`${apiBase}/production/expedicao/delivered-export-xlsx`, {
+      method: "GET",
+      headers,
+    });
+    if (response.status === 401) {
+      notifySessionUnauthorized("Sessão expirada.");
+      throw new Error("Sessão expirada.");
+    }
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}));
+      throw new Error(err.error || "Falha ao exportar planilha de pedidos entregues.");
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `pedidos-entregues-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  },
+
   // Preferência de Tema por conta de usuário (DARK | LIGHT)
   updateThemePreference: (themePreference: "DARK" | "LIGHT") =>
     request<{ success: boolean; themePreference: "DARK" | "LIGHT"; user: any }>("/auth/preferences", {

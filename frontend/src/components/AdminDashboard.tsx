@@ -1191,9 +1191,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </p>
           </div>
 
-          <span className="text-xs font-semibold text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20">
-            Total Entregue: {kpis?.piecesDeliveredPeriodCount ?? 0} peças
-          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => api.downloadDeliveredOrdersXlsx().catch((err) => setError(err.message))}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 px-3 py-1 text-xs font-semibold text-emerald-300 transition"
+            >
+              Exportar Entregas (.xlsx)
+            </button>
+            <span className="text-xs font-semibold text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20">
+              Total Entregue: {kpis?.piecesDeliveredPeriodCount ?? 0} peças
+            </span>
+          </div>
         </div>
 
         <div className="mt-4 overflow-x-auto">

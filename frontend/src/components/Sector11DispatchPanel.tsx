@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import {
   Truck,
   Scissors,
@@ -303,7 +304,16 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
       });
       setActiveManifest(res.manifest);
       setSuccessMsg(`Reimpressão registrada com sucesso! Total de vias: ${res.manifest.reprintCount}.`);
-      window.print();
+      document.body.classList.add("pcp-printing-op-sheet");
+      const cleanup = () => {
+        document.body.classList.remove("pcp-printing-op-sheet");
+        window.removeEventListener("afterprint", cleanup);
+      };
+      window.addEventListener("afterprint", cleanup);
+      setTimeout(() => {
+        window.print();
+        setTimeout(cleanup, 1500);
+      }, 60);
     } catch (err: any) {
       alert(err.message || "Erro ao registrar reimpressão.");
     } finally {
@@ -852,9 +862,9 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
       )}
 
       {/* MODAL 2: Visualização e Impressão do Romaneio de Envio */}
-      {isManifestModalOpen && activeManifest && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 rounded-2xl shadow-2xl border border-slate-800 max-w-3xl w-full p-8 my-8 print:p-0 print:border-none print:shadow-none print:bg-white text-white">
+      {isManifestModalOpen && activeManifest && createPortal(
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto print:static print:inset-auto print:block print:p-0 print:bg-white">
+          <div className="bg-slate-900 rounded-2xl shadow-2xl border border-slate-800 max-w-3xl w-full p-8 my-8 print:my-0 print:max-w-none print:w-full print:p-6 print:border-none print:shadow-none print:bg-white text-white">
             {/* Controles de Fechamento / Impressão */}
             <div className="flex items-center justify-between pb-4 border-b border-slate-800 mb-6 print:hidden">
               <span className="text-xs font-bold px-2.5 py-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
@@ -1034,7 +1044,8 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* MODAL 3: Devolução para Retrabalho */}

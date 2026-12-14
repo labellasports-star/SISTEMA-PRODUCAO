@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import {
   Truck,
   Package,
@@ -34,6 +35,10 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+  const [activeSubTab, setActiveSubTab] = useState<"queue" | "delivered">("queue");
+  const [deliveredItems, setDeliveredItems] = useState<any[]>([]);
+  const [deliveredIncludeValues, setDeliveredIncludeValues] = useState(false);
+  const [loadingDelivered, setLoadingDelivered] = useState(false);
 
   // Fila de Lotes em Expedição
   const [queueBatches, setQueueBatches] = useState<any[]>([]);
@@ -325,12 +330,34 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
       const res = await api.post<any>(`/production/delivery-manifests/${manifestId}/reprint`);
       setViewingManifest(res.manifest);
       setSuccessMessage(res.message || "Reimpressão registrada com sucesso!");
-      window.print();
+      document.body.classList.add("pcp-printing-op-sheet");
+      const cleanup = () => {
+        document.body.classList.remove("pcp-printing-op-sheet");
+        window.removeEventListener("afterprint", cleanup);
+      };
+      window.addEventListener("afterprint", cleanup);
+      setTimeout(() => {
+        window.print();
+        setTimeout(cleanup, 1500);
+      }, 60);
     } catch (err: any) {
       console.error("Erro ao reimprimir romaneio:", err);
       setError(err.message || "Erro ao reimprimir romaneio.");
     } finally {
       setIsReprinting(false);
+    }
+  };
+
+  const loadDeliveredOrders = async () => {
+    try {
+      setLoadingDelivered(true);
+      const res = await api.getDeliveredOrdersReport();
+      setDeliveredItems(res.items || []);
+      setDeliveredIncludeValues(Boolean(res.includeValues));
+    } catch (err: any) {
+      setError(err.message || "Erro ao carregar pedidos entregues.");
+    } finally {
+      setLoadingDelivered(false);
     }
   };
 
@@ -393,14 +420,48 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
             </div>
           </div>
 
-          <button
-            onClick={loadQueue}
-            disabled={loading}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors border border-slate-700"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            Atualizar Fila
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setActiveSubTab("queue")}
+              className={`px-3 py-2 text-xs font-semibold rounded-lg transition-colors border ${
+                activeSubTab === "queue"
+                  ? "bg-purple-600 text-white border-purple-500"
+                  : "bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700"
+              }`}
+            >
+              Fila Operacional
+            </button>
+            <button
+              onClick={() => {
+                setActiveSubTab("delivered");
+                loadDeliveredOrders();
+              }}
+              data-testid="btn-tab-delivered-orders"
+              className={`px-3 py-2 text-xs font-semibold rounded-lg transition-colors border ${
+                activeSubTab === "delivered"
+                  ? "bg-emerald-600 text-white border-emerald-500"
+                  : "bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700"
+              }`}
+            >
+              Pedidos Entregues
+            </button>
+            <button
+              onClick={() => api.downloadDeliveredOrdersXlsx().catch((err) => setError(err.message))}
+              data-testid="btn-export-delivered-xlsx"
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-300 bg-emerald-600/20 hover:bg-emerald-600/30 rounded-lg transition-colors border border-emerald-500/30"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Exportar Entregas (.xlsx)
+            </button>
+            <button
+              onClick={() => (activeSubTab === "delivered" ? loadDeliveredOrders() : loadQueue())}
+              disabled={loading || loadingDelivered}
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-lg transition-colors border border-slate-700"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading || loadingDelivered ? "animate-spin" : ""}`} />
+              Atualizar
+            </button>
+          </div>
         </div>
 
         {/* Mensagens de Feedback */}
@@ -604,6 +665,87 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
         )}
       </div>
 
+      {activeSubTab === "delivered" && (
+        <div className="bg-slate-900 rounded-2xl border border-slate-800 shadow-xl overflow-hidden">
+          <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-950/60">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                Planilha de Pedidos Entregues ({deliveredItems.length})
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Visualização completa das entregas baixadas na Expedição com romaneio, recebedor e quitação.
+              </p>
+            </div>
+            <button
+              onClick={() => api.downloadDeliveredOrdersXlsx().catch((err) => setError(err.message))}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Baixar Planilha (.xlsx)
+            </button>
+          </div>
+          {loadingDelivered ? (
+            <div className="p-10 text-center text-xs text-slate-400">Carregando pedidos entregues...</div>
+          ) : deliveredItems.length === 0 ? (
+            <div className="p-10 text-center text-xs text-slate-400">Nenhum pedido entregue registrado até o momento.</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-950 text-slate-400 uppercase text-[11px]">
+                  <tr>
+                    <th className="py-2.5 px-3">OP / Lote</th>
+                    <th className="py-2.5 px-3">Cliente / Equipe</th>
+                    <th className="py-2.5 px-3">Romaneio (RD)</th>
+                    <th className="py-2.5 px-3 text-center">Qtd / Vol.</th>
+                    <th className="py-2.5 px-3">Recebedor</th>
+                    <th className="py-2.5 px-3">Data Entrega</th>
+                    {deliveredIncludeValues && <th className="py-2.5 px-3 text-right">Valor / Saldo</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {deliveredItems.map((it) => (
+                    <tr key={it.manifestId} className="hover:bg-slate-800/40">
+                      <td className="py-2.5 px-3">
+                        <span className="font-mono font-bold text-emerald-400">{it.opNumber}</span>
+                        <span className="block text-[11px] text-slate-400">Lote {it.subdivisionCode}</span>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className="font-semibold text-white">{it.customerName}</span>
+                        {it.teamName && it.teamName !== "—" && (
+                          <span className="block text-[11px] text-slate-400">{it.teamName}</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-purple-300 font-semibold">{it.manifestNumber}</td>
+                      <td className="py-2.5 px-3 text-center">
+                        <span className="font-bold text-white">{it.totalQuantityDelivered} pçs</span>
+                        <span className="block text-[11px] text-slate-400">{it.volumesCount} vol.</span>
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-200">{it.deliveredRecipient}</td>
+                      <td className="py-2.5 px-3 text-slate-300">
+                        {it.deliveredAt ? new Date(it.deliveredAt).toLocaleString("pt-BR") : "—"}
+                      </td>
+                      {deliveredIncludeValues && (
+                        <td className="py-2.5 px-3 text-right font-mono">
+                          <span className="text-white font-bold">
+                            R$ {Number(it.finalValue || 0).toFixed(2).replace(".", ",")}
+                          </span>
+                          <span className={`block text-[11px] ${it.remainingPaid ? "text-emerald-400" : "text-amber-300"}`}>
+                            {it.remainingPaid
+                              ? "Quitado"
+                              : `Saldo: R$ ${Number(it.remainingBalance || 0).toFixed(2).replace(".", ",")}`}
+                          </span>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* MODAL 1: REGISTRO DE VOLUMES */}
       {isVolumeModalOpen && selectedBatch && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
@@ -805,9 +947,9 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
       )}
 
       {/* MODAL 3: VISUALIZAÇÃO / IMPRESSÃO DE ROMANEIO (RD) */}
-      {isViewModalOpen && viewingManifest && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto print:p-0 print:bg-white">
-          <div className="bg-slate-900 rounded-2xl shadow-2xl border border-slate-800 max-w-2xl w-full p-6 my-8 text-white print:bg-white print:text-black print:border-none print:shadow-none print:p-0">
+      {isViewModalOpen && viewingManifest && createPortal(
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto print:static print:inset-auto print:block print:p-0 print:bg-white">
+          <div className="bg-slate-900 rounded-2xl shadow-2xl border border-slate-800 max-w-2xl w-full p-6 my-8 text-white print:bg-white print:text-black print:border-none print:shadow-none print:p-6 print:my-0 print:max-w-none print:w-full">
             {/* Cabeçalho do Romaneio */}
             <div className="flex items-center justify-between pb-4 border-b border-slate-800 print:border-slate-300">
               <div>
@@ -918,7 +1060,8 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* MODAL 4: BAIXA DA ENTREGA */}
