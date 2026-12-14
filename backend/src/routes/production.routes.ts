@@ -156,7 +156,12 @@ productionRouter.get("/queue/:sectorCode", async (req: AuthenticatedRequest, res
         assignedOperator: { select: { id: true, name: true, email: true, role: true, avatarUrl: true } },
         dispatchManifests: {
           orderBy: { createdAt: "desc" },
-          include: { sewingPartner: true },
+          include: {
+            sewingPartner: true,
+            receipts: {
+              orderBy: { receiptNumber: "asc" },
+            },
+          },
         },
         packageVolumes: {
           orderBy: { volumeNumber: "asc" },
@@ -187,6 +192,89 @@ productionRouter.get("/queue/:sectorCode", async (req: AuthenticatedRequest, res
       const normalizedOpBatches = applyCanonicalBatchNumberingInMemory(opNumber, opBatches);
       const quotationItems = b.productionOrder?.quotation?.items || [];
       const opGrid = resolveBatchSizeGridForOperation(b, opBatches, quotationItems);
+
+      // Diagnóstico explícito de pendências para avanço no Setor 12 (Costura -> Qualidade)
+      let costuraGateStatus: any = undefined;
+      if (sector.code === "COSTURA" || sector.sequenceOrder === 12) {
+        if (b.isUnderRework) {
+          costuraGateStatus = {
+            canForwardToQuality: b.quantity > 0,
+            gateCode: "READY_REWORK",
+            pendingReason:
+              b.quantity > 0
+                ? null
+                : "Lote de retrabalho com quantidade zerada. Contate o Administrador.",
+            totalSent: b.quantity,
+            totalOk: b.quantity,
+            totalMissing: 0,
+            totalDamaged: 0,
+            remainingToReceive: 0,
+            isReceiptClosed: true,
+          };
+        } else {
+          const latestManifest = (b.dispatchManifests || [])[0] || null;
+          if (!latestManifest) {
+            costuraGateStatus = {
+              canForwardToQuality: false,
+              gateCode: "MISSING_MANIFEST",
+              pendingReason:
+                "Nenhum romaneio de envio para oficina vinculado a este lote. Verifique o Despache (Setor 11).",
+              totalSent: b.quantity,
+              totalOk: 0,
+              totalMissing: 0,
+              totalDamaged: 0,
+              remainingToReceive: b.quantity,
+              isReceiptClosed: false,
+            };
+          } else {
+            const recs = latestManifest.receipts || [];
+            const totalOk = recs.reduce((s, r) => s + Number(r.totalReceivedOk || 0), 0);
+            const totalMissing = recs.reduce((s, r) => s + Number(r.totalMissing || 0), 0);
+            const totalDamaged = recs.reduce((s, r) => s + Number(r.totalDamaged || 0), 0);
+            const totalAccounted = totalOk + totalMissing + totalDamaged;
+            const remainingToReceive = Math.max(0, Number(latestManifest.totalQuantity || 0) - totalAccounted);
+
+            if (!latestManifest.isReceiptClosed) {
+              costuraGateStatus = {
+                canForwardToQuality: false,
+                gateCode: "PENDING_RECEIPT",
+                pendingReason: `Faltam ${remainingToReceive} peça(s) para conferir no recebimento da oficina (${totalAccounted}/${latestManifest.totalQuantity} conferidas). Complete o recebimento ou encerre com divergência.`,
+                totalSent: latestManifest.totalQuantity,
+                totalOk,
+                totalMissing,
+                totalDamaged,
+                remainingToReceive,
+                isReceiptClosed: false,
+              };
+            } else if (totalOk <= 0) {
+              costuraGateStatus = {
+                canForwardToQuality: false,
+                gateCode: "ZERO_OK_RECEIVED",
+                pendingReason: `Romaneio ${latestManifest.manifestNumber} encerrado sem nenhuma peça em conformidade (OK = 0; Faltantes = ${totalMissing}, Danificadas = ${totalDamaged}). Não há peças aptas para avançar à Qualidade.`,
+                totalSent: latestManifest.totalQuantity,
+                totalOk,
+                totalMissing,
+                totalDamaged,
+                remainingToReceive,
+                isReceiptClosed: true,
+              };
+            } else {
+              costuraGateStatus = {
+                canForwardToQuality: true,
+                gateCode: "READY_MANIFEST",
+                pendingReason: null,
+                totalSent: latestManifest.totalQuantity,
+                totalOk,
+                totalMissing,
+                totalDamaged,
+                remainingToReceive,
+                isReceiptClosed: true,
+              };
+            }
+          }
+        }
+      }
+
       return {
         ...b,
         batchNumber: canonical?.batchNumber || b.batchNumber,
@@ -194,6 +282,7 @@ productionRouter.get("/queue/:sectorCode", async (req: AuthenticatedRequest, res
         compositionStatus: opGrid.status,
         resolvedSizeGrid: opGrid.sizeGrid,
         resolvedItems: opGrid.items,
+        costuraGateStatus,
         productionOrder: b.productionOrder
           ? {
               ...b.productionOrder,
@@ -560,6 +649,8 @@ productionRouter.post(
 
       // Setor 12 (Costura): Validação de fechamento do recebimento da oficina
       let costuraApprovedQuantity: number | null = null;
+      let costuraAdjustedSizeGridJson: string | undefined = undefined;
+      let costuraAdjustedItemsSnapshotJson: string | undefined = undefined;
       if (currentSectorCode === "COSTURA" || batch.currentSector.sequenceOrder === 12) {
         if (batch.isUnderRework) {
           // Lote em retrabalho vindo da Qualidade: não requer novo romaneio de oficina externa
@@ -575,7 +666,9 @@ productionRouter.post(
             where: { opBatchId: batch.id },
             orderBy: { createdAt: "desc" },
             include: {
-              receipts: true,
+              receipts: {
+                include: { items: true },
+              },
             },
           });
 
@@ -591,11 +684,73 @@ productionRouter.post(
               error: "Avanço bloqueado: Nenhuma peça foi recebida com conformidade (OK) para prosseguir para a Qualidade.",
             });
           }
+
+          // Se houve peças faltantes ou danificadas, ajusta composição/grade do lote para bater com as peças OK que seguem
+          if (costuraApprovedQuantity < batch.quantity) {
+            const okBySize: Record<string, number> = {};
+            const okReturnedPieces: any[] = [];
+            for (const rec of lastManifest.receipts) {
+              for (const it of rec.items || []) {
+                if (it.quantityReceivedOk > 0) {
+                  okBySize[it.size] = (okBySize[it.size] || 0) + it.quantityReceivedOk;
+                }
+              }
+              if ((rec as any).returnedPiecesJson) {
+                try {
+                  const rp = JSON.parse((rec as any).returnedPiecesJson);
+                  if (Array.isArray(rp)) {
+                    for (const p of rp) {
+                      if (p.status === "OK") okReturnedPieces.push(p);
+                    }
+                  }
+                } catch {}
+              }
+            }
+            if (Object.keys(okBySize).length > 0) {
+              costuraAdjustedSizeGridJson = JSON.stringify(okBySize);
+              if (okReturnedPieces.length === costuraApprovedQuantity) {
+                costuraAdjustedItemsSnapshotJson = JSON.stringify(
+                  okReturnedPieces.map((p) => ({
+                    productModel: p.productModel || "Peça",
+                    colorName: p.colorName || null,
+                    size: p.size,
+                    quantity: 1,
+                    customName: p.customName || null,
+                    customNumber: p.customNumber || null,
+                  }))
+                );
+              } else if ((batch as any).itemsSnapshotJson) {
+                try {
+                  const snap = JSON.parse((batch as any).itemsSnapshotJson);
+                  if (Array.isArray(snap)) {
+                    const remainingBySize: Record<string, number> = { ...okBySize };
+                    const adjustedSnap: any[] = [];
+                    for (const row of snap) {
+                      const sz = String(row.size || "UNICO");
+                      const avail = remainingBySize[sz] ?? 0;
+                      const rowQty = Number(row.quantity || 0);
+                      const take = Math.min(rowQty, avail);
+                      if (take > 0) {
+                        adjustedSnap.push({ ...row, quantity: take });
+                        remainingBySize[sz] = avail - take;
+                      }
+                    }
+                    costuraAdjustedItemsSnapshotJson = JSON.stringify(adjustedSnap);
+                  }
+                } catch {}
+              }
+            }
+          }
         }
       }
 
-      // 5. Determinação do próximo setor
-      const nextSectorCode = NEXT_SECTOR_MAP[currentSectorCode];
+      // 5. Determinação do próximo setor (respeitando rota sem Infesto: Impressão -> Calandra)
+      let nextSectorCode = NEXT_SECTOR_MAP[currentSectorCode];
+      let skippedInfesto = false;
+      if (currentSectorCode === "IMPRESSAO" && (batch as any).skipInfesto) {
+        nextSectorCode = "CALANDRA";
+        skippedInfesto = true;
+      }
       let destinationSector = null;
 
       if (nextSectorCode) {
@@ -612,9 +767,21 @@ productionRouter.post(
         }
       }
 
-      // 6. Execução transacional segura da movimentação
+      // 6. Execução transacional segura da movimentação (com trava contra avanço duplo concorrente)
       const nowIso = new Date().toISOString();
       const result = await prisma.$transaction(async (tx) => {
+        const freshBatch = await tx.opBatch.findUnique({
+          where: { id: batch.id },
+          select: { id: true, currentSectorId: true, quantity: true },
+        });
+        if (!freshBatch || freshBatch.currentSectorId !== batch.currentSectorId) {
+          const conflictErr: any = new Error(
+            `Este lote (${batch.batchNumber}) já foi movimentado para outro setor.`
+          );
+          conflictErr.code = "BATCH_ALREADY_MOVED";
+          throw conflictErr;
+        }
+
         // Gerar Assinatura Digital HMAC-SHA-256 no servidor
         const signatureHash = generateDigitalSignature({
           batchId: batch.id,
@@ -625,10 +792,13 @@ productionRouter.post(
         });
 
         const structuredNotes = JSON.stringify({
-          notes: notes || null,
+          notes: skippedInfesto
+            ? `${notes ? `${notes} · ` : ""}Rota direta Impressão → Calandra (produto dispensa Infesto).`
+            : notes || null,
           sectorMetrics,
           operatorName: user.name,
           completedSector: currentSectorCode,
+          skippedInfesto,
         });
 
         // Registrar a movimentação
@@ -670,6 +840,8 @@ productionRouter.post(
             currentSectorId: destinationSector ? destinationSector.id : batch.currentSectorId,
             batchStatus: targetStatus,
             quantity: costuraApprovedQuantity !== null ? costuraApprovedQuantity : batch.quantity,
+            ...(costuraAdjustedSizeGridJson !== undefined ? { sizeGridJson: costuraAdjustedSizeGridJson } : {}),
+            ...(costuraAdjustedItemsSnapshotJson !== undefined ? { itemsSnapshotJson: costuraAdjustedItemsSnapshotJson } : {}),
             assignedOperatorId: null,
             isUnderRework: false,
             reworkReason: null,
@@ -736,6 +908,9 @@ productionRouter.post(
         movement: result.movement,
       });
     } catch (err: any) {
+      if (err?.code === "BATCH_ALREADY_MOVED") {
+        return res.status(409).json({ error: err.message });
+      }
       console.error("Erro ao concluir etapa de produção:", err);
       return res.status(500).json({ error: "Erro interno ao processar conclusão do setor." });
     }

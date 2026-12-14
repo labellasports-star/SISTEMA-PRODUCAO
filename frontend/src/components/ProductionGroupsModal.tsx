@@ -463,11 +463,19 @@ export function ProductionGroupsModal({
         return;
       }
 
+      const prodForGroup = catalogProducts.find((p) => p.id === g.catalogProductId);
+      const requiresGrid = prodForGroup ? prodForGroup.requiresGenderAndGrid !== false : true;
+
       const gradePayload: any[] = [];
       for (const row of g.grade) {
         const qty = Number(row.quantity);
-        if (!row.gender || !row.size || !isSizeCompatibleWithGender(row.size, row.gender) || !Number.isInteger(qty) || qty < 1) {
-          setError(`${lbl}: Verifique gênero, tamanho e quantidade inteira positiva em todas as linhas da grade.`);
+        if (requiresGrid) {
+          if (!row.gender || !row.size || !isSizeCompatibleWithGender(row.size, row.gender) || !Number.isInteger(qty) || qty < 1) {
+            setError(`${lbl}: Verifique gênero, tamanho e quantidade inteira positiva em todas as linhas da grade.`);
+            return;
+          }
+        } else if (!Number.isInteger(qty) || qty < 1) {
+          setError(`${lbl}: Informe uma quantidade inteira positiva para este produto.`);
           return;
         }
         const pieces = row.showPersonalizations
@@ -480,8 +488,8 @@ export function ProductionGroupsModal({
           : [];
 
         gradePayload.push({
-          gender: row.gender,
-          size: row.size,
+          gender: requiresGrid ? row.gender : row.gender || "UNISSEX",
+          size: requiresGrid ? row.size : row.size || "UNICO",
           quantity: qty,
           pieces: pieces.length > 0 ? pieces : undefined,
         });
@@ -960,6 +968,8 @@ export function ProductionGroupsModal({
                             </div>
 
                             {grp.grade.map((row, rIdx) => {
+                              const grpProd = catalogProducts.find((p) => p.id === grp.catalogProductId);
+                              const requiresGrpGrid = grpProd ? grpProd.requiresGenderAndGrid !== false : true;
                               const sizes = getAvailableSizesForGender(row.gender);
                               const rowQty = Math.max(0, Number(row.quantity) || 0);
                               const pieces = row.showPersonalizations ? ensurePiecesArray(row.pieces, rowQty) : [];
@@ -970,6 +980,8 @@ export function ProductionGroupsModal({
                                   className="rounded-lg border border-slate-800 bg-slate-900/60 p-2.5 space-y-2"
                                 >
                                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                                    {requiresGrpGrid ? (
+                                      <>
                                     <div className="sm:col-span-3">
                                       <label className="text-[10px] text-slate-400 block">Gênero *</label>
                                       <select
@@ -1002,6 +1014,14 @@ export function ProductionGroupsModal({
                                         ))}
                                       </select>
                                     </div>
+                                      </>
+                                    ) : (
+                                      <div className="sm:col-span-6 flex items-center">
+                                        <span className="inline-flex items-center rounded border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-medium text-sky-300">
+                                          Sem gênero/grade (informe apenas a quantidade)
+                                        </span>
+                                      </div>
+                                    )}
 
                                     <div className="sm:col-span-2">
                                       <label className="text-[10px] text-slate-400 block">Qtd *</label>

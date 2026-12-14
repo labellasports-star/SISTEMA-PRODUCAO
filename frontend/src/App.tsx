@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   Users,
   Scissors,
@@ -45,6 +45,7 @@ import {
   onSessionUnauthorized,
   onUpdateRequired,
   checkMandatoryUpdate,
+  applyMandatoryWebUpdate,
   MandatoryUpdateState,
   getSavedActiveTab,
   setSavedActiveTab,
@@ -66,6 +67,7 @@ import { Sector14ExpedicaoPanel } from "./components/Sector14ExpedicaoPanel.tsx"
 import { MyProfilePanel } from "./components/MyProfilePanel.tsx";
 import { UserAvatar } from "./components/UserAvatar.tsx";
 import { AdminCatalogPanel } from "./components/AdminCatalogPanel.tsx";
+import { formatCalendarDateBR } from "./utils/dateUtils.js";
 
 export type TabType =
   | "dashboard"
@@ -237,12 +239,26 @@ export function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isLoadingAuth, setIsLoadingAuth] = useState(true);
   const [activeTab, setActiveTab] = useState<TabType>("prevenda");
+  const [pendingRomaneioCode, setPendingRomaneioCode] = useState<string | null>(() => {
+    try {
+      const code = new URLSearchParams(window.location.search).get("romaneio");
+      return code ? code.trim() : null;
+    } catch {
+      return null;
+    }
+  });
+  const [deepLinkManifest, setDeepLinkManifest] = useState<any | null>(null);
+  const [deepLinkManifestError, setDeepLinkManifestError] = useState<string | null>(null);
 
   // Preferência de Tema por usuário ("DARK" padrão quando não escolhido ou deslogado)
   const [themePreference, setThemePreference] = useState<"DARK" | "LIGHT">("DARK");
   const [isSavingTheme, setIsSavingTheme] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const [isSectorsPopoverOpen, setIsSectorsPopoverOpen] = useState(false);
+  const sectorsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const sectorsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const sectorsListRef = useRef<HTMLUListElement | null>(null);
 
   // Estado dos formulários e dados
   const [sectors, setSectors] = useState<Sector[]>([]);
@@ -257,16 +273,32 @@ export function App() {
   const [loginError, setLoginError] = useState("");
   const [isSubmittingLogin, setIsSubmittingLogin] = useState(false);
 
-  // Bloqueio obrigatório de atualização sempre que houver alteração publicada no servidor
+  // Aviso de atualização publicada no GitHub:
+  // - Antes de entrar (tela de login): bloqueio obrigatório via MandatoryUpdateOverlay
+  // - Já logado/trabalhando: aviso não bloqueante preservando sessão e fichas abertas
   const [mandatoryUpdate, setMandatoryUpdate] = useState<MandatoryUpdateState | null>(null);
+  const [softUpdateDismissed, setSoftUpdateDismissed] = useState(false);
+  const [isApplyingSoftUpdate, setIsApplyingSoftUpdate] = useState(false);
 
   const verifyAppVersion = async () => {
     const result = await checkMandatoryUpdate();
     if (result.updateRequired) {
-      setMandatoryUpdate(result);
+      setMandatoryUpdate((prev) => {
+        if (!prev || prev.requiredVersion !== result.requiredVersion) {
+          setSoftUpdateDismissed(false);
+        }
+        return result;
+      });
     } else if (!result.unreachable) {
       setMandatoryUpdate(null);
+      setSoftUpdateDismissed(false);
     }
+  };
+
+  const handleApplySoftUpdate = async () => {
+    if (!mandatoryUpdate || isApplyingSoftUpdate) return;
+    setIsApplyingSoftUpdate(true);
+    await applyMandatoryWebUpdate(mandatoryUpdate.requiredVersion);
   };
 
   // Configuração do Servidor Central
@@ -534,6 +566,29 @@ export function App() {
     };
   }, [isUserMenuOpen]);
 
+  // Fechar painel de setores do cabeçalho ao clicar fora ou pressionar Escape (com retorno de foco ao botão)
+  useEffect(() => {
+    if (!isSectorsPopoverOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (sectorsPopoverRef.current && !sectorsPopoverRef.current.contains(event.target as Node)) {
+        setIsSectorsPopoverOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setIsSectorsPopoverOpen(false);
+        sectorsTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isSectorsPopoverOpen]);
+
   // Fechar menu hambúrguer lateral ao pressionar Escape
   useEffect(() => {
     if (!isNavMenuOpen) return;
@@ -785,8 +840,65 @@ export function App() {
     }
   };
 
+  // Lista ordenada e deduplicada de setores vinculados à conta (preserva integralmente vínculos e permissões)
+  const linkedSectors = useMemo(() => {
+    if (!currentUser) {
+      return [] as Array<{ id?: string; name: string; code?: string; sequenceOrder?: number }>;
+    }
+    const list: Array<{ id?: string; name: string; code?: string; sequenceOrder?: number }> = [];
+    const seen = new Set<string>();
+    if (Array.isArray(currentUser.sectors) && currentUser.sectors.length > 0) {
+      const sorted = [...currentUser.sectors].sort(
+        (a, b) => (a.sequenceOrder ?? 999) - (b.sequenceOrder ?? 999)
+      );
+      for (const s of sorted) {
+        const name = (s?.name || "").trim();
+        if (!name) continue;
+        const key = (s.id || s.code || name).toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          list.push({ id: s.id, name, code: s.code, sequenceOrder: s.sequenceOrder });
+        }
+      }
+    }
+    if (list.length === 0) {
+      const singleName = (currentUser.sectorName || currentUser.sector?.name || "").trim();
+      if (singleName) {
+        list.push({
+          id: currentUser.sectorId || currentUser.sector?.id || undefined,
+          name: singleName,
+          code: currentUser.sectorCode || currentUser.sector?.code || undefined,
+          sequenceOrder: currentUser.sector?.sequenceOrder,
+        });
+      }
+    }
+    return list;
+  }, [currentUser]);
+
+  const handleSectorsListKeyDown = (e: React.KeyboardEvent<HTMLUListElement>) => {
+    const items = Array.from(
+      e.currentTarget.querySelectorAll<HTMLLIElement>('li[tabindex="0"]')
+    );
+    if (items.length === 0) return;
+    const currentIndex = items.indexOf(document.activeElement as HTMLLIElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(currentIndex + 1 + items.length) % items.length]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(currentIndex - 1 + items.length) % items.length]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  };
+
   const handleLogout = async () => {
     setIsUserMenuOpen(false);
+    setIsSectorsPopoverOpen(false);
     await api.logout();
     disconnectSocket();
     setThemePreference("DARK");
@@ -940,6 +1052,30 @@ export function App() {
       setPinResult({ success: false, message: err.message });
     }
   };
+
+  useEffect(() => {
+    if (!currentUser || !pendingRomaneioCode) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        setDeepLinkManifestError(null);
+        const res = await api.getDispatchManifest(pendingRomaneioCode);
+        const resolvedManifest = res?.manifest || (res?.manifestNumber ? res : null);
+        if (!cancelled && resolvedManifest) {
+          setDeepLinkManifest(resolvedManifest);
+          setPendingRomaneioCode(null);
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setDeepLinkManifestError(err?.message || "Acesso negado ou romaneio não encontrado.");
+          setPendingRomaneioCode(null);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, pendingRomaneioCode]);
 
   if (isLoadingAuth) {
     return (
@@ -1408,7 +1544,11 @@ export function App() {
           <button
             type="button"
             data-testid="btn-hamburger-menu"
-            onClick={() => setIsNavMenuOpen((prev) => !prev)}
+            onClick={() => {
+              setIsSectorsPopoverOpen(false);
+              setIsUserMenuOpen(false);
+              setIsNavMenuOpen((prev) => !prev);
+            }}
             aria-label="Abrir menu de setores e navegação"
             aria-expanded={isNavMenuOpen}
             aria-controls="pcp-nav-drawer"
@@ -1458,7 +1598,7 @@ export function App() {
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           {/* Status do Servidor Local */}
           <button
             type="button"
@@ -1467,7 +1607,7 @@ export function App() {
               setShowServerModal(true);
             }}
             title="Clique para Configurar ou Testar Conexão com o Servidor Central"
-            className="hidden md:flex items-center gap-2 rounded-lg bg-slate-800 hover:bg-slate-700/80 px-3 py-1.5 text-xs text-slate-300 border border-slate-700 transition cursor-pointer"
+            className="hidden xl:flex items-center gap-2 rounded-lg bg-slate-800 hover:bg-slate-700/80 px-3 py-1.5 text-xs text-slate-300 border border-slate-700 transition cursor-pointer"
           >
             <Server className="h-4 w-4 text-emerald-400" />
             <span>
@@ -1476,12 +1616,128 @@ export function App() {
             </span>
           </button>
 
+          {/* Atalho discreto para atualizar quando o usuário minimizou o aviso não bloqueante */}
+          {mandatoryUpdate && softUpdateDismissed && (
+            <button
+              type="button"
+              data-testid="btn-header-soft-update"
+              onClick={() => setSoftUpdateDismissed(false)}
+              title={`Nova versão oficial disponível: v${mandatoryUpdate.requiredVersion}`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-600/20 hover:bg-sky-600 px-2.5 py-1.5 text-[11px] font-bold text-sky-200 hover:text-white transition cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">Nova versão</span>
+            </button>
+          )}
+
+          {/* Selo compacto azul de Setores Vinculados (1 setor: nome; vários: resumo + popover acessível por clique/toque/teclado) */}
+          {linkedSectors.length > 0 && (
+            <div className="relative" ref={sectorsPopoverRef} data-testid="header-sectors-container">
+              <button
+                ref={sectorsTriggerRef}
+                type="button"
+                data-testid="header-sectors-trigger"
+                data-sector-mode={linkedSectors.length === 1 ? "single" : "multiple"}
+                onClick={() => {
+                  setIsUserMenuOpen(false);
+                  setIsSectorsPopoverOpen((prev) => !prev);
+                }}
+                aria-haspopup="dialog"
+                aria-expanded={isSectorsPopoverOpen}
+                aria-controls="header-sectors-popover"
+                title={
+                  linkedSectors.length === 1
+                    ? `Setor vinculado: ${linkedSectors[0].name}`
+                    : `${linkedSectors.length} setores vinculados — clique ou pressione Enter para ver todos`
+                }
+                className="pcp-sectors-pill inline-flex items-center gap-1.5 rounded-lg border border-sky-400/45 bg-sky-500/15 hover:bg-sky-500/25 px-2 sm:px-2.5 py-1.5 text-[11px] font-semibold text-sky-200 transition cursor-pointer whitespace-nowrap max-w-[116px] sm:max-w-[205px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              >
+                <Layers className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                {linkedSectors.length === 1 ? (
+                  <span className="truncate">{linkedSectors[0].name}</span>
+                ) : (
+                  <span className="whitespace-nowrap">
+                    {linkedSectors.length} setores
+                    <span className="hidden sm:inline"> vinculados</span>
+                  </span>
+                )}
+                {linkedSectors.length > 1 && (
+                  <ChevronDown
+                    className={`h-3 w-3 shrink-0 text-sky-300 transition-transform ${
+                      isSectorsPopoverOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                )}
+              </button>
+
+              {isSectorsPopoverOpen && (
+                <div
+                  id="header-sectors-popover"
+                  role="dialog"
+                  aria-modal="false"
+                  aria-label="Setores vinculados à conta"
+                  data-testid="header-sectors-popover"
+                  className="fixed sm:absolute right-2 sm:right-0 top-14 sm:top-auto sm:mt-2 w-72 sm:w-80 max-w-[calc(100vw-1rem)] rounded-xl border border-sky-500/35 bg-slate-900 shadow-2xl z-50 overflow-hidden"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/90 px-3.5 py-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Layers className="h-4 w-4 shrink-0 text-sky-400" />
+                      <span className="text-xs font-bold text-white truncate">
+                        {linkedSectors.length === 1
+                          ? "Setor vinculado"
+                          : `Setores vinculados (${linkedSectors.length})`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="btn-close-sectors-popover"
+                      aria-label="Fechar lista de setores"
+                      onClick={() => {
+                        setIsSectorsPopoverOpen(false);
+                        sectorsTriggerRef.current?.focus();
+                      }}
+                      className="shrink-0 rounded-lg border border-slate-700/70 bg-slate-800 p-1 text-slate-300 hover:bg-slate-700 hover:text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <ul
+                    ref={sectorsListRef}
+                    role="list"
+                    onKeyDown={handleSectorsListKeyDown}
+                    className="max-h-64 overflow-y-auto overscroll-contain p-2 space-y-1"
+                  >
+                    {linkedSectors.map((sec, idx) => (
+                      <li
+                        key={sec.id || sec.code || `${sec.name}-${idx}`}
+                        tabIndex={0}
+                        data-testid={`header-sector-item-${idx}`}
+                        className="pcp-sectors-item flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-xs text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                      >
+                        <span className="pcp-sectors-item-index inline-flex h-5 min-w-[24px] shrink-0 items-center justify-center rounded bg-sky-500/20 px-1 font-mono text-[10px] font-bold text-sky-300">
+                          {String(sec.sequenceOrder ?? idx + 1).padStart(2, "0")}
+                        </span>
+                        <span className="min-w-0 flex-1 font-medium leading-snug break-words">
+                          {sec.name}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Menu do Usuário Logado (com escolha de Tema Claro / Escuro) */}
           <div className="relative" ref={userMenuRef}>
             <button
               type="button"
               data-testid="user-menu-trigger"
-              onClick={() => setIsUserMenuOpen((prev) => !prev)}
+              onClick={() => {
+                setIsSectorsPopoverOpen(false);
+                setIsUserMenuOpen((prev) => !prev);
+              }}
               aria-haspopup="menu"
               aria-expanded={isUserMenuOpen}
               title="Abrir menu da conta, Meu Perfil e escolha de Tema"
@@ -1500,17 +1756,6 @@ export function App() {
               <span className="hidden md:inline rounded bg-slate-700 px-1.5 py-0.5 text-[10px] uppercase font-bold text-slate-300">
                 {currentUser.role}
               </span>
-              {currentUser.role === "GESTOR" && currentUser.sectors && currentUser.sectors.length > 0 ? (
-                <span className="hidden lg:inline-flex rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] uppercase font-bold text-amber-300 border border-amber-500/30">
-                  Setores: {currentUser.sectors.map((s) => s.name).join(", ")}
-                </span>
-              ) : (
-                (currentUser.sectorName || currentUser.sector?.name) && (
-                  <span className="hidden lg:inline-flex rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] uppercase font-bold text-sky-400 border border-sky-500/30">
-                    Setor: {currentUser.sectorName || currentUser.sector?.name}
-                  </span>
-                )
-              )}
               <span
                 className="inline-flex items-center gap-1 rounded bg-slate-900/70 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300 border border-slate-700/80"
                 title={`Tema atual: ${themePreference === "LIGHT" ? "Claro" : "Escuro"}`}
@@ -1550,16 +1795,12 @@ export function App() {
                     <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-300 border border-slate-700">
                       {currentUser.role}
                     </span>
-                    {currentUser.role === "GESTOR" && currentUser.sectors && currentUser.sectors.length > 0 ? (
-                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 border border-amber-500/30">
-                        {currentUser.sectors.map((s) => s.name).join(", ")}
+                    {linkedSectors.length > 0 && (
+                      <span className="pcp-sectors-pill rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200 border border-sky-400/40">
+                        {linkedSectors.length === 1
+                          ? linkedSectors[0].name
+                          : `${linkedSectors.length} setores vinculados`}
                       </span>
-                    ) : (
-                      (currentUser.sectorName || currentUser.sector?.name) && (
-                        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300 border border-sky-500/30">
-                          {currentUser.sectorName || currentUser.sector?.name}
-                        </span>
-                      )
                     )}
                   </div>
                 </div>
@@ -2968,13 +3209,133 @@ export function App() {
       )}
       {/* Modal de Configuração do Servidor Central */}
       {renderServerModal()}
-      {/* Bloqueio Obrigatório de Atualização */}
-      {mandatoryUpdate && (
-        <MandatoryUpdateOverlay
-          updateInfo={mandatoryUpdate}
-          isAuthenticated={true}
-          onRecheck={verifyAppVersion}
-        />
+      {/* Aviso não bloqueante de atualização publicada (preserva sessão ativa e fichas abertas) */}
+      {mandatoryUpdate && !softUpdateDismissed && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="soft-update-notice"
+          className="no-print fixed bottom-4 right-4 z-40 w-[calc(100vw-2rem)] max-w-sm rounded-2xl border border-sky-500/45 bg-slate-900/95 p-4 shadow-2xl backdrop-blur-md space-y-3"
+        >
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/20 text-sky-300 border border-sky-500/40">
+                <RefreshCw className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white leading-snug">
+                  Nova versão disponível (v{mandatoryUpdate.requiredVersion})
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-300 leading-relaxed">
+                  Sua sessão e formulários abertos continuam preservados. Salve sua ficha antes de atualizar.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="Minimizar aviso de atualização"
+              data-testid="btn-soft-update-dismiss"
+              onClick={() => setSoftUpdateDismissed(true)}
+              className="shrink-0 rounded-lg border border-slate-700/70 bg-slate-800 p-1 text-slate-300 hover:bg-slate-700 hover:text-white transition"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setSoftUpdateDismissed(true)}
+              className="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-[11px] font-semibold text-slate-200 transition"
+            >
+              Continuar trabalhando
+            </button>
+            <button
+              type="button"
+              disabled={isApplyingSoftUpdate}
+              data-testid="btn-soft-update-apply"
+              onClick={handleApplySoftUpdate}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-60 px-3.5 py-1.5 text-[11px] font-bold text-white shadow-md shadow-sky-600/25 transition"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isApplyingSoftUpdate ? "animate-spin" : ""}`} />
+              {isApplyingSoftUpdate ? "Atualizando..." : "Atualizar agora"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DEEP-LINK ROMANEIO (?romaneio=...) */}
+      {(deepLinkManifest || deepLinkManifestError) && (
+        <div
+          data-testid="romaneio-deeplink-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-xl rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-base font-bold text-white">
+                {deepLinkManifest
+                  ? `Romaneio ${deepLinkManifest.manifestNumber}`
+                  : "Consulta de Romaneio"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeepLinkManifest(null);
+                  setDeepLinkManifestError(null);
+                }}
+                className="rounded-lg bg-slate-800 p-1.5 text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {deepLinkManifestError ? (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-200">
+                {deepLinkManifestError}
+              </div>
+            ) : deepLinkManifest ? (
+              <div className="space-y-3 text-xs text-slate-200">
+                <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-950/70 p-3 border border-slate-800">
+                  <div><strong>OP:</strong> {deepLinkManifest.productionOrder?.opNumber || "—"}</div>
+                  <div><strong>Lote:</strong> {deepLinkManifest.opBatch?.batchNumber || "—"}</div>
+                  <div><strong>Oficina:</strong> {deepLinkManifest.sewingPartner?.name || "—"}</div>
+                  <div><strong>Previsão Retorno:</strong> {formatCalendarDateBR(deepLinkManifest.expectedReturnDate)}</div>
+                </div>
+                {(() => {
+                  let sentItems: any[] = [];
+                  try {
+                    if (deepLinkManifest.sentItemsSnapshotJson) {
+                      sentItems = JSON.parse(deepLinkManifest.sentItemsSnapshotJson);
+                    }
+                  } catch {}
+                  if (!Array.isArray(sentItems) || sentItems.length === 0) return null;
+                  return (
+                    <div className="border border-slate-800 rounded-lg overflow-hidden">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-950 text-slate-300">
+                          <tr>
+                            <th className="py-1.5 px-3 text-left">Peça / Modelagem</th>
+                            <th className="py-1.5 px-3 text-left">Cor</th>
+                            <th className="py-1.5 px-3 text-center">Tam.</th>
+                            <th className="py-1.5 px-3 text-right">Qtd.</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                          {sentItems.map((it, idx) => (
+                            <tr key={idx}>
+                              <td className="py-1.5 px-3">{it.description || it.modelName || "Peça"}</td>
+                              <td className="py-1.5 px-3">{it.color || "—"}</td>
+                              <td className="py-1.5 px-3 text-center font-mono">{it.size || "—"}</td>
+                              <td className="py-1.5 px-3 text-right font-mono font-bold">{it.quantity ?? 0}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
+              </div>
+            ) : null}
+          </div>
+        </div>
       )}
     </div>
   );

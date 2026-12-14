@@ -15,6 +15,7 @@ import {
   Layers,
 } from "lucide-react";
 import { api } from "../services/api.js";
+import { formatCalendarDateBR } from "../utils/dateUtils.js";
 import { getSocket, joinSectorRoom } from "../services/socket.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
 import { QuotationEditModal } from "./QuotationEditModal.js";
@@ -250,7 +251,7 @@ export function SacInternoPanel({ currentUser }: { currentUser?: any }) {
                       <span>Qtd. Total: <strong className="text-white">{op.totalQuantityOrdered} peças</strong></span>
                       {op.promisedDeliveryDate && (
                         <span className="text-amber-400 font-medium">
-                          Prazo: {new Date(op.promisedDeliveryDate).toLocaleDateString("pt-BR")}
+                          Prazo: {formatCalendarDateBR(op.promisedDeliveryDate)}
                         </span>
                       )}
                     </div>

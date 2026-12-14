@@ -84,6 +84,8 @@ interface TrackingOrder {
   priority: string;
   totalQuantityOrdered: number;
   totalQuantityDelivered: number;
+  percentDone?: number;
+  percentDelivered?: number;
   promisedDeliveryDate?: string | null;
   situationCode: string;
   situationLabel: string;
@@ -591,6 +593,11 @@ export function WorkflowTrackingPanel({ currentUser }: { currentUser: User }) {
                               <span className="block text-[10px] text-slate-500 mt-0.5">
                                 {op.totalQuantityOrdered} pcs • {op.batches.length} lote(s)
                               </span>
+                              {typeof op.percentDone === "number" && (
+                                <span className="block text-[10px] text-sky-400 font-semibold mt-0.5">
+                                  Rota: {op.percentDone}% · Entregue: {op.percentDelivered ?? 0}%
+                                </span>
+                              )}
                             </div>
                           </button>
                         </td>

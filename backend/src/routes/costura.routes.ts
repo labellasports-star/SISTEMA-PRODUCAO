@@ -21,9 +21,20 @@ const receiptItemSchema = z.object({
   quantityDamaged: z.number().int().min(0).default(0),
 });
 
+const returnedPieceSchema = z.object({
+  pieceKey: z.string().optional(),
+  productModel: z.string().optional(),
+  colorName: z.string().optional(),
+  size: z.string().min(1),
+  customName: z.string().nullable().optional(),
+  customNumber: z.string().nullable().optional(),
+  status: z.enum(["OK", "MISSING", "DAMAGED"]),
+});
+
 const sewingReceiptSchema = z.object({
   pin: z.string().min(4, "PIN de assinatura digital é obrigatório."),
   items: z.array(receiptItemSchema).min(1, "É obrigatório informar ao menos um item recebido da oficina."),
+  returnedPieces: z.array(returnedPieceSchema).optional(),
   notes: z.string().optional(),
 });
 
@@ -61,7 +72,7 @@ costuraRouter.post("/batches/:batchId/sewing-receipt", async (req: Authenticated
       });
     }
 
-    const { pin, items, notes } = parseResult.data;
+    const { pin, items, returnedPieces, notes } = parseResult.data;
 
     // 2. Buscar lote
     const batch = await prisma.opBatch.findUnique({
@@ -214,6 +225,7 @@ costuraRouter.post("/batches/:batchId/sewing-receipt", async (req: Authenticated
           totalDamaged: newItemsDamaged,
           digitalSignatureHash: signatureHash,
           notes: notes || null,
+          returnedPiecesJson: returnedPieces && returnedPieces.length > 0 ? JSON.stringify(returnedPieces) : null,
           items: {
             create: items.map((it) => ({
               size: it.size,
@@ -534,8 +546,18 @@ costuraRouter.get("/batches/:batchId/sewing-receipts", async (req: Authenticated
     const totalAccounted = totalReceivedOk + totalMissing + totalDamaged;
     const remainingToReceive = Math.max(0, manifest.totalQuantity - totalAccounted);
 
+    let sentItemsSnapshot: any[] = [];
+    const rawSnap = (manifest as any).sentItemsSnapshotJson || null;
+    if (rawSnap) {
+      try {
+        const parsed = JSON.parse(rawSnap);
+        if (Array.isArray(parsed)) sentItemsSnapshot = parsed;
+      } catch {}
+    }
+
     return res.json({
       manifest,
+      sentItemsSnapshot,
       summary: {
         totalSent: manifest.totalQuantity,
         totalReceivedOk,

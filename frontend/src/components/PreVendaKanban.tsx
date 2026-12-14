@@ -32,6 +32,11 @@ import {
 } from "lucide-react";
 import { api } from "../services/api.js";
 import { getSocket } from "../services/socket.js";
+import {
+  serializeCalendarDateInput,
+  toCalendarDateInputValue,
+  formatCalendarDateBR,
+} from "../utils/dateUtils.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
 import { OpPrintSheetModal } from "./OpPrintSheetModal.js";
 import { QuotationModelagensEditor } from "./QuotationModelagensEditor.js";
@@ -186,6 +191,9 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
   const totalQuantity = String(consolidatedTotals.totalQuantity);
 
   const [budgetAmount, setBudgetAmount] = useState("0.00");
+  const [discountAmount, setDiscountAmount] = useState("0.00");
+  const [depositAmount, setDepositAmount] = useState("0.00");
+  const [confirmDeposit, setConfirmDeposit] = useState(false);
   const [desiredDeadline, setDesiredDeadline] = useState("");
   const [briefingText, setBriefingText] = useState("");
   const [observations, setObservations] = useState("");
@@ -491,6 +499,9 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     setSimplifiedReqs([createDefaultSimplifiedReq(catalogProducts)]);
     setModels([createDefaultModelagem(allocModelUid(), allocGradeKey(), catalogProducts)]);
     setBudgetAmount("0.00");
+    setDiscountAmount("0.00");
+    setDepositAmount("0.00");
+    setConfirmDeposit(false);
     setDesiredDeadline("");
     setBriefingText("");
     setObservations("");
@@ -523,10 +534,13 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     setCustomerEmail(quotation.customer?.email || "");
     setTeamName(quotation.teamName || "");
     setProductsSummary(quotation.productsSummary || "");
-    setBudgetAmount(Number(quotation.budgetAmount || 0).toFixed(2));
-    setDesiredDeadline(
-      quotation.desiredDeadline ? quotation.desiredDeadline.substring(0, 10) : ""
+    setBudgetAmount(
+      (Number(quotation.budgetAmount || 0) + Number(quotation.discountAmount || 0)).toFixed(2)
     );
+    setDiscountAmount(Number(quotation.discountAmount || 0).toFixed(2));
+    setDepositAmount(Number(quotation.depositAmount || 0).toFixed(2));
+    setConfirmDeposit(Boolean(quotation.depositConfirmed));
+    setDesiredDeadline(toCalendarDateInputValue(quotation.desiredDeadline));
     setBriefingText(quotation.designBrief?.briefingText || "");
     setObservations(quotation.observations || "");
 
@@ -694,6 +708,19 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
         }
       }
 
+      const parsedDiscount = Math.max(0, Number(discountAmount || 0));
+      const subtotalNum = Number(totalAmt.toFixed(2));
+      if (parsedDiscount > subtotalNum) {
+        setFormError("O desconto não pode ser maior que o subtotal do orçamento.");
+        return;
+      }
+      const finalAmt = Math.max(0, Number((subtotalNum - parsedDiscount).toFixed(2)));
+      const parsedDeposit = Math.max(0, Number(depositAmount || 0));
+      if (parsedDeposit > finalAmt) {
+        setFormError("O valor da entrada não pode ser maior que o valor final.");
+        return;
+      }
+
       setIsSubmitting(true);
       try {
         const payload = {
@@ -706,8 +733,11 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
           teamName,
           productsSummary: productsSummary.trim() || simplifiedCalc.productsSummary,
           totalQuantity: totalQty,
-          budgetAmount: Number(totalAmt.toFixed(2)),
-          desiredDeadline: desiredDeadline ? new Date(desiredDeadline).toISOString() : undefined,
+          budgetAmount: finalAmt,
+          discountAmount: parsedDiscount,
+          depositAmount: parsedDeposit,
+          confirmDeposit,
+          desiredDeadline: serializeCalendarDateInput(desiredDeadline),
           briefingText,
           observations: observations.trim() || undefined,
           managerPin: managerPin.trim() || undefined,
@@ -758,9 +788,22 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
       }
     }
 
+    const parsedDiscount = Math.max(0, Number(discountAmount || 0));
+    const subtotalBudget = Number(built.totalAmount.toFixed(2));
+    if (parsedDiscount > subtotalBudget) {
+      setFormError("O desconto não pode ser maior que o subtotal do orçamento.");
+      return;
+    }
+    const finalBudgetAfterDiscount = Math.max(0, Number((subtotalBudget - parsedDiscount).toFixed(2)));
+    const parsedDeposit = Math.max(0, Number(depositAmount || 0));
+    if (parsedDeposit > finalBudgetAfterDiscount) {
+      setFormError("O valor da entrada não pode ser maior que o valor final.");
+      return;
+    }
+
     setIsSubmitting(true);
     try {
-      const calculatedBudget = built.totalAmount;
+      const calculatedBudget = finalBudgetAfterDiscount;
       const resolvedSummary = productsSummary.trim() || built.productsSummary;
       const itemsPayload = built.itemsPayload;
 
@@ -776,7 +819,10 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
           productsSummary: resolvedSummary,
           totalQuantity: qty,
           budgetAmount: calculatedBudget,
-          desiredDeadline: desiredDeadline ? new Date(desiredDeadline).toISOString() : undefined,
+          discountAmount: parsedDiscount,
+          depositAmount: parsedDeposit,
+          confirmDeposit,
+          desiredDeadline: serializeCalendarDateInput(desiredDeadline),
           briefingText,
           observations,
           managerPin: managerPin.trim() || undefined,
@@ -803,7 +849,10 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
           productsSummary: resolvedSummary,
           totalQuantity: qty,
           budgetAmount: calculatedBudget,
-          desiredDeadline: desiredDeadline ? new Date(desiredDeadline).toISOString() : undefined,
+          discountAmount: parsedDiscount,
+          depositAmount: parsedDeposit,
+          confirmDeposit,
+          desiredDeadline: serializeCalendarDateInput(desiredDeadline),
           briefingText,
           observations: observations.trim() || undefined,
           managerPin: managerPin.trim() || undefined,
@@ -840,9 +889,8 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
       const details = await api.getQuotationDetails(id);
       setSelectedQuotation(details);
       setAcceptDeadline(
-        details.desiredDeadline
-          ? details.desiredDeadline.substring(0, 10)
-          : new Date(Date.now() + 20 * 86400000).toISOString().substring(0, 10)
+        toCalendarDateInputValue(details.desiredDeadline) ||
+          new Date(Date.now() + 20 * 86400000).toISOString().substring(0, 10)
       );
       setAcceptByPerson(details.commercialTermsAcceptedBy || details.customer?.contactName || "");
       setAcceptNotes(details.commercialTermsNotes || "");
@@ -864,7 +912,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     setIsSubmittingAccept(true);
     try {
       await api.acceptAndRequestArt(selectedQuotation.id, {
-        desiredDeadline: new Date(acceptDeadline).toISOString(),
+        desiredDeadline: serializeCalendarDateInput(acceptDeadline) || acceptDeadline,
         acceptedBy: acceptByPerson.trim() || selectedQuotation.customer?.contactName || "Cliente",
         notes: acceptNotes.trim() || undefined,
         requestArt: true,
@@ -918,9 +966,8 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
     setApprovalNotes("Arte conferida e aprovada sem ressalvas pelo cliente.");
     setForwardToProduction(forwardImmediately);
     setPromisedDeliveryDate(
-      quotation.desiredDeadline
-        ? quotation.desiredDeadline.substring(0, 10)
-        : new Date(Date.now() + 15 * 86400000).toISOString().substring(0, 10)
+      toCalendarDateInputValue(quotation.desiredDeadline) ||
+        new Date(Date.now() + 15 * 86400000).toISOString().substring(0, 10)
     );
     setTechnicalNotes("");
     setApprovalError("");
@@ -945,8 +992,11 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
       // 2. Se marcado para encaminhar para produção OU se a arte já estava aprovada (conversão explícita)
       if (forwardToProduction || selectedQuotation.isArtworkApproved || selectedQuotation.status === "ORCAMENTO_APROVADO") {
         await api.convertToOp(selectedQuotation.id, {
-          promisedDeliveryDate: new Date(promisedDeliveryDate).toISOString(),
+          promisedDeliveryDate: serializeCalendarDateInput(promisedDeliveryDate) || promisedDeliveryDate,
           finalNegotiatedAmount: selectedQuotation.budgetAmount,
+          discountAmount: selectedQuotation.discountAmount ?? 0,
+          depositAmount: selectedQuotation.depositAmount ?? 0,
+          confirmDeposit: selectedQuotation.depositConfirmed ?? false,
           technicalNotes,
         });
       }
@@ -1043,7 +1093,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                       {q.desiredDeadline && (
                         <span className="flex items-center gap-1 text-[10px] text-amber-300">
                           <Calendar className="h-3 w-3" />
-                          {new Date(q.desiredDeadline).toLocaleDateString("pt-BR")}
+                          {formatCalendarDateBR(q.desiredDeadline)}
                         </span>
                       )}
                     </div>
@@ -1450,7 +1500,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                 </div>
                 <div>
                   <label className="text-xs text-slate-300 font-medium flex items-center justify-between">
-                    <span>Valor Orçado (R$) *</span>
+                    <span>Subtotal do Orçamento (R$) *</span>
                     <span className="text-[10px] text-sky-400 font-normal">Cálculo automático</span>
                   </label>
                   <input
@@ -1473,6 +1523,75 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                   />
                 </div>
               </div>
+
+              {/* Desconto, Entrada e Saldo a Pagar na Retirada */}
+              {(() => {
+                const subNum = Math.max(0, Number(budgetAmount || 0));
+                const discNum = Math.max(0, Number(discountAmount || 0));
+                const finalNum = Math.max(0, Number((subNum - discNum).toFixed(2)));
+                const depNum = Math.max(0, Number(depositAmount || 0));
+                const paidDep = confirmDeposit ? depNum : 0;
+                const balNum = Math.max(0, Number((finalNum - paidDep).toFixed(2)));
+                return (
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-3">
+                    <div className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+                      Desconto, Entrada e Saldo na Retirada
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="text-xs text-slate-300 font-medium">Desconto (R$)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          max={subNum}
+                          data-testid="input-quotation-discount"
+                          value={discountAmount}
+                          onChange={(e) => setDiscountAmount(e.target.value)}
+                          className="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-slate-300 font-medium">Valor da Entrada (R$)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          max={finalNum}
+                          data-testid="input-quotation-deposit"
+                          value={depositAmount}
+                          onChange={(e) => setDepositAmount(e.target.value)}
+                          className="mt-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
+                        />
+                      </div>
+                      <div className="flex flex-col justify-end">
+                        <label className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-950/20 px-3 py-2 text-xs text-emerald-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={confirmDeposit}
+                            onChange={(e) => setConfirmDeposit(e.target.checked)}
+                            data-testid="checkbox-quotation-deposit-confirmed"
+                            className="accent-emerald-500"
+                          />
+                          <span>Entrada já recebida</span>
+                        </label>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800 text-xs">
+                      <span className="text-slate-400">
+                        Subtotal: <strong className="text-slate-200">{formatCurrencyBR(subNum)}</strong> · Desconto:{" "}
+                        <strong className="text-rose-400">-{formatCurrencyBR(discNum)}</strong>
+                      </span>
+                      <span className="text-emerald-300 font-bold">
+                        Valor Final: {formatCurrencyBR(finalNum)}
+                      </span>
+                      <span className="text-amber-300 font-bold">
+                        Saldo na retirada: {formatCurrencyBR(balNum)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Autorização por PIN para pedidos abaixo de 10 peças */}
               {Number(totalQuantity) >= 1 && Number(totalQuantity) < 10 && (
@@ -2106,7 +2225,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                 </span>
                 {selectedQuotation.desiredDeadline && (
                   <span className="text-amber-300 font-mono font-bold">
-                    Entrega acordada: {new Date(selectedQuotation.desiredDeadline).toLocaleDateString("pt-BR")}
+                    Entrega acordada: {formatCalendarDateBR(selectedQuotation.desiredDeadline)}
                   </span>
                 )}
               </div>
@@ -2632,7 +2751,7 @@ export function PreVendaKanban({ currentUser }: { currentUser?: any }) {
                   <span className="text-slate-400 block">Prazo Desejado</span>
                   <strong className="text-amber-300 text-sm">
                     {selectedQuotation.desiredDeadline
-                      ? new Date(selectedQuotation.desiredDeadline).toLocaleDateString("pt-BR")
+                      ? formatCalendarDateBR(selectedQuotation.desiredDeadline)
                       : "A definir"}
                   </strong>
                 </div>

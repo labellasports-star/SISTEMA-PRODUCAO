@@ -285,6 +285,7 @@ app.use((req, res, next) => {
 
 // Detecção dinâmica de build estático do frontend (SPA) para produção / rede local
 const candidateDistDirs = [
+  ...(process.env.PCP_FRONTEND_DIST_DIR ? [path.resolve(process.env.PCP_FRONTEND_DIST_DIR)] : []),
   path.resolve(process.cwd(), "frontend", "dist"),
   path.resolve(process.cwd(), "..", "frontend", "dist"),
 ];

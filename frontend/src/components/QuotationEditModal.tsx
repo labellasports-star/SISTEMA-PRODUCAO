@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { api } from "../services/api.js";
 import { QuotationModelagensEditor } from "./QuotationModelagensEditor.js";
+import { serializeCalendarDateInput, toCalendarDateInputValue } from "../utils/dateUtils.js";
 import {
   ModelagemForm,
   calculateAllModelsTotals,
@@ -49,6 +50,9 @@ export function QuotationEditModal({
   const [teamName, setTeamName] = useState("");
   const [productsSummary, setProductsSummary] = useState("");
   const [budgetAmount, setBudgetAmount] = useState("0.00");
+  const [discountAmount, setDiscountAmount] = useState("0.00");
+  const [depositAmount, setDepositAmount] = useState("0.00");
+  const [confirmDeposit, setConfirmDeposit] = useState(false);
   const [desiredDeadline, setDesiredDeadline] = useState("");
   const [briefingText, setBriefingText] = useState("");
   const [observations, setObservations] = useState("");
@@ -109,10 +113,13 @@ export function QuotationEditModal({
         setCustomerEmail(quotation.customer?.email || "");
         setTeamName(quotation.teamName || "");
         setProductsSummary(quotation.productsSummary || "");
-        setBudgetAmount(Number(quotation.budgetAmount || 0).toFixed(2));
-        setDesiredDeadline(
-          quotation.desiredDeadline ? quotation.desiredDeadline.substring(0, 10) : ""
+        setBudgetAmount(
+          (Number(quotation.budgetAmount || 0) + Number(quotation.discountAmount || 0)).toFixed(2)
         );
+        setDiscountAmount(Number(quotation.discountAmount || 0).toFixed(2));
+        setDepositAmount(Number(quotation.depositAmount || 0).toFixed(2));
+        setConfirmDeposit(Boolean(quotation.depositConfirmed));
+        setDesiredDeadline(toCalendarDateInputValue(quotation.desiredDeadline));
         setBriefingText(quotation.designBrief?.briefingText || "");
         setObservations(quotation.observations || "");
 
@@ -235,6 +242,21 @@ export function QuotationEditModal({
         }
       }
 
+      const parsedDiscount = Math.max(0, Number(discountAmount || 0));
+      const baseSubtotal = !hasStructuredGroups && built ? built.totalAmount : Number(budgetAmount || 0);
+      if (parsedDiscount > baseSubtotal) {
+        setFormError("O desconto não pode ser maior que o subtotal.");
+        setIsSaving(false);
+        return;
+      }
+      const finalAfterDiscount = Math.max(0, Number((baseSubtotal - parsedDiscount).toFixed(2)));
+      const parsedDeposit = Math.max(0, Number(depositAmount || 0));
+      if (parsedDeposit > finalAfterDiscount) {
+        setFormError("O valor da entrada não pode ser maior que o valor final.");
+        setIsSaving(false);
+        return;
+      }
+
       const payload: any = {
         customer: {
           companyName: customerName,
@@ -243,7 +265,10 @@ export function QuotationEditModal({
           email: customerEmail.trim(),
         },
         teamName,
-        desiredDeadline: desiredDeadline ? new Date(desiredDeadline).toISOString() : undefined,
+        desiredDeadline: serializeCalendarDateInput(desiredDeadline),
+        discountAmount: parsedDiscount,
+        depositAmount: parsedDeposit,
+        confirmDeposit,
         observations,
         technicalNotes: isAdmin && opNumberLabel ? technicalNotes : undefined,
         priority: isAdmin && opNumberLabel ? opPriority : undefined,
@@ -262,7 +287,7 @@ export function QuotationEditModal({
       if (!hasStructuredGroups && built) {
         payload.productsSummary = productsSummary.trim() || built.productsSummary;
         payload.totalQuantity = built.totalQuantity;
-        payload.budgetAmount = built.totalAmount;
+        payload.budgetAmount = finalAfterDiscount;
         payload.items = built.itemsPayload;
       }
 
@@ -478,20 +503,71 @@ export function QuotationEditModal({
                 />
 
                 {/* TOTAIS DA FICHA */}
-                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs">
-                  <span>
-                    Total Geral de Peças ({models.length}{" "}
-                    {models.length === 1 ? "modelagem" : "modelagens"}):{" "}
-                    <strong className="text-white text-sm">{totalPiecesCount} pcs</strong>
-                  </span>
-                  {!isOperator && (
+                <div className="space-y-3 p-3.5 rounded-lg bg-slate-950 border border-slate-800 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span>
-                      Valor Calculado do Orçamento:{" "}
-                      <strong className="text-emerald-400 text-sm font-mono">
-                        {formatCurrencyBR(Number(budgetAmount || 0))}
-                      </strong>
+                      Total Geral de Peças ({models.length}{" "}
+                      {models.length === 1 ? "modelagem" : "modelagens"}):{" "}
+                      <strong className="text-white text-sm">{totalPiecesCount} pcs</strong>
                     </span>
-                  )}
+                    {!isOperator && (
+                      <span>
+                        Subtotal:{" "}
+                        <strong className="text-slate-200 text-sm font-mono">
+                          {formatCurrencyBR(Number(budgetAmount || 0))}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                  {!isOperator && (() => {
+                    const subNum = Math.max(0, Number(budgetAmount || 0));
+                    const discNum = Math.max(0, Number(discountAmount || 0));
+                    const finNum = Math.max(0, Number((subNum - discNum).toFixed(2)));
+                    const depNum = Math.max(0, Number(depositAmount || 0));
+                    const paidDep = confirmDeposit ? depNum : 0;
+                    const balNum = Math.max(0, Number((finNum - paidDep).toFixed(2)));
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-800/80 items-end">
+                        <div>
+                          <label className="text-[11px] text-slate-400 block mb-1">Desconto (R$)</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            max={subNum}
+                            value={discountAmount}
+                            onChange={(e) => setDiscountAmount(e.target.value)}
+                            className="w-full rounded bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[11px] text-slate-400 block mb-1">Entrada (R$)</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            max={finNum}
+                            value={depositAmount}
+                            onChange={(e) => setDepositAmount(e.target.value)}
+                            className="w-full rounded bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                          />
+                        </div>
+                        <label className="flex items-center gap-1.5 rounded bg-emerald-950/30 border border-emerald-500/30 px-2.5 py-1.5 text-[11px] text-emerald-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={confirmDeposit}
+                            onChange={(e) => setConfirmDeposit(e.target.checked)}
+                            className="accent-emerald-500"
+                          />
+                          <span>Entrada recebida</span>
+                        </label>
+                        <div className="text-right">
+                          <div className="text-emerald-400 font-bold font-mono">Final: {formatCurrencyBR(finNum)}</div>
+                          <div className="text-amber-300 font-semibold font-mono">Saldo: {formatCurrencyBR(balNum)}</div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </>
             )}

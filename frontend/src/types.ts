@@ -90,6 +90,7 @@ export interface DispatchManifest {
   sewingPartnerId: string;
   totalQuantity: number;
   sizeGridBreakdown: string;
+  sentItemsSnapshotJson?: string | null;
   expectedReturnDate: string;
   createdById: string;
   createdAt: string;

@@ -455,6 +455,7 @@ const deliverManifestSchema = z.object({
   deliveredRecipient: z.string().min(2, "Nome da pessoa que recebeu a entrega é obrigatório."),
   notes: z.string().optional(),
   deliveredAt: z.string().optional(),
+  confirmRemainingPayment: z.boolean().optional(),
 });
 
 // POST /api/production/delivery-manifests/:manifestId/deliver
@@ -477,7 +478,7 @@ expedicaoRouter.post("/delivery-manifests/:manifestId/deliver", async (req: Auth
       });
     }
 
-    const { pin, deliveredRecipient, notes, deliveredAt } = parseResult.data;
+    const { pin, deliveredRecipient, notes, deliveredAt, confirmRemainingPayment } = parseResult.data;
 
     // 1. Validar PIN do expedidor
     const dbUser = await prisma.user.findUnique({ where: { id: user.id } });
@@ -568,7 +569,31 @@ expedicaoRouter.post("/delivery-manifests/:manifestId/deliver", async (req: Auth
         });
       }
 
-      // 3. Regra de Fechamento da OP:
+      // 3. Regra de Fechamento da OP e Quitação na Retirada:
+      if (confirmRemainingPayment === true) {
+        const paymentTimestamp = new Date();
+        await tx.productionOrder.update({
+          where: { id: manifest.productionOrderId },
+          data: {
+            remainingPaid: true,
+            remainingPaidAt: manifest.productionOrder.remainingPaidAt || paymentTimestamp,
+            remainingPaidById: manifest.productionOrder.remainingPaidById || user.id,
+            remainingPaidByName: manifest.productionOrder.remainingPaidByName || user.name,
+          },
+        });
+        if (manifest.productionOrder.quotationId) {
+          await tx.quotation.update({
+            where: { id: manifest.productionOrder.quotationId },
+            data: {
+              remainingPaid: true,
+              remainingPaidAt: paymentTimestamp,
+              remainingPaidById: user.id,
+              remainingPaidByName: user.name,
+            },
+          });
+        }
+      }
+
       // A OP só fecha quando TODOS os lotes e sublotes estiverem com status DELIVERED.
       // Se houver qualquer lote em setor anterior ou em retrabalho, a OP NÃO pode fechar!
       const allBatchesOfOrder = await tx.opBatch.findMany({

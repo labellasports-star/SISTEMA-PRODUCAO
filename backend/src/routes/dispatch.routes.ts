@@ -8,6 +8,13 @@ import { logAudit } from "../utils/audit.js";
 import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
 import { getCanonicalDisplayForBatch, resolveOpBatchByIdentifier } from "../utils/batchNumbering.js";
 import { resolveBatchSizeGridForOperation } from "../utils/batchComposition.js";
+import {
+  parseCalendarDateToUtcNoon,
+  toCalendarDateString,
+  formatCalendarDateBR,
+  formatTimestampBR,
+} from "../utils/dateUtils.js";
+import { generateXlsxBuffer } from "../utils/xlsxGenerator.js";
 import { io } from "../server.js";
 
 export const dispatchRouter = Router();
@@ -145,16 +152,23 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
       });
     }
 
-    // 5. Validação da Data Prevista de Retorno (deve ser futura)
-    const returnDate = new Date(expectedReturnDate);
-    if (isNaN(returnDate.getTime()) || returnDate <= new Date()) {
+    // 5. Validação da Data Prevista de Retorno (calendário em America/Sao_Paulo, >= hoje)
+    const returnDate = parseCalendarDateToUtcNoon(expectedReturnDate);
+    const todaySaoPaulo = toCalendarDateString(new Date(Date.now() - 3 * 3600 * 1000));
+    const returnYmd = toCalendarDateString(returnDate);
+    if (!returnDate || !returnYmd || returnYmd < todaySaoPaulo) {
       return res.status(400).json({
-        error: "O prazo acordado de retorno deve ser uma data e hora futura.",
+        error: "O prazo acordado de retorno deve ser uma data igual ou posterior a hoje.",
       });
     }
 
-    // 6. Resolução e validação das quantidades por tamanho (coerência com o lote)
+    // 6. Resolução e validação das quantidades por tamanho/peça (coerência com o lote)
     let sizeGridBreakdown: Record<string, number> = {};
+    const resolvedOpGrid = resolveBatchSizeGridForOperation(
+      batch,
+      batch.productionOrder.batches || [],
+      batch.productionOrder.quotation?.items || []
+    );
     if (rawSizeGrid && Object.keys(rawSizeGrid).length > 0) {
       for (const [sz, qty] of Object.entries(rawSizeGrid)) {
         const cleanSz = String(sz).trim();
@@ -162,15 +176,8 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
           sizeGridBreakdown[cleanSz] = (sizeGridBreakdown[cleanSz] || 0) + Number(qty);
         }
       }
-    } else {
-      const resolved = resolveBatchSizeGridForOperation(
-        batch,
-        batch.productionOrder.batches || [],
-        batch.productionOrder.quotation?.items || []
-      );
-      if (resolved.status !== "INCOMPLETE" && Object.keys(resolved.sizeGrid).length > 0) {
-        sizeGridBreakdown = resolved.sizeGrid;
-      }
+    } else if (resolvedOpGrid.status !== "INCOMPLETE" && Object.keys(resolvedOpGrid.sizeGrid).length > 0) {
+      sizeGridBreakdown = resolvedOpGrid.sizeGrid;
     }
 
     const totalGrid = Object.values(sizeGridBreakdown).reduce((sum, qty) => sum + qty, 0);
@@ -179,6 +186,39 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
         error: `A soma das quantidades da grade (${totalGrid} peças) diverge da quantidade total do lote (${batch.quantity} peças).`,
       });
     }
+
+    // Snapshot exato das peças enviadas neste lote para preservar reimpressões do romaneio
+    const sentItemsSnapshot =
+      resolvedOpGrid.items && resolvedOpGrid.items.length > 0
+        ? resolvedOpGrid.items.map((it: any) => ({
+            description: [
+              it.productModel || batch.productionOrder.productType,
+              it.colorName || null,
+              it.size && it.size !== "UNICO" ? `Tam. ${it.size}` : null,
+              it.customName || it.customNumber
+                ? `${it.customName || ""}${it.customNumber ? ` #${it.customNumber}` : ""}`.trim()
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            productModel: it.productModel || batch.productionOrder.productType,
+            colorName: it.colorName || null,
+            gender: it.gender || null,
+            size: it.size || "UNICO",
+            quantity: Number(it.quantity || 0),
+            customName: it.customName || null,
+            customNumber: it.customNumber || null,
+          }))
+        : Object.entries(sizeGridBreakdown).map(([sz, qty]) => ({
+            description: `${batch.productionOrder.productType}${sz !== "UNICO" ? ` · Tam. ${sz}` : ""}`,
+            productModel: batch.productionOrder.productType,
+            colorName: null,
+            gender: null,
+            size: sz,
+            quantity: qty,
+            customName: null,
+            customNumber: null,
+          }));
 
     // 7. Determinação do Setor de Destino (Setor 12: COSTURA)
     const nextSector = await prisma.sector.findUnique({
@@ -202,8 +242,9 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
       timestamp: nowIso,
     });
 
-    // 10. Payload estruturado para QR Code (inclui batchId imutável para abrir o lote mesmo após renumerações)
+    // 10. Payload estruturado para QR Code com identificador estável (manifestNumber) e URL direta do PCP
     const qrPayload = JSON.stringify({
+      url: `/?romaneio=${encodeURIComponent(manifestNumber)}`,
       manifestNumber,
       batchId: batch.id,
       batchNumber: batch.batchNumber,
@@ -211,14 +252,14 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
       customerName: batch.productionOrder.customer?.companyName || "Cliente",
       partnerName: partner.name,
       totalQuantity: batch.quantity,
-      expectedReturnDate: returnDate.toISOString().split("T")[0],
+      expectedReturnDate: returnYmd,
       signatureHash: signatureHash.substring(0, 16),
       issuedAt: nowIso,
     });
 
     // 11. Transação segura atômica
     const result = await prisma.$transaction(async (tx) => {
-      // Criação do Romaneio de Envio
+      // Criação do Romaneio de Envio com snapshot das peças enviadas
       const manifest = await tx.dispatchManifest.create({
         data: {
           manifestNumber,
@@ -227,6 +268,7 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
           sewingPartnerId: partner.id,
           totalQuantity: batch.quantity,
           sizeGridBreakdown: JSON.stringify(sizeGridBreakdown),
+          sentItemsSnapshotJson: JSON.stringify(sentItemsSnapshot),
           expectedReturnDate: returnDate,
           createdById: user.id,
           digitalSignatureHash: signatureHash,
@@ -368,24 +410,43 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
 
 // -----------------------------------------------------------------------------
 // 2. GET /api/production/dispatch/manifests/:id
-// Consulta de Romaneio por ID
+// Consulta de Romaneio por ID ou número estável (ex: RE-2026-00001) para QR Code
 // -----------------------------------------------------------------------------
 dispatchRouter.get("/dispatch/manifests/:id", async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
     const user = req.user!;
+    if (user.role === "OPERADOR" && !canUserAccessAnySector(user, ["DESPACHE_OFICINA", "COSTURA"])) {
+      return res.status(403).json({
+        error: "Acesso negado: Você não possui permissão para consultar romaneios de envio.",
+      });
+    }
     if (user.role === "GESTOR" && isRestrictedGestor(user) && !canUserAccessAnySector(user, ["DESPACHE_OFICINA", "COSTURA"])) {
       return res.status(403).json({
         error: "Acesso negado: Você não possui vínculo com os setores de Despache ou Costura para consultar romaneios de envio.",
       });
     }
+    if (!["ADMIN", "GESTOR", "OPERADOR"].includes(user.role)) {
+      return res.status(403).json({
+        error: "Acesso negado: Perfil sem permissão para consultar romaneios de oficina.",
+      });
+    }
 
-    const manifest = await prisma.dispatchManifest.findUnique({
-      where: { id },
+    const manifest = await prisma.dispatchManifest.findFirst({
+      where: {
+        OR: [{ id }, { manifestNumber: id }],
+      },
       include: {
         sewingPartner: true,
         createdBy: { select: { id: true, name: true, role: true, email: true } },
         lastReprintBy: { select: { id: true, name: true, role: true } },
+        receipts: {
+          include: {
+            items: true,
+            operator: { select: { id: true, name: true, role: true } },
+          },
+          orderBy: { receiptNumber: "asc" },
+        },
         opBatch: {
           include: {
             currentSector: true,
@@ -407,7 +468,165 @@ dispatchRouter.get("/dispatch/manifests/:id", async (req: AuthenticatedRequest, 
     return res.json(manifest);
   } catch (err: any) {
     console.error("Erro ao consultar romaneio:", err);
-    return res.status(500).json({ error: "Erro ao consultar romaneio." });
+    return res.status(500).json({ error: "Erro consultar romaneio." });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// 2.1 GET /api/production/dispatch/export-xlsx
+// Exportação XLSX de envios e devoluções das oficinas (sem contar envios em duplicidade)
+// -----------------------------------------------------------------------------
+dispatchRouter.get("/dispatch/export-xlsx", async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    if (!["ADMIN", "GESTOR", "OPERADOR"].includes(user.role)) {
+      return res.status(403).json({ error: "Acesso negado para exportar planilha de oficinas." });
+    }
+    if (
+      (user.role === "OPERADOR" || (user.role === "GESTOR" && isRestrictedGestor(user))) &&
+      !canUserAccessAnySector(user, ["DESPACHE_OFICINA", "COSTURA"])
+    ) {
+      return res.status(403).json({
+        error: "Acesso negado: Você não possui vínculo com Despache ou Costura para exportar esta planilha.",
+      });
+    }
+
+    const manifests = await prisma.dispatchManifest.findMany({
+      orderBy: { createdAt: "desc" },
+      include: {
+        sewingPartner: true,
+        opBatch: true,
+        productionOrder: true,
+        receipts: {
+          orderBy: { receivedAt: "asc" },
+          include: {
+            items: true,
+            operator: { select: { name: true } },
+          },
+        },
+      },
+    });
+
+    const summaryRows: any[][] = [];
+    const partialRows: any[][] = [];
+
+    for (const m of manifests) {
+      let sentDesc = m.productionOrder?.productType || "Peças";
+      if ((m as any).sentItemsSnapshotJson) {
+        try {
+          const snap = JSON.parse((m as any).sentItemsSnapshotJson);
+          if (Array.isArray(snap) && snap.length > 0) {
+            sentDesc = snap
+              .map((it: any) => `${it.quantity}x ${it.description || it.productModel}`)
+              .join(" | ");
+          }
+        } catch {}
+      } else {
+        try {
+          const grid = JSON.parse(m.sizeGridBreakdown || "{}");
+          const parts = Object.entries(grid).map(([sz, q]) => `${sz}:${q}`);
+          if (parts.length > 0) sentDesc = `${sentDesc} (${parts.join(", ")})`;
+        } catch {}
+      }
+
+      const okSum = m.receipts.reduce((s, r) => s + Number(r.totalReceivedOk || 0), 0);
+      const missingSum = m.receipts.reduce((s, r) => s + Number(r.totalMissing || 0), 0);
+      const damagedSum = m.receipts.reduce((s, r) => s + Number(r.totalDamaged || 0), 0);
+      const pendingBalance = Math.max(0, Number(m.totalQuantity || 0) - (okSum + missingSum + damagedSum));
+      const lastReturnDate =
+        m.receipts.length > 0
+          ? formatTimestampBR(m.receipts[m.receipts.length - 1].receivedAt)
+          : ""; // Em branco quando ainda não houve devolução
+
+      summaryRows.push([
+        m.productionOrder?.opNumber || "",
+        m.opBatch?.subdivisionCode || m.opBatch?.batchNumber || "",
+        m.manifestNumber,
+        m.sewingPartner?.name || "",
+        formatTimestampBR(m.createdAt),
+        formatCalendarDateBR(m.expectedReturnDate, ""),
+        lastReturnDate,
+        sentDesc,
+        Number(m.totalQuantity || 0),
+        okSum,
+        missingSum,
+        damagedSum,
+        pendingBalance,
+        m.receiptStatus || "PENDING",
+        m.notes || "",
+      ]);
+
+      for (const r of m.receipts) {
+        const sizeDetail = (r.items || [])
+          .map((it) => `${it.size}: OK ${it.quantityReceivedOk}/Falt ${it.quantityMissing}/Danif ${it.quantityDamaged}`)
+          .join(" | ");
+        partialRows.push([
+          m.productionOrder?.opNumber || "",
+          m.opBatch?.subdivisionCode || m.opBatch?.batchNumber || "",
+          m.manifestNumber,
+          m.sewingPartner?.name || "",
+          `#${r.receiptNumber}`,
+          formatTimestampBR(r.receivedAt),
+          r.operator?.name || "",
+          Number(r.totalReceivedOk || 0),
+          Number(r.totalMissing || 0),
+          Number(r.totalDamaged || 0),
+          sizeDetail,
+          r.notes || "",
+        ]);
+      }
+    }
+
+    const xlsxBuffer = generateXlsxBuffer([
+      {
+        name: "Envios e Resumo",
+        headers: [
+          "OP",
+          "Lote",
+          "Romaneio",
+          "Oficina",
+          "Data de Envio",
+          "Previsão de Retorno",
+          "Data Real de Devolução",
+          "Peças Enviadas",
+          "Qtd. Enviada",
+          "Recebidas OK",
+          "Faltantes",
+          "Danificadas",
+          "Saldo Pendente",
+          "Status",
+          "Observações",
+        ],
+        rows: summaryRows,
+        colWidths: [14, 12, 16, 26, 20, 18, 20, 44, 14, 14, 12, 12, 15, 22, 28],
+      },
+      {
+        name: "Devoluções Parciais",
+        headers: [
+          "OP",
+          "Lote",
+          "Romaneio",
+          "Oficina",
+          "Recebimento",
+          "Data Real da Devolução",
+          "Conferente",
+          "Recebidas OK",
+          "Faltantes",
+          "Danificadas",
+          "Detalhamento por Tamanho",
+          "Observações",
+        ],
+        rows: partialRows,
+        colWidths: [14, 12, 16, 26, 14, 20, 22, 14, 12, 12, 40, 28],
+      },
+    ]);
+
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", 'attachment; filename="oficinas-envios-devolucoes.xlsx"');
+    return res.send(xlsxBuffer);
+  } catch (err: any) {
+    console.error("Erro ao exportar planilha XLSX de oficinas:", err);
+    return res.status(500).json({ error: "Erro interno ao gerar planilha XLSX." });
   }
 });
 

@@ -31,6 +31,11 @@ import { QuotationEditModal } from "./QuotationEditModal.js";
 import { ProductionGroupsModal } from "./ProductionGroupsModal.js";
 import { UserAvatar } from "./UserAvatar.js";
 import {
+  formatCalendarDateBR,
+  serializeCalendarDateInput,
+  toCalendarDateInputValue,
+} from "../utils/dateUtils.js";
+import {
   GENDER_LABELS,
   formatCurrencyBR,
   groupItemsForDisplay,
@@ -81,6 +86,15 @@ export function UniversalOrderSheetModal({
   const [directOpPriority, setDirectOpPriority] = useState<"BAIXA" | "NORMAL" | "ALTA" | "URGENTE">("NORMAL");
   const [directOpDeadline, setDirectOpDeadline] = useState("");
   const [directOpNotes, setDirectOpNotes] = useState("");
+  const [directOpCustomerName, setDirectOpCustomerName] = useState("");
+  const [directOpCustomerContact, setDirectOpCustomerContact] = useState("");
+  const [directOpCustomerPhone, setDirectOpCustomerPhone] = useState("");
+  const [directOpSubtotal, setDirectOpSubtotal] = useState("0");
+  const [directOpDiscount, setDirectOpDiscount] = useState("0");
+  const [directOpDeposit, setDirectOpDeposit] = useState("0");
+  const [directOpDepositConfirmed, setDirectOpDepositConfirmed] = useState(false);
+  const [directOpRemainingPaid, setDirectOpRemainingPaid] = useState(false);
+  const [directOpBatchQtyMap, setDirectOpBatchQtyMap] = useState<Record<string, number>>({});
   const [directOpError, setDirectOpError] = useState("");
   const [isSavingDirectOp, setIsSavingDirectOp] = useState(false);
 
@@ -451,10 +465,19 @@ export function UniversalOrderSheetModal({
       setDirectOpTitle(sheet?.title || "");
       setDirectOpProductType(sheet?.productType || "");
       setDirectOpPriority((sheet?.priority as any) || "NORMAL");
-      setDirectOpDeadline(
-        sheet?.promisedDeliveryDate ? String(sheet.promisedDeliveryDate).substring(0, 10) : ""
-      );
+      setDirectOpDeadline(toCalendarDateInputValue(sheet?.promisedDeliveryDate));
       setDirectOpNotes(sheet?.technicalNotes || "");
+      setDirectOpCustomerName(sheet?.customer?.companyName || "");
+      setDirectOpCustomerContact(sheet?.customer?.contactName || "");
+      setDirectOpCustomerPhone(sheet?.customer?.phone || "");
+      setDirectOpSubtotal(String(sheet?.subtotalAmount ?? sheet?.finalValue ?? 0));
+      setDirectOpDiscount(String(sheet?.discountAmount ?? 0));
+      setDirectOpDeposit(String(sheet?.depositAmount ?? 0));
+      setDirectOpDepositConfirmed(Boolean(sheet?.depositConfirmed));
+      setDirectOpRemainingPaid(Boolean(sheet?.remainingPaid));
+      const qtyMap: Record<string, number> = {};
+      for (const b of batches) qtyMap[b.id] = b.quantity;
+      setDirectOpBatchQtyMap(qtyMap);
       setDirectOpError("");
       setIsDirectOpEditModalOpen(true);
     }
@@ -466,12 +489,29 @@ export function UniversalOrderSheetModal({
     setDirectOpError("");
     setIsSavingDirectOp(true);
     try {
-      await api.updateProductionOrder(resolvedOpId, {
+      const batchAdjustments = batches
+        .filter((b: any) => directOpBatchQtyMap[b.id] !== undefined && Number(directOpBatchQtyMap[b.id]) !== b.quantity)
+        .map((b: any) => ({
+          batchId: b.id,
+          quantity: Number(directOpBatchQtyMap[b.id]),
+        }));
+      await api.adminEditProductionOrder(resolvedOpId, {
         title: directOpTitle.trim(),
         productType: directOpProductType.trim() || undefined,
         priority: directOpPriority,
-        promisedDeliveryDate: directOpDeadline ? new Date(directOpDeadline).toISOString() : null,
+        promisedDeliveryDate: directOpDeadline ? serializeCalendarDateInput(directOpDeadline) : null,
         technicalNotes: directOpNotes,
+        customer: {
+          companyName: directOpCustomerName.trim() || undefined,
+          contactName: directOpCustomerContact.trim() || undefined,
+          phone: directOpCustomerPhone.trim() || undefined,
+        },
+        subtotalAmount: Number(directOpSubtotal || 0),
+        discountAmount: Number(directOpDiscount || 0),
+        depositAmount: Number(directOpDeposit || 0),
+        confirmDeposit: directOpDepositConfirmed,
+        confirmRemainingPayment: directOpRemainingPaid,
+        batchAdjustments: batchAdjustments.length > 0 ? batchAdjustments : undefined,
       });
       setIsDirectOpEditModalOpen(false);
       setReloadTick((t) => t + 1);
@@ -715,7 +755,7 @@ export function UniversalOrderSheetModal({
                       <strong className="text-sm text-amber-300 font-semibold flex items-center gap-1">
                         <Calendar className="h-3.5 w-3.5" />
                         {sheet.promisedDeliveryDate || sheet.desiredDeadline
-                          ? new Date(sheet.promisedDeliveryDate || sheet.desiredDeadline).toLocaleDateString("pt-BR")
+                          ? formatCalendarDateBR(sheet.promisedDeliveryDate || sheet.desiredDeadline)
                           : "A definir"}
                       </strong>
                       <span className="text-[11px] text-slate-400">Contratado</span>
@@ -1097,19 +1137,45 @@ export function UniversalOrderSheetModal({
                   })()}
 
                   {/* Informações Financeiras (Apenas VENDEDOR / GESTOR / ADMIN) */}
-                  {!isOperator && (sheet.quotation?.budgetAmount ?? sheet.budgetAmount) !== undefined && (
-                    <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-4">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 block mb-1">
-                        Informação Comercial (Restrita)
-                      </span>
-                      <div className="flex items-baseline gap-2">
-                        <span className="text-2xl font-black text-emerald-300">
-                          {formatCurrencyBR(Number(sheet.quotation?.budgetAmount ?? sheet.budgetAmount))}
+                  {!isOperator && (sheet.finalValue ?? sheet.quotation?.budgetAmount ?? sheet.budgetAmount) !== undefined && (() => {
+                    const finalVal = Number(sheet.finalValue ?? sheet.quotation?.budgetAmount ?? sheet.budgetAmount ?? 0);
+                    const discVal = Number(sheet.discountAmount ?? sheet.quotation?.discountAmount ?? 0);
+                    const subVal = Number(sheet.subtotalAmount ?? (finalVal + discVal));
+                    const depVal = Number(sheet.depositAmount ?? sheet.quotation?.depositAmount ?? 0);
+                    const balVal = Number(sheet.remainingBalance ?? (sheet.remainingPaid ? 0 : Math.max(0, finalVal - (sheet.depositConfirmed ? depVal : 0))));
+                    return (
+                      <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-4 space-y-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 block">
+                          Informação Comercial e Pagamento (Restrita)
                         </span>
-                        <span className="text-xs text-slate-400">Valor Total do Pedido</span>
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <div className="flex items-baseline gap-2">
+                            <span className="text-2xl font-black text-emerald-300">
+                              {formatCurrencyBR(finalVal)}
+                            </span>
+                            <span className="text-xs text-slate-400">Valor Final do Pedido</span>
+                          </div>
+                          {discVal > 0 && (
+                            <span className="text-xs text-slate-300">
+                              Subtotal: {formatCurrencyBR(subVal)} · Desconto:{" "}
+                              <strong className="text-rose-400">-{formatCurrencyBR(discVal)}</strong>
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-emerald-500/20 text-xs">
+                          <span className="text-slate-200">
+                            Entrada ({sheet.depositConfirmed ? "Recebida" : "Combinada"}):{" "}
+                            <strong className="text-emerald-300">{formatCurrencyBR(depVal)}</strong>
+                          </span>
+                          <span className={sheet.remainingPaid ? "text-emerald-300 font-bold" : "text-amber-300 font-bold"}>
+                            {sheet.remainingPaid
+                              ? "Saldo Quitado na Retirada"
+                              : `Saldo a pagar na retirada: ${formatCurrencyBR(balVal)}`}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                 </div>
               )}
 
@@ -2186,6 +2252,116 @@ export function UniversalOrderSheetModal({
                     className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 p-2 text-xs text-white focus:border-amber-500 focus:outline-none"
                   />
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-xs text-slate-300 font-medium">Cliente</label>
+                    <input
+                      type="text"
+                      value={directOpCustomerName}
+                      onChange={(e) => setDirectOpCustomerName(e.target.value)}
+                      className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-300 font-medium">Contato</label>
+                    <input
+                      type="text"
+                      value={directOpCustomerContact}
+                      onChange={(e) => setDirectOpCustomerContact(e.target.value)}
+                      className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-300 font-medium">Telefone</label>
+                    <input
+                      type="text"
+                      value={directOpCustomerPhone}
+                      onChange={(e) => setDirectOpCustomerPhone(e.target.value)}
+                      className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-xs text-slate-300 font-medium">Subtotal (R$)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={directOpSubtotal}
+                      onChange={(e) => setDirectOpSubtotal(e.target.value)}
+                      className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-300 font-medium">Desconto (R$)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={directOpDiscount}
+                      onChange={(e) => setDirectOpDiscount(e.target.value)}
+                      className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-300 font-medium">Entrada (R$)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={directOpDeposit}
+                      onChange={(e) => setDirectOpDeposit(e.target.value)}
+                      className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  <label className="flex items-center gap-2 text-xs text-emerald-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={directOpDepositConfirmed}
+                      onChange={(e) => setDirectOpDepositConfirmed(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    <span>Entrada recebida</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-emerald-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={directOpRemainingPaid}
+                      onChange={(e) => setDirectOpRemainingPaid(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    <span>Saldo quitado na retirada</span>
+                  </label>
+                </div>
+                {batches.length > 0 && (
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 space-y-1.5">
+                    <div className="text-[11px] font-bold text-amber-300 uppercase">
+                      Ajuste Explícito de Quantidade dos Lotes (Auditoria)
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {batches.map((b: any) => (
+                        <div key={b.id} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-mono text-slate-300">{b.subdivisionCode || b.batchNumber}</span>
+                          <input
+                            type="number"
+                            min="1"
+                            value={directOpBatchQtyMap[b.id] ?? b.quantity}
+                            onChange={(e) =>
+                              setDirectOpBatchQtyMap((prev) => ({
+                                ...prev,
+                                [b.id]: Math.max(1, parseInt(e.target.value, 10) || 1),
+                              }))
+                            }
+                            className="w-16 rounded bg-slate-900 border border-slate-700 px-2 py-1 text-right text-white font-mono"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
                   <button
                     type="button"

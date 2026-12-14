@@ -14,6 +14,74 @@ import { applyCanonicalBatchNumberingInMemory } from "../utils/batchNumbering.js
 
 export const dashboardRouter = Router();
 
+const FULL_ROUTE_SEQUENCES = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+const NO_INFESTO_ROUTE_SEQUENCES = [4, 5, 6, 7, 9, 10, 11, 12, 13, 14];
+
+function computeOrderRouteProgress(order: {
+  status?: string;
+  totalQuantityOrdered: number;
+  totalQuantityDelivered?: number;
+  batches?: Array<{
+    quantity: number;
+    batchStatus: string;
+    isUnderRework?: boolean;
+    skipInfesto?: boolean;
+    currentSector?: { sequenceOrder?: number | null; code?: string | null } | null;
+  }>;
+}): { percentDone: number; percentDelivered: number } {
+  const batches = Array.isArray(order.batches) ? order.batches : [];
+  const totalQty =
+    batches.reduce((sum, b) => sum + Number(b.quantity || 0), 0) ||
+    Number(order.totalQuantityOrdered || 0);
+
+  if (totalQty <= 0) {
+    return { percentDone: 0, percentDelivered: 0 };
+  }
+
+  const deliveredQty = batches
+    .filter((b) => b.batchStatus === "DELIVERED" && !b.isUnderRework)
+    .reduce((sum, b) => sum + Number(b.quantity || 0), 0);
+
+  const effectiveDeliveredQty =
+    deliveredQty > 0 ? deliveredQty : Number(order.totalQuantityDelivered || 0);
+  const percentDelivered = Math.min(100, Math.round((effectiveDeliveredQty / totalQty) * 100));
+
+  if (order.status === "COMPLETED" && batches.every((b) => b.batchStatus === "DELIVERED" && !b.isUnderRework)) {
+    return { percentDone: 100, percentDelivered: 100 };
+  }
+
+  let weightedProgressSum = 0;
+  for (const batch of batches) {
+    const qty = Number(batch.quantity || 0);
+    if (qty <= 0) continue;
+
+    const route = batch.skipInfesto ? NO_INFESTO_ROUTE_SEQUENCES : FULL_ROUTE_SEQUENCES;
+    const totalSteps = route.length;
+
+    if (batch.batchStatus === "DELIVERED" && !batch.isUnderRework) {
+      weightedProgressSum += qty * 1;
+      continue;
+    }
+
+    const seq = Number(batch.currentSector?.sequenceOrder ?? 4);
+    let idx = route.indexOf(seq);
+    if (idx < 0) {
+      idx = route.findIndex((s) => s >= seq);
+      if (idx < 0) idx = totalSteps - 1;
+    }
+
+    let completedSteps = Math.max(0, idx);
+    if (batch.isUnderRework) {
+      completedSteps = Math.max(0, completedSteps - 1);
+    }
+
+    weightedProgressSum += qty * (completedSteps / totalSteps);
+  }
+
+  const percentDone = Math.min(100, Math.max(0, Math.round((weightedProgressSum / totalQty) * 100)));
+  return { percentDone, percentDelivered };
+}
+
 // Endpoint protegido para Administrador e Gestores
 dashboardRouter.use(authenticateToken);
 dashboardRouter.use(requireRole("ADMIN", "GESTOR"));
@@ -376,9 +444,7 @@ dashboardRouter.get("/overview", async (req: AuthenticatedRequest, res: Response
         });
       }
 
-      const percentDone = order.totalQuantityOrdered > 0
-        ? Math.min(100, Math.round(((order.totalQuantityDelivered || order.totalQuantityDone) / order.totalQuantityOrdered) * 100))
-        : 0;
+      const { percentDone, percentDelivered } = computeOrderRouteProgress(order);
 
       return {
         id: order.id,
@@ -393,6 +459,7 @@ dashboardRouter.get("/overview", async (req: AuthenticatedRequest, res: Response
         totalQuantityDelivered: order.totalQuantityDelivered,
         totalQuantityRework: order.totalQuantityRework,
         percentDone,
+        percentDelivered,
         promisedDeliveryDate: order.promisedDeliveryDate,
         daysRemaining,
         deadlineStatus,
@@ -824,6 +891,8 @@ dashboardRouter.get("/tracking", async (req: AuthenticatedRequest, res: Response
       });
       const canPrintSheet = printEligibility.allowed;
 
+      const trackingProgress = computeOrderRouteProgress(op);
+
       return {
         id: op.id,
         opNumber: op.opNumber,
@@ -836,6 +905,8 @@ dashboardRouter.get("/tracking", async (req: AuthenticatedRequest, res: Response
         priority: op.priority,
         totalQuantityOrdered: op.totalQuantityOrdered,
         totalQuantityDelivered: op.totalQuantityDelivered,
+        percentDone: trackingProgress.percentDone,
+        percentDelivered: trackingProgress.percentDelivered,
         promisedDeliveryDate: op.promisedDeliveryDate,
         situationCode,
         situationLabel,
