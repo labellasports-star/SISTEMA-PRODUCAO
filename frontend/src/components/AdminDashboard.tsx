@@ -26,7 +26,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../services/api.js";
-import { getSocket } from "../services/socket.js";
+import { formatCalendarDateBR } from "../utils/dateUtils.js";
+import { getSocket, joinSectorRoom } from "../services/socket.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
 import { OpPrintSheetModal } from "./OpPrintSheetModal.js";
 
@@ -80,6 +81,7 @@ interface DashboardData {
     totalQuantityDelivered: number;
     totalQuantityRework: number;
     percentDone: number;
+    percentDelivered?: number;
     promisedDeliveryDate?: string;
     daysRemaining?: number | null;
     deadlineStatus: "ON_TIME" | "WARNING" | "EXPIRED";
@@ -174,6 +176,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   useEffect(() => {
     const socket = getSocket();
+    joinSectorRoom("TRACKING");
+    joinSectorRoom("ADMIN");
     const handleLiveUpdate = () => {
       loadDashboardData(period, true);
     };
@@ -193,7 +197,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       socket.off("op_status_changed", handleLiveUpdate);
       socket.off("op_deleted", handleLiveUpdate);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [period]);
 
   // Filtragem do Pipeline de Pedidos
@@ -925,7 +928,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <th className="py-2.5 px-3">Cliente</th>
                   <th className="py-2.5 px-3">Prioridade</th>
                   <th className="py-2.5 px-3">Prazo Prometido</th>
-                  <th className="py-2.5 px-3">Progresso Físico</th>
+                  <th className="py-2.5 px-3">Progresso da produção / Entregues</th>
                   <th className="py-2.5 px-3">Setor Atual</th>
                   <th className="py-2.5 px-3 text-right">Lotes</th>
                 </tr>
@@ -999,7 +1002,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     : "text-slate-200"
                                 }`}
                               >
-                                {new Date(op.promisedDeliveryDate).toLocaleDateString("pt-BR")}
+                                {formatCalendarDateBR(op.promisedDeliveryDate)}
                               </span>
                               <span className="block text-[10px] text-slate-400">
                                 {typeof op.daysRemaining === "number" && op.daysRemaining < 0
@@ -1018,12 +1021,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                         {/* Progresso Físico */}
                         <td className="py-3 px-3">
-                          <div className="w-36">
+                          <div className="w-40">
                             <div className="flex items-center justify-between text-[11px] mb-1">
                               <span className="font-semibold text-slate-200">
-                                {op.totalQuantityDone} / {op.totalQuantityOrdered} pcs
+                                Produção: {op.percentDone}%
                               </span>
-                              <span className="text-sky-400 font-bold">{op.percentDone}%</span>
+                              <span className="text-emerald-400 font-bold">
+                                Entregues: {op.percentDelivered ?? 0}%
+                              </span>
                             </div>
                             <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
                               <div

@@ -5,6 +5,10 @@ import crypto from "crypto";
 export interface VersionManifestConfig {
   webVersion: string;
   autoAppendBuildRevision?: boolean;
+  repository?: string;
+  releaseBranch?: string;
+  publishedCommit?: string;
+  announcedWebVersion?: string;
   desktopVersion: string;
   legacyCompatibleDesktopVersion?: string;
   installerUrl: string;
@@ -14,6 +18,28 @@ export interface VersionManifestConfig {
   trustedSignerSubject: string;
   pendingAutoExeReason?: string;
   publishedAt: string;
+}
+
+export interface InstalledReleaseRecord {
+  webBaseVersion: string;
+  announcedWebVersion: string;
+  publishedCommit: string;
+  publishedShortCommit: string;
+  branch: string;
+  repository?: string;
+  installedWebBundleFile: string | null;
+  installedWebBuildHash?: string | null;
+  installedServerBuildHash?: string | null;
+  publishedAt: string;
+  githubVerifiedAt: string;
+}
+
+export interface PublishedReleaseStateFile {
+  schemaVersion: number;
+  repository?: string;
+  branch?: string;
+  current: InstalledReleaseRecord | null;
+  previous?: InstalledReleaseRecord | null;
 }
 
 export interface PublishedVersionClientContext {
@@ -28,6 +54,15 @@ export interface PublishedVersionInfo extends VersionManifestConfig {
   serverBuildHash: string;
   systemRevision: string;
   webBundleFile: string | null;
+  servedBundleFile: string | null;
+  enforceBundleMatch: boolean;
+  filesSynchronized: boolean;
+  releaseSource: "github_main" | "github_main_previous_fallback" | "github_main_local_build_ignored" | "manifest_static";
+  publishedCommit: string | null;
+  publishedShortCommit: string | null;
+  githubVerifiedAt: string | null;
+  pendingReleaseVersion: string | null;
+  pendingReleaseCommit: string | null;
   updateEnforcementEnabled: boolean;
   latestInstallerVersion: string;
   manualDesktopUpgradeAvailable: boolean;
@@ -38,15 +73,13 @@ export interface PublishedVersionInfo extends VersionManifestConfig {
   timestamp: string;
 }
 
+const COMMIT_HEX_RE = /^[0-9a-f]{7,40}$/i;
+
 function sha256File(filePath: string): string {
   const buf = fs.readFileSync(filePath);
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
-/**
- * Coleta recursivamente todos os arquivos .js compilados do backend (dist/)
- * para gerar um hash determinístico que muda automaticamente a cada alteração compilada.
- */
 function collectJsFiles(dir: string, out: string[] = []): string[] {
   if (!fs.existsSync(dir)) return out;
   const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -64,7 +97,7 @@ function collectJsFiles(dir: string, out: string[] = []): string[] {
 let cachedServerHashKey = "";
 let cachedServerHashValue = "dev";
 
-function computeBackendDistBuildHash(): string {
+export function computeBackendDistBuildHash(): string {
   const candidates = [
     path.resolve(process.cwd(), "dist"),
     path.resolve(process.cwd(), "backend", "dist"),
@@ -75,7 +108,6 @@ function computeBackendDistBuildHash(): string {
   const files = collectJsFiles(distDir).sort();
   if (files.length === 0) return "dev";
 
-  // Fingerprint rápido por mtime+size para evitar reler arquivos sem mudança
   const statSig = files
     .map((f) => {
       const st = fs.statSync(f);
@@ -99,7 +131,7 @@ function computeBackendDistBuildHash(): string {
   return cachedServerHashValue;
 }
 
-function extractWebBundleFile(indexHtmlPath: string | null): string | null {
+export function extractWebBundleFile(indexHtmlPath: string | null): string | null {
   if (!indexHtmlPath || !fs.existsSync(indexHtmlPath)) return null;
   try {
     const html = fs.readFileSync(indexHtmlPath, "utf8");
@@ -110,19 +142,13 @@ function extractWebBundleFile(indexHtmlPath: string | null): string | null {
   }
 }
 
-/**
- * Verifica no cabeçalho PE (IMAGE_DIRECTORY_ENTRY_SECURITY) se o binário possui tabela de assinatura Authenticode anexada.
- * Nota: A verificação completa da cadeia criptográfica confiável (WinVerifyTrust + Root CA) é exigida na estação Windows.
- */
 function hasEmbeddedAuthenticodeTable(pePath: string): boolean {
   try {
     const buf = fs.readFileSync(pePath);
     if (buf.length < 256) return false;
-    // 'MZ'
     if (buf[0] !== 0x4d || buf[1] !== 0x5a) return false;
     const peOffset = buf.readUInt32LE(0x3c);
     if (peOffset + 24 + 160 > buf.length) return false;
-    // 'PE\0\0'
     if (
       buf[peOffset] !== 0x50 ||
       buf[peOffset + 1] !== 0x45 ||
@@ -132,7 +158,6 @@ function hasEmbeddedAuthenticodeTable(pePath: string): boolean {
       return false;
     }
     const magic = buf.readUInt16LE(peOffset + 24);
-    // Security Directory (index 4): offset 128 em PE32 (0x10b), offset 144 em PE32+ (0x20b)
     const secDirOffset =
       magic === 0x20b
         ? peOffset + 24 + 144
@@ -162,6 +187,10 @@ export function resolveFrontendIndexHtmlPath(): string | null {
   if (process.env.PCP_FRONTEND_INDEX_PATH && fs.existsSync(process.env.PCP_FRONTEND_INDEX_PATH)) {
     return path.resolve(process.env.PCP_FRONTEND_INDEX_PATH);
   }
+  if (process.env.PCP_FRONTEND_DIST_DIR) {
+    const envIndex = path.resolve(process.env.PCP_FRONTEND_DIST_DIR, "index.html");
+    if (fs.existsSync(envIndex)) return envIndex;
+  }
   const candidates = [
     path.resolve(process.cwd(), "frontend", "dist", "index.html"),
     path.resolve(process.cwd(), "..", "frontend", "dist", "index.html"),
@@ -180,13 +209,56 @@ export function resolveManifestConfigPath(): string {
   return candidates.find((p) => fs.existsSync(p)) || candidates[0];
 }
 
+export function resolvePublishedReleaseStatePath(): string {
+  if (process.env.PCP_PUBLISHED_RELEASE_PATH) {
+    return path.resolve(process.env.PCP_PUBLISHED_RELEASE_PATH);
+  }
+  const candidates = [
+    path.resolve(process.cwd(), "published-release.json"),
+    path.resolve(process.cwd(), "backend", "published-release.json"),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || candidates[0];
+}
+
+function isValidProductionGithubRelease(
+  rec: InstalledReleaseRecord | null | undefined,
+  expectedBranch: string
+): rec is InstalledReleaseRecord {
+  if (!rec) return false;
+  if (!rec.announcedWebVersion || typeof rec.announcedWebVersion !== "string") return false;
+  if (!rec.publishedCommit || !COMMIT_HEX_RE.test(rec.publishedCommit.trim())) return false;
+  if (!rec.githubVerifiedAt || typeof rec.githubVerifiedAt !== "string") return false;
+  const branch = (rec.branch || "").trim();
+  if (branch !== expectedBranch) return false;
+  return true;
+}
+
+function doesReleaseMatchServedFiles(
+  rec: InstalledReleaseRecord,
+  servedBundleFile: string | null,
+  servedWebBuildHash: string
+): boolean {
+  if (!rec.installedWebBundleFile || !servedBundleFile) {
+    return false;
+  }
+  if (rec.installedWebBundleFile !== servedBundleFile) {
+    return false;
+  }
+  if (rec.installedWebBuildHash && servedWebBuildHash !== "dev") {
+    return rec.installedWebBuildHash === servedWebBuildHash;
+  }
+  return true;
+}
+
 export function getPublishedVersionInfo(
   clientCtx?: PublishedVersionClientContext
 ): PublishedVersionInfo {
   const manifestPath = resolveManifestConfigPath();
   let cfg: VersionManifestConfig = {
-    webVersion: "2.3.0",
-    autoAppendBuildRevision: true,
+    webVersion: "2.4.1",
+    autoAppendBuildRevision: false,
+    repository: "labellasports-star/SISTEMA-PRODUCAO",
+    releaseBranch: "main",
     desktopVersion: "2.2.0",
     legacyCompatibleDesktopVersion: "2.1.0",
     installerUrl: "/download/instalador",
@@ -196,43 +268,111 @@ export function getPublishedVersionInfo(
     trustedSignerSubject: "",
     pendingAutoExeReason:
       "Assinatura digital Authenticode ausente: configure um certificado Code Signing confiável nas estações antes de habilitar autoExeDistributionEnabled.",
-    publishedAt: new Date().toISOString(),
+    publishedAt: "2026-12-10T16:00:00.000Z",
   };
 
-  let explicitManifestLoaded = false;
-  let parsedAutoAppend: boolean | undefined = undefined;
   if (fs.existsSync(manifestPath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-      explicitManifestLoaded = true;
-      parsedAutoAppend = parsed.autoAppendBuildRevision;
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8").replace(/^\uFEFF/, ""));
       cfg = { ...cfg, ...parsed };
     } catch (err) {
       console.error("[AppVersion] Falha ao ler version-manifest.json:", err);
     }
   }
 
+  const expectedBranch = (cfg.releaseBranch || "main").trim() || "main";
   const indexHtml = resolveFrontendIndexHtmlPath();
-  const webBuildHash = indexHtml ? sha256File(indexHtml).slice(0, 16) : "dev";
-  const webBundleFile = extractWebBundleFile(indexHtml);
-  const serverBuildHash = computeBackendDistBuildHash();
+  const servedWebBuildHash = indexHtml ? sha256File(indexHtml).slice(0, 16) : "dev";
+  const servedBundleFile = extractWebBundleFile(indexHtml);
+  const servedServerBuildHash = computeBackendDistBuildHash();
 
-  const webBaseVersion = cfg.webVersion;
-  const systemRevision = crypto
-    .createHash("sha256")
-    .update(`${webBaseVersion}|${webBuildHash}|${serverBuildHash}`)
-    .digest("hex")
-    .slice(0, 8);
+  // Leitura do estado oficial de publicação no GitHub (somente promovido após push autorizado na branch principal)
+  const releaseStatePath = resolvePublishedReleaseStatePath();
+  let releaseState: PublishedReleaseStateFile | null = null;
+  if (fs.existsSync(releaseStatePath)) {
+    try {
+      releaseState = JSON.parse(
+        fs.readFileSync(releaseStatePath, "utf8").replace(/^\uFEFF/, "")
+      ) as PublishedReleaseStateFile;
+    } catch (err) {
+      console.error("[AppVersion] Falha ao ler published-release.json:", err);
+    }
+  }
 
-  // Quando autoAppendBuildRevision estiver habilitado no manifesto, qualquer nova alteração
-  // compilada no frontend ou backend gera automaticamente um novo webVersion (ex.: 2.3.0-r.a1b2c3d4),
-  // obrigando todas as estações (Windows e navegador) a atualizar antes de entrar.
-  const shouldAppendRevision =
-    parsedAutoAppend === true || (!explicitManifestLoaded && cfg.autoAppendBuildRevision === true);
+  const currentRel = isValidProductionGithubRelease(releaseState?.current, expectedBranch)
+    ? releaseState!.current!
+    : null;
+  const previousRel = isValidProductionGithubRelease(releaseState?.previous, expectedBranch)
+    ? releaseState!.previous!
+    : null;
 
-  const effectiveWebVersion = shouldAppendRevision
-    ? `${webBaseVersion}-r.${systemRevision}`
-    : webBaseVersion;
+  let webBaseVersion = cfg.webVersion;
+  let effectiveWebVersion = (cfg.announcedWebVersion || cfg.webVersion).trim();
+  let announcedBundleFile: string | null = null;
+  let enforceBundleMatch = false;
+  let filesSynchronized = false;
+  let releaseSource: PublishedVersionInfo["releaseSource"] = "manifest_static";
+  let publishedCommit: string | null = cfg.publishedCommit || null;
+  let publishedShortCommit: string | null = publishedCommit ? publishedCommit.slice(0, 7) : null;
+  let githubVerifiedAt: string | null = null;
+  let effectivePublishedAt = cfg.publishedAt;
+  let pendingReleaseVersion: string | null = null;
+  let pendingReleaseCommit: string | null = null;
+
+  if (currentRel) {
+    const currentSynced = doesReleaseMatchServedFiles(
+      currentRel,
+      servedBundleFile,
+      servedWebBuildHash
+    );
+
+    if (currentSynced) {
+      // Estado oficial sincronizado: commit publicado no GitHub main corresponde exatamente aos arquivos servidos
+      webBaseVersion = currentRel.webBaseVersion || cfg.webVersion;
+      effectiveWebVersion = currentRel.announcedWebVersion;
+      announcedBundleFile = currentRel.installedWebBundleFile;
+      enforceBundleMatch = Boolean(currentRel.installedWebBundleFile);
+      filesSynchronized = true;
+      releaseSource = "github_main";
+      publishedCommit = currentRel.publishedCommit;
+      publishedShortCommit = currentRel.publishedShortCommit || currentRel.publishedCommit.slice(0, 7);
+      githubVerifiedAt = currentRel.githubVerifiedAt;
+      effectivePublishedAt = currentRel.publishedAt || cfg.publishedAt;
+    } else if (
+      previousRel &&
+      doesReleaseMatchServedFiles(previousRel, servedBundleFile, servedWebBuildHash)
+    ) {
+      // Proteção atômica: o servidor ainda está entregando os arquivos da versão anterior.
+      // Continua anunciando a versão anterior até os arquivos da nova versão estarem efetivamente instalados.
+      webBaseVersion = previousRel.webBaseVersion || cfg.webVersion;
+      effectiveWebVersion = previousRel.announcedWebVersion;
+      announcedBundleFile = previousRel.installedWebBundleFile;
+      enforceBundleMatch = Boolean(previousRel.installedWebBundleFile);
+      filesSynchronized = true;
+      releaseSource = "github_main_previous_fallback";
+      publishedCommit = previousRel.publishedCommit;
+      publishedShortCommit = previousRel.publishedShortCommit || previousRel.publishedCommit.slice(0, 7);
+      githubVerifiedAt = previousRel.githubVerifiedAt;
+      effectivePublishedAt = previousRel.publishedAt || cfg.publishedAt;
+      pendingReleaseVersion = currentRel.announcedWebVersion;
+      pendingReleaseCommit = currentRel.publishedCommit;
+    } else {
+      // Compilação local / build de teste sem publicação autorizada no GitHub:
+      // Mantém a última revisão publicada no GitHub sem alterar webVersion e sem disparar aviso de atualização.
+      webBaseVersion = currentRel.webBaseVersion || cfg.webVersion;
+      effectiveWebVersion = currentRel.announcedWebVersion;
+      announcedBundleFile = null;
+      enforceBundleMatch = false;
+      filesSynchronized = false;
+      releaseSource = "github_main_local_build_ignored";
+      publishedCommit = currentRel.publishedCommit;
+      publishedShortCommit = currentRel.publishedShortCommit || currentRel.publishedCommit.slice(0, 7);
+      githubVerifiedAt = currentRel.githubVerifiedAt;
+      effectivePublishedAt = currentRel.publishedAt || cfg.publishedAt;
+    }
+  }
+
+  const systemRevision = publishedShortCommit || "static";
 
   const installerPath = resolveInstallerBinaryPath();
   let installerAvailable = false;
@@ -248,18 +388,12 @@ export function getPublishedVersionInfo(
     installerSigned = hasEmbeddedAuthenticodeTable(installerPath);
   }
 
-  // Fail-safe de segurança: se o binário não possui tabela de assinatura Authenticode ou não há identidade confiável configurada,
-  // a distribuição automática do executável permanece obrigatoriamente desabilitada.
   const canEnableAutoExe =
     Boolean(cfg.autoExeDistributionEnabled) &&
     installerAvailable &&
     installerSigned &&
     Boolean(cfg.trustedSignerThumbprint && cfg.trustedSignerThumbprint.trim().length >= 40);
 
-  // Compatibilidade sem bloqueio para estações já instaladas na v2.1.0 enquanto o pacote estiver sem assinatura digital:
-  // O Launcher v2.1.0 consulta /api/app-version?_t=<.NET ticks> sem enviar X-PCP-Desktop-Version/clientDesktop.
-  // Retornando desktopVersion=2.1.0 apenas para o cliente legado 2.1.0 (mantendo webVersion dinâmico atualizado),
-  // a estação solicita atualização obrigatória da interface web e opera sem travar por .exe sem assinatura.
   const rawT = (clientCtx?.rawQueryT || "").trim();
   const clientDesktop = (clientCtx?.clientDesktopVersion || "").trim();
   const isLegacyLauncherV210 =
@@ -283,11 +417,22 @@ export function getPublishedVersionInfo(
     system: "PCP Industrial - Labella Sports",
     webVersion: effectiveWebVersion,
     webBaseVersion,
-    autoAppendBuildRevision: shouldAppendRevision,
-    webBuildHash,
-    serverBuildHash,
+    autoAppendBuildRevision: false,
+    repository: cfg.repository || "labellasports-star/SISTEMA-PRODUCAO",
+    releaseBranch: expectedBranch,
+    publishedCommit,
+    publishedShortCommit,
+    githubVerifiedAt,
+    releaseSource,
+    filesSynchronized,
+    enforceBundleMatch,
+    pendingReleaseVersion,
+    pendingReleaseCommit,
+    webBuildHash: servedWebBuildHash,
+    serverBuildHash: servedServerBuildHash,
     systemRevision,
-    webBundleFile,
+    webBundleFile: announcedBundleFile,
+    servedBundleFile,
     updateEnforcementEnabled: true,
     desktopVersion: effectiveDesktopVersion,
     latestInstallerVersion: cfg.desktopVersion,
@@ -299,13 +444,13 @@ export function getPublishedVersionInfo(
     installerSha256,
     installerSigned,
     autoExeDistributionEnabled: canEnableAutoExe,
-    trustedSignerThumbprint: (cfg.trustedSignerThumbprint || "").replace(/\s+/g, "").toUpperCase(),
+    trustedSignerThumbprint: cfg.trustedSignerThumbprint || "",
     trustedSignerSubject: cfg.trustedSignerSubject || "",
     pendingAutoExeReason: canEnableAutoExe
       ? ""
       : cfg.pendingAutoExeReason ||
-        "Distribuição automática do executável pendente: requer assinatura digital Authenticode por identidade confiável.",
-    publishedAt: cfg.publishedAt,
+        "Assinatura digital Authenticode ausente ou certificado não confiável: distribuição automática de .exe bloqueada por segurança.",
+    publishedAt: effectivePublishedAt,
     timestamp: new Date().toISOString(),
   };
 }

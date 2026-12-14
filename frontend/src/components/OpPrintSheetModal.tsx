@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { api } from "../services/api.js";
 import { User } from "../types.js";
+import { formatCalendarDateBR } from "../utils/dateUtils.js";
 
 interface OpPrintSheetModalProps {
   isOpen: boolean;
@@ -32,9 +33,7 @@ const GENDER_SHORT_LABELS: Record<string, string> = {
 
 function formatDateBR(dateValue?: string | null): string {
   if (!dateValue) return "Não definida";
-  const d = new Date(dateValue);
-  if (Number.isNaN(d.getTime())) return String(dateValue);
-  return d.toLocaleDateString("pt-BR");
+  return formatCalendarDateBR(dateValue, "Não definida");
 }
 
 function formatCurrencyBR(value: number): string {
@@ -679,12 +678,25 @@ export function OpPrintSheetModal({
               </div>
               <div className="flex items-center gap-2">
                 {hasStructuredGroups && showOrderValue && (
-                  <span
+                  <div
                     data-testid="print-order-final-value"
-                    className="rounded border border-slate-900 bg-white px-2 py-0.5 font-mono text-[10.5px] font-black text-slate-950"
+                    className="rounded border border-slate-900 bg-white px-2 py-0.5 font-mono text-[10px] font-black text-slate-950 flex flex-wrap items-center gap-2"
                   >
-                    Valor Final: {formatCurrencyBR(orderBlock.finalValue)}
-                  </span>
+                    {Number(orderBlock.discountAmount || 0) > 0 && (
+                      <span className="text-slate-600 font-semibold">
+                        Sub: {formatCurrencyBR(orderBlock.subtotalAmount ?? (Number(orderBlock.finalValue || 0) + Number(orderBlock.discountAmount || 0)))} · Desc: -{formatCurrencyBR(orderBlock.discountAmount)}
+                      </span>
+                    )}
+                    <span>Valor Final: {formatCurrencyBR(orderBlock.finalValue)}</span>
+                    {Number(orderBlock.depositAmount || 0) > 0 && (
+                      <span className="text-emerald-800 font-semibold">
+                        Entrada{orderBlock.depositConfirmed ? " (Rec.)" : " (Comb.)"}: {formatCurrencyBR(orderBlock.depositAmount)}
+                      </span>
+                    )}
+                    <span className={orderBlock.remainingPaid ? "text-emerald-800" : "text-amber-800"}>
+                      {orderBlock.remainingPaid ? "Quitado" : `Saldo Ret.: ${formatCurrencyBR(orderBlock.remainingBalance ?? Math.max(0, Number(orderBlock.finalValue || 0) - (orderBlock.depositConfirmed ? Number(orderBlock.depositAmount || 0) : 0)))}`}
+                    </span>
+                  </div>
                 )}
                 <span
                   data-testid="print-order-status"
@@ -794,14 +806,33 @@ export function OpPrintSheetModal({
                   {showOrderValue && (
                     <div
                       data-testid="print-order-final-value"
-                      className="rounded-lg border-2 border-slate-900 bg-slate-50 px-3 py-2 flex items-center justify-between"
+                      className="rounded-lg border-2 border-slate-900 bg-slate-50 px-3 py-2 space-y-1"
                     >
-                      <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-slate-700">
-                        Valor Final do Pedido
-                      </span>
-                      <span className="font-mono text-[15px] font-black text-slate-950">
-                        {formatCurrencyBR(orderBlock.finalValue)}
-                      </span>
+                      {Number(orderBlock.discountAmount || 0) > 0 && (
+                        <div className="flex items-center justify-between text-[10px] text-slate-600">
+                          <span>Subtotal: {formatCurrencyBR(orderBlock.subtotalAmount ?? (Number(orderBlock.finalValue || 0) + Number(orderBlock.discountAmount || 0)))}</span>
+                          <span className="text-rose-700 font-bold">Desconto: -{formatCurrencyBR(orderBlock.discountAmount)}</span>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between">
+                        <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-slate-700">
+                          Valor Final do Pedido
+                        </span>
+                        <span className="font-mono text-[15px] font-black text-slate-950">
+                          {formatCurrencyBR(orderBlock.finalValue)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] pt-1 border-t border-slate-200">
+                        <span className="text-slate-700">
+                          Entrada ({orderBlock.depositConfirmed ? "Recebida" : "Combinada"}):{" "}
+                          <strong>{formatCurrencyBR(orderBlock.depositAmount || 0)}</strong>
+                        </span>
+                        <span className={orderBlock.remainingPaid ? "text-emerald-700 font-bold" : "text-amber-800 font-bold"}>
+                          {orderBlock.remainingPaid
+                            ? "Saldo Quitado"
+                            : `Saldo Retirada: ${formatCurrencyBR(orderBlock.remainingBalance ?? Math.max(0, Number(orderBlock.finalValue || 0) - (orderBlock.depositConfirmed ? Number(orderBlock.depositAmount || 0) : 0)))}`}
+                        </span>
+                      </div>
                     </div>
                   )}
                 </div>

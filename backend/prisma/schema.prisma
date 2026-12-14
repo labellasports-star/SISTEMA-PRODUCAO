@@ -171,6 +171,15 @@ model Quotation {
   totalQuantity         Int                   @default(0)
   budgetAmount          Float                 @default(0.0)
   discountAmount        Float                 @default(0.0)
+  depositAmount         Float                 @default(0.0)
+  depositConfirmed      Boolean               @default(false)
+  depositConfirmedAt    DateTime?
+  depositConfirmedById  String?
+  depositConfirmedByName String?
+  remainingPaid         Boolean               @default(false)
+  remainingPaidAt       DateTime?
+  remainingPaidById     String?
+  remainingPaidByName   String?
   frozenPriceSnapshot   String?               // Snapshot congelado dos preços oficiais e regras no momento do orçamento
   desiredDeadline       DateTime?
   observations          String?
@@ -469,6 +478,18 @@ model ProductionOrder {
   priority              String      @default("NORMAL") // BAIXA, NORMAL, ALTA, URGENTE
   status                String      @default("ACTIVE") // ACTIVE, COMPLETED, CANCELLED
   promisedDeliveryDate  DateTime?
+  subtotalAmount        Float?
+  discountAmount        Float       @default(0.0)
+  finalValue            Float?
+  depositAmount         Float       @default(0.0)
+  depositConfirmed      Boolean     @default(false)
+  depositConfirmedAt    DateTime?
+  depositConfirmedById  String?
+  depositConfirmedByName String?
+  remainingPaid         Boolean     @default(false)
+  remainingPaidAt       DateTime?
+  remainingPaidById     String?
+  remainingPaidByName   String?
   technicalNotes        String?
   artworkUrl            String?     // Link da arte aprovada
   
@@ -515,6 +536,8 @@ model OpBatch {
   subdivisionCode       String?        // Ex: "1/5", "2/5"
   legacyBatchNumbers    String?        // JSON array de batchNumbers anteriores para compatibilidade com QR codes antigos
   sizeGridJson          String?        // JSON breakdown da grade deste sublote específico
+  itemsSnapshotJson     String?        // JSON snapshot dos itens/modelagens vinculados a este lote
+  skipInfesto           Boolean        @default(false) // Pula Setor 08 (Infesto) quando aplicável ao produto
   parentBatchId         String?        // ID do lote pai em caso de desmembramento parcial
 
   createdAt             DateTime       @default(now())
@@ -626,6 +649,7 @@ model DispatchManifest {
 
   digitalSignatureHash  String?
   qrPayload             String?         // Payload estruturado para QR Code
+  sentItemsSnapshotJson String?         // Snapshot exato das peças enviadas no momento do despacho
   notes                 String?
 
   // Controle de Recebimento da Oficina (Setor 12 - Costura)
@@ -661,6 +685,7 @@ model SewingReceipt {
 
   digitalSignatureHash  String?
   notes                 String?
+  returnedPiecesJson    String?
 
   items                 SewingReceiptItem[]
 
@@ -709,6 +734,7 @@ model QualityInspection {
   totalDefective        Int
   digitalSignatureHash  String?
   notes                 String?
+  returnedPiecesJson    String?
   createdAt             DateTime                 @default(now())
   updatedAt             DateTime                 @updatedAt
 
@@ -825,6 +851,8 @@ model CatalogProduct {
   availableCollars        String?          // JSON: ["Gola Redonda", "Gola V", "Gola Polo"]
   availableGenders        String           @default("[\"UNISSEX\",\"MASCULINO\",\"FEMININO\",\"INFANTIL\"]")
   availableCustomizations String?          // JSON: [{"code":"NOME","name":"Nome Individual","price":5.0},{"code":"NUMERO","name":"Número","price":5.0},{"code":"TPU_3D","name":"Escudo TPU 3D","price":15.0}]
+  requiresGenderAndGrid   Boolean          @default(true)
+  requiresInfesto         Boolean          @default(true)
   isActive                Boolean          @default(true)
   createdAt               DateTime         @default(now())
   updatedAt               DateTime         @updatedAt

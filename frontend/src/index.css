@@ -330,6 +330,34 @@ body {
     border-color: #334155 !important;
   }
 
+  /* ---- Selo compacto de setores no cabeçalho (azul de alto contraste no tema claro) ---- */
+  html[data-theme="light"] .pcp-sectors-pill {
+    background-color: #e0f2fe !important;
+    border-color: #7dd3fc !important;
+    color: #0c4a6e !important;
+  }
+  html[data-theme="light"] .pcp-sectors-pill:hover {
+    background-color: #bae6fd !important;
+    border-color: #38bdf8 !important;
+  }
+  html[data-theme="light"] .pcp-sectors-pill svg {
+    color: #0369a1 !important;
+  }
+  html[data-theme="light"] .pcp-sectors-item {
+    background-color: #f8fafc !important;
+    border-color: #e2e8f0 !important;
+    color: #0f172a !important;
+  }
+  html[data-theme="light"] .pcp-sectors-item:hover,
+  html[data-theme="light"] .pcp-sectors-item:focus-visible {
+    background-color: #e0f2fe !important;
+    border-color: #7dd3fc !important;
+  }
+  html[data-theme="light"] .pcp-sectors-item-index {
+    background-color: #bae6fd !important;
+    color: #0c4a6e !important;
+  }
+
   /* ---- Preserva texto branco em botões e badges com fundo colorido sólido (especificidade 0,2,1 > 0,1,0) ---- */
   html[data-theme="light"] .bg-sky-600,
   html[data-theme="light"] .bg-sky-500,

@@ -73,6 +73,7 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
   const [deliveredRecipient, setDeliveredRecipient] = useState("");
   const [deliverNotes, setDeliverNotes] = useState("");
   const [deliverPin, setDeliverPin] = useState("");
+  const [confirmRemainingPayment, setConfirmRemainingPayment] = useState(false);
   const [isSubmittingDeliver, setIsSubmittingDeliver] = useState(false);
 
   // Carregar fila de lotes em Expedição
@@ -339,6 +340,7 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
     setDeliveredRecipient("");
     setDeliverNotes("");
     setDeliverPin("");
+    setConfirmRemainingPayment(false);
     setIsDeliverModalOpen(true);
   };
 
@@ -354,6 +356,7 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
         pin: deliverPin,
         deliveredRecipient,
         notes: deliverNotes || undefined,
+        confirmRemainingPayment: confirmRemainingPayment || undefined,
       });
 
       setSuccessMessage(res.message || "Entrega baixada com sucesso!");
@@ -953,6 +956,21 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
                   className="w-full px-3 py-2 text-xs bg-slate-950 border border-slate-700 text-white rounded-lg focus:border-emerald-500 focus:outline-none"
                 />
               </div>
+
+              <label className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-950/20 px-3 py-2.5 text-xs text-emerald-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmRemainingPayment}
+                  onChange={(e) => setConfirmRemainingPayment(e.target.checked)}
+                  className="mt-0.5 accent-emerald-500"
+                />
+                <span>
+                  <strong>Confirmar quitação do saldo na retirada</strong>
+                  <span className="block text-[11px] text-emerald-300/80">
+                    Registra data e usuário responsável pela quitação do saldo pendente.
+                  </span>
+                </span>
+              </label>
 
               <div className="p-3 bg-slate-950 rounded-xl border border-slate-800">
                 <label className="block text-xs font-semibold text-slate-200 mb-1">

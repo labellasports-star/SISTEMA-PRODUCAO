@@ -20,6 +20,8 @@ import {
   computeModelRequirementBalances,
   resolveRequirementPricing,
 } from "../utils/multiArtWorkflow.js";
+import { parseCalendarDateToUtcNoon, formatCalendarDateBR } from "../utils/dateUtils.js";
+import { inferCatalogProductBehavior } from "./catalog.routes.js";
 
 export const quotationsRouter = Router();
 
@@ -36,8 +38,8 @@ const itemSchema = z.object({
   customFabricName: z.string().nullable().optional(),
   isCustomCollar: z.boolean().optional().default(false),
   customCollarName: z.string().nullable().optional(),
-  gender: z.string().trim().min(1, "Gênero é obrigatório em cada linha da grade."),
-  size: z.string().trim().min(1, "Tamanho é obrigatório em cada linha da grade."),
+  gender: z.string().trim().optional().default(""),
+  size: z.string().trim().optional().default(""),
   quantity: z.number().int("Quantidade deve ser um número inteiro.").min(1, "Quantidade deve ser de pelo menos 1 unidade."),
   customName: z.string().nullable().optional(),
   customNumber: z.string().nullable().optional(),
@@ -138,70 +140,6 @@ async function processAndRecalculateItems(
   const itemBaseTimestamp = Date.now();
 
   for (const it of items) {
-    // 1. Validação obrigatória de gênero, tamanho e quantidade inteira positiva
-    if (!it.gender || typeof it.gender !== "string" || !it.gender.trim()) {
-      return {
-        processedItems: [],
-        totalQuantity: 0,
-        totalItemsAmount: 0,
-        error: "Gênero é obrigatório em cada linha da grade.",
-      };
-    }
-    const ALLOWED_GENDERS = ["MASCULINO", "FEMININO", "INFANTIL", "UNISSEX"];
-    const normalizedGender = it.gender.trim().toUpperCase();
-    if (!ALLOWED_GENDERS.includes(normalizedGender)) {
-      return {
-        processedItems: [],
-        totalQuantity: 0,
-        totalItemsAmount: 0,
-        error: `Gênero '${it.gender}' inválido. Escolha entre Masculino, Feminino, Infantil ou Unissex.`,
-      };
-    }
-
-    if (!it.size || typeof it.size !== "string" || !it.size.trim()) {
-      return {
-        processedItems: [],
-        totalQuantity: 0,
-        totalItemsAmount: 0,
-        error: "Tamanho é obrigatório em cada linha da grade.",
-      };
-    }
-
-    const INFANTIL_SIZES = ["2ANOS", "4ANOS", "6ANOS", "8ANOS", "10ANOS", "12ANOS", "14ANOS", "16ANOS"];
-    const LEGACY_INFANTIL_SIZES = ["2", "4", "6", "8", "10", "12", "14", "16"];
-    const ADULT_SIZES = ["PP", "P", "M", "G", "GG", "XG", "X1", "X2", "X3", "X4", "X5", "X6"];
-    const LEGACY_ADULT_SIZES = ["XXG", "EXG", "U"];
-    const genderLabels: Record<string, string> = {
-      MASCULINO: "Masculino",
-      FEMININO: "Feminino",
-      INFANTIL: "Infantil",
-      UNISSEX: "Unissex",
-    };
-    const normalizedSize = it.size.trim().toUpperCase();
-
-    // Validação da combinação entre gênero e tamanho (permitindo novos e formatos legados registrados)
-    if (normalizedGender === "INFANTIL") {
-      const isInfantilValid = INFANTIL_SIZES.includes(normalizedSize) || LEGACY_INFANTIL_SIZES.includes(normalizedSize);
-      if (!isInfantilValid) {
-        return {
-          processedItems: [],
-          totalQuantity: 0,
-          totalItemsAmount: 0,
-          error: `Tamanho '${it.size}' inválido para o gênero Infantil. Opções permitidas: ${INFANTIL_SIZES.join(", ")}.`,
-        };
-      }
-    } else if (["MASCULINO", "FEMININO", "UNISSEX"].includes(normalizedGender)) {
-      const isAdultValid = ADULT_SIZES.includes(normalizedSize) || LEGACY_ADULT_SIZES.includes(normalizedSize);
-      if (!isAdultValid) {
-        return {
-          processedItems: [],
-          totalQuantity: 0,
-          totalItemsAmount: 0,
-          error: `Tamanho '${it.size}' inválido para o gênero ${genderLabels[normalizedGender] || it.gender}. Opções permitidas: ${ADULT_SIZES.join(", ")}.`,
-        };
-      }
-    }
-
     if (!Number.isInteger(it.quantity) || it.quantity < 1) {
       return {
         processedItems: [],
@@ -247,7 +185,6 @@ async function processAndRecalculateItems(
       }
 
       if (!catalogProduct) {
-        // Preservar item legado sem vínculo de catálogo APENAS quando já existia na mesma ficha em edição
         if (rawModelName && options?.allowExistingCustomNames?.has(rawModelName.toLowerCase())) {
           isCustom = false;
         } else {
@@ -271,8 +208,83 @@ async function processAndRecalculateItems(
       }
     }
 
-    // Para produtos cadastrados, respeitar os gêneros configurados no catálogo
-    if (catalogProduct && catalogProduct.availableGenders) {
+    const productBehavior = inferCatalogProductBehavior(
+      catalogProduct || { name: rawCustomName || rawModelName }
+    );
+    const requiresGenderAndGrid = productBehavior.requiresGenderAndGrid;
+
+    let normalizedGender = "UNISSEX";
+    let normalizedSize = "UNICO";
+
+    if (requiresGenderAndGrid) {
+      if (!it.gender || typeof it.gender !== "string" || !it.gender.trim()) {
+        return {
+          processedItems: [],
+          totalQuantity: 0,
+          totalItemsAmount: 0,
+          error: "Gênero é obrigatório em cada linha da grade.",
+        };
+      }
+      const ALLOWED_GENDERS = ["MASCULINO", "FEMININO", "INFANTIL", "UNISSEX"];
+      normalizedGender = it.gender.trim().toUpperCase();
+      if (!ALLOWED_GENDERS.includes(normalizedGender)) {
+        return {
+          processedItems: [],
+          totalQuantity: 0,
+          totalItemsAmount: 0,
+          error: `Gênero '${it.gender}' inválido. Escolha entre Masculino, Feminino, Infantil ou Unissex.`,
+        };
+      }
+
+      if (!it.size || typeof it.size !== "string" || !it.size.trim()) {
+        return {
+          processedItems: [],
+          totalQuantity: 0,
+          totalItemsAmount: 0,
+          error: "Tamanho é obrigatório em cada linha da grade.",
+        };
+      }
+
+      const INFANTIL_SIZES = ["2ANOS", "4ANOS", "6ANOS", "8ANOS", "10ANOS", "12ANOS", "14ANOS", "16ANOS"];
+      const LEGACY_INFANTIL_SIZES = ["2", "4", "6", "8", "10", "12", "14", "16"];
+      const ADULT_SIZES = ["PP", "P", "M", "G", "GG", "XG", "X1", "X2", "X3", "X4", "X5", "X6"];
+      const LEGACY_ADULT_SIZES = ["XXG", "EXG", "U"];
+      const genderLabels: Record<string, string> = {
+        MASCULINO: "Masculino",
+        FEMININO: "Feminino",
+        INFANTIL: "Infantil",
+        UNISSEX: "Unissex",
+      };
+      normalizedSize = it.size.trim().toUpperCase();
+
+      if (normalizedGender === "INFANTIL") {
+        const isInfantilValid = INFANTIL_SIZES.includes(normalizedSize) || LEGACY_INFANTIL_SIZES.includes(normalizedSize);
+        if (!isInfantilValid) {
+          return {
+            processedItems: [],
+            totalQuantity: 0,
+            totalItemsAmount: 0,
+            error: `Tamanho '${it.size}' inválido para o gênero Infantil. Opções permitidas: ${INFANTIL_SIZES.join(", ")}.`,
+          };
+        }
+      } else if (["MASCULINO", "FEMININO", "UNISSEX"].includes(normalizedGender)) {
+        const isAdultValid = ADULT_SIZES.includes(normalizedSize) || LEGACY_ADULT_SIZES.includes(normalizedSize);
+        if (!isAdultValid) {
+          return {
+            processedItems: [],
+            totalQuantity: 0,
+            totalItemsAmount: 0,
+            error: `Tamanho '${it.size}' inválido para o gênero ${genderLabels[normalizedGender] || it.gender}. Opções permitidas: ${ADULT_SIZES.join(", ")}.`,
+          };
+        }
+      }
+    } else {
+      normalizedGender = it.gender && String(it.gender).trim() ? String(it.gender).trim().toUpperCase() : "UNISSEX";
+      normalizedSize = it.size && String(it.size).trim() ? String(it.size).trim().toUpperCase() : "UNICO";
+    }
+
+    // Para produtos cadastrados que exigem gênero/grade, respeitar os gêneros configurados no catálogo
+    if (requiresGenderAndGrid && catalogProduct && catalogProduct.availableGenders) {
       let allowedForProduct: string[] = [];
       try {
         allowedForProduct = Array.isArray(catalogProduct.availableGenders)
@@ -386,7 +398,7 @@ async function processAndRecalculateItems(
       processedItems.push({
         ...it,
         gender: normalizedGender,
-        size: it.size.trim().toUpperCase(),
+        size: normalizedSize,
         catalogProductId: catalogProduct ? catalogProduct.id : (isCustom ? null : (it.catalogProductId || null)),
         productModel: finalModelName,
         isCustomModel: isCustom,
@@ -465,8 +477,8 @@ const modelRequirementInputSchema = z.object({
 });
 
 const productionGroupGradeRowSchema = z.object({
-  gender: z.string().trim().min(1, "Gênero é obrigatório em cada linha da grade."),
-  size: z.string().trim().min(1, "Tamanho é obrigatório em cada linha da grade."),
+  gender: z.string().trim().optional().default(""),
+  size: z.string().trim().optional().default(""),
   quantity: z.number().int("Quantidade deve ser inteira.").min(1, "Quantidade mínima de 1 peça."),
   pieces: z
     .array(
@@ -514,6 +526,9 @@ const createQuotationSchema = z.object({
   totalQuantity: z.number().int().min(1, "A quantidade total deve ser no mínimo 1.").optional().default(1),
   budgetAmount: z.number().min(0).default(0.0),
   discountAmount: z.number().min(0).optional().default(0.0),
+  depositAmount: z.number().min(0).optional().default(0.0),
+  depositConfirmed: z.boolean().optional().default(false),
+  confirmDeposit: z.boolean().optional(),
   frozenPriceSnapshot: z.string().optional(),
   desiredDeadline: z.string().optional(),
   observations: z.string().optional(),
@@ -991,7 +1006,14 @@ quotationsRouter.post("/", async (req: AuthenticatedRequest, res: Response): Pro
 
       if (!data.items || data.items.length === 0) {
         finalTotalQuantity = reqTotalQty;
-        finalBudgetAmount = Number(Math.max(0, reqTotalAmount - (data.discountAmount || 0)).toFixed(2));
+        const discountVal = Number((data.discountAmount ?? 0).toFixed(2));
+        if (discountVal < 0 || discountVal > reqTotalAmount) {
+          res.status(400).json({
+            error: `O desconto (R$ ${discountVal.toFixed(2)}) deve estar entre R$ 0,00 e o subtotal (R$ ${reqTotalAmount.toFixed(2)}).`,
+          });
+          return;
+        }
+        finalBudgetAmount = Number(Math.max(0, reqTotalAmount - discountVal).toFixed(2));
       }
     }
 
@@ -1001,9 +1023,24 @@ quotationsRouter.post("/", async (req: AuthenticatedRequest, res: Response): Pro
         res.status(400).json({ error: calculation.error });
         return;
       }
+      const discountVal = Number((data.discountAmount ?? 0).toFixed(2));
+      if (discountVal < 0 || discountVal > calculation.totalItemsAmount) {
+        res.status(400).json({
+          error: `O desconto (R$ ${discountVal.toFixed(2)}) deve estar entre R$ 0,00 e o subtotal (R$ ${calculation.totalItemsAmount.toFixed(2)}).`,
+        });
+        return;
+      }
       finalItems = calculation.processedItems;
       finalTotalQuantity = calculation.totalQuantity;
-      finalBudgetAmount = Number(Math.max(0, calculation.totalItemsAmount - (data.discountAmount || 0)).toFixed(2));
+      finalBudgetAmount = Number(Math.max(0, calculation.totalItemsAmount - discountVal).toFixed(2));
+    }
+
+    const depositVal = Number((data.depositAmount ?? 0).toFixed(2));
+    if (depositVal < 0 || depositVal > finalBudgetAmount) {
+      res.status(400).json({
+        error: `O valor da entrada (R$ ${depositVal.toFixed(2)}) não pode ser negativo nem maior que o valor final do pedido (R$ ${finalBudgetAmount.toFixed(2)}).`,
+      });
+      return;
     }
 
     // Regra de autorização gerencial por PIN para pedidos abaixo de 10 peças
@@ -1051,9 +1088,14 @@ quotationsRouter.post("/", async (req: AuthenticatedRequest, res: Response): Pro
         productsSummary: resolvedProductsSummary,
         totalQuantity: finalTotalQuantity,
         budgetAmount: finalBudgetAmount,
-        discountAmount: data.discountAmount ?? 0,
+        discountAmount: Number((data.discountAmount ?? 0).toFixed(2)),
+        depositAmount: depositVal,
+        depositConfirmed: Boolean((data.depositConfirmed || data.confirmDeposit) && depositVal > 0),
+        depositConfirmedAt: (data.depositConfirmed || data.confirmDeposit) && depositVal > 0 ? new Date() : null,
+        depositConfirmedById: (data.depositConfirmed || data.confirmDeposit) && depositVal > 0 ? user.id : null,
+        depositConfirmedByName: (data.depositConfirmed || data.confirmDeposit) && depositVal > 0 ? user.name : null,
         frozenPriceSnapshot: data.frozenPriceSnapshot || null,
-        desiredDeadline: data.desiredDeadline ? new Date(data.desiredDeadline) : null,
+        desiredDeadline: parseCalendarDateToUtcNoon(data.desiredDeadline),
         observations: data.observations || null,
         sellerId: user.id, // Vínculo estrito e inviolável com o vendedor autenticado
         status: "NOVA_SOLICITACAO",
@@ -1349,6 +1391,17 @@ const updateQuotationSchema = z.object({
   totalQuantity: z.number().int().min(1).optional(),
   budgetAmount: z.number().min(0).optional(),
   discountAmount: z.number().min(0).optional(),
+  depositAmount: z.number().min(0).optional(),
+  depositConfirmed: z.boolean().optional(),
+  remainingPaid: z.boolean().optional(),
+  batchAdjustments: z
+    .array(
+      z.object({
+        batchId: z.string().uuid(),
+        quantity: z.number().int().min(1),
+      })
+    )
+    .optional(),
   desiredDeadline: z.string().optional(),
   observations: z.string().optional(),
   technicalNotes: z.string().optional(),
@@ -1589,13 +1642,40 @@ quotationsRouter.put(
         return;
       }
       const updatedTotalQuantity = calculation?.totalQuantity ?? reqTotalQty ?? data.totalQuantity;
-      const effectiveDiscount =
-        data.discountAmount !== undefined ? data.discountAmount : (quotation.discountAmount || 0);
+      const effectiveDiscount = Number(
+        (data.discountAmount !== undefined ? data.discountAmount : (quotation.discountAmount || 0)).toFixed(2)
+      );
+      const rawSubtotal = calculation
+        ? calculation.totalItemsAmount
+        : reqTotalAmount !== undefined
+        ? reqTotalAmount
+        : Number(((quotation.budgetAmount || 0) + (quotation.discountAmount || 0)).toFixed(2));
+
+      if (effectiveDiscount < 0 || effectiveDiscount > rawSubtotal) {
+        res.status(400).json({
+          error: `O desconto (R$ ${effectiveDiscount.toFixed(2)}) deve estar entre R$ 0,00 e o subtotal (R$ ${rawSubtotal.toFixed(2)}).`,
+        });
+        return;
+      }
+
       const updatedBudgetAmount = calculation
         ? Number(Math.max(0, calculation.totalItemsAmount - effectiveDiscount).toFixed(2))
         : reqTotalAmount !== undefined
         ? Number(Math.max(0, reqTotalAmount - effectiveDiscount).toFixed(2))
+        : data.discountAmount !== undefined
+        ? Number(Math.max(0, rawSubtotal - effectiveDiscount).toFixed(2))
         : data.budgetAmount;
+
+      const effectiveFinalBudget = updatedBudgetAmount ?? quotation.budgetAmount ?? 0;
+      const effectiveDeposit = Number(
+        (data.depositAmount !== undefined ? data.depositAmount : ((quotation as any).depositAmount || 0)).toFixed(2)
+      );
+      if (effectiveDeposit < 0 || effectiveDeposit > effectiveFinalBudget) {
+        res.status(400).json({
+          error: `O valor da entrada (R$ ${effectiveDeposit.toFixed(2)}) não pode ser negativo nem maior que o valor final (R$ ${effectiveFinalBudget.toFixed(2)}).`,
+        });
+        return;
+      }
       const resolvedProductsSummary =
         data.productsSummary !== undefined && data.productsSummary.trim() !== ""
           ? data.productsSummary.trim()
@@ -1765,7 +1845,43 @@ quotationsRouter.put(
         }
       }
 
+      // Validar soma dos lotes se ADMIN enviou ajuste explícito para OP desmembrada/enviada
+      if (
+        req.user!.role === "ADMIN" &&
+        data.batchAdjustments &&
+        data.batchAdjustments.length > 0 &&
+        quotation.productionOrder
+      ) {
+        const expectedTotalQty = updatedTotalQuantity ?? quotation.totalQuantity;
+        const adjSum = data.batchAdjustments.reduce((acc, b) => acc + Number(b.quantity || 0), 0);
+        if (adjSum !== expectedTotalQty) {
+          res.status(400).json({
+            error: `A soma das quantidades ajustadas nos lotes (${adjSum}) deve ser igual ao total do pedido (${expectedTotalQty}).`,
+          });
+          return;
+        }
+      }
+
       // Salvar junto com a grade para manter quantidade, valor e itens consistentes.
+      const depositConfirmedUpdate =
+        data.depositConfirmed !== undefined
+          ? {
+              depositConfirmed: data.depositConfirmed && effectiveDeposit > 0,
+              depositConfirmedAt: data.depositConfirmed && effectiveDeposit > 0 ? new Date() : null,
+              depositConfirmedById: data.depositConfirmed && effectiveDeposit > 0 ? req.user!.id : null,
+              depositConfirmedByName: data.depositConfirmed && effectiveDeposit > 0 ? req.user!.name : null,
+            }
+          : {};
+      const remainingPaidUpdate =
+        data.remainingPaid !== undefined
+          ? {
+              remainingPaid: data.remainingPaid,
+              remainingPaidAt: data.remainingPaid ? new Date() : null,
+              remainingPaidById: data.remainingPaid ? req.user!.id : null,
+              remainingPaidByName: data.remainingPaid ? req.user!.name : null,
+            }
+          : {};
+
       const updated = await prisma.quotation.update({
         where: { id },
         data: {
@@ -1773,10 +1889,15 @@ quotationsRouter.put(
           productsSummary: resolvedProductsSummary,
           totalQuantity: updatedTotalQuantity ?? data.totalQuantity,
           budgetAmount: updatedBudgetAmount ?? data.budgetAmount,
-          discountAmount: data.discountAmount,
+          discountAmount: data.discountAmount !== undefined ? effectiveDiscount : undefined,
+          depositAmount: data.depositAmount !== undefined ? effectiveDeposit : undefined,
+          ...depositConfirmedUpdate,
+          ...remainingPaidUpdate,
           frozenPriceSnapshot: data.frozenPriceSnapshot,
           observations: data.observations,
-          desiredDeadline: data.desiredDeadline ? new Date(data.desiredDeadline) : undefined,
+          desiredDeadline: data.desiredDeadline
+            ? parseCalendarDateToUtcNoon(data.desiredDeadline) ?? undefined
+            : undefined,
           commercialTermsAccepted: data.commercialTermsAccepted,
           commercialTermsAcceptedAt:
             data.commercialTermsAccepted === true && !quotation.commercialTermsAcceptedAt
@@ -1881,11 +2002,26 @@ quotationsRouter.put(
             productType: resolvedProductsSummary || undefined,
             priority: req.user!.role === "ADMIN" && data.priority ? data.priority : undefined,
             technicalNotes: syncedTechnicalNotes,
-            promisedDeliveryDate: data.desiredDeadline ? new Date(data.desiredDeadline) : undefined,
+            promisedDeliveryDate: data.desiredDeadline
+              ? parseCalendarDateToUtcNoon(data.desiredDeadline) ?? undefined
+              : undefined,
+            subtotalAmount: Number((effectiveFinalBudget + effectiveDiscount).toFixed(2)),
+            discountAmount: effectiveDiscount,
+            finalValue: effectiveFinalBudget,
+            depositAmount: effectiveDeposit,
+            ...depositConfirmedUpdate,
+            ...remainingPaidUpdate,
           },
         });
 
-        if (Array.isArray(quotation.productionOrder.batches) && quotation.productionOrder.batches.length === 1) {
+        if (req.user!.role === "ADMIN" && data.batchAdjustments && data.batchAdjustments.length > 0) {
+          for (const adj of data.batchAdjustments) {
+            await prisma.opBatch.updateMany({
+              where: { id: adj.batchId, productionOrderId: quotation.productionOrder.id },
+              data: { quantity: adj.quantity },
+            });
+          }
+        } else if (Array.isArray(quotation.productionOrder.batches) && quotation.productionOrder.batches.length === 1) {
           const singleBatch = quotation.productionOrder.batches[0];
           const syncedCompositionJson =
             Array.isArray(updated.items) && updated.items.length > 0
@@ -2245,8 +2381,8 @@ quotationsRouter.post(
         }
       }
 
-      const deadlineDate = new Date(data.desiredDeadline);
-      if (Number.isNaN(deadlineDate.getTime())) {
+      const deadlineDate = parseCalendarDateToUtcNoon(data.desiredDeadline);
+      if (!deadlineDate) {
         res.status(400).json({ error: "Data de entrega informada é inválida." });
         return;
       }
@@ -2282,10 +2418,10 @@ quotationsRouter.post(
                 toStatus: nextStatus,
                 userId: req.user!.id,
                 notes: data.requestArt
-                  ? `Aceite comercial e data de entrega (${deadlineDate.toLocaleDateString("pt-BR")}) confirmados por ${acceptedByName}. Arte solicitada ao arte-finalista.${
+                  ? `Aceite comercial e data de entrega (${formatCalendarDateBR(deadlineDate)}) confirmados por ${acceptedByName}. Arte solicitada ao arte-finalista.${
                       data.notes ? ` Obs.: ${data.notes}` : ""
                     }`
-                  : `Aceite comercial e data de entrega (${deadlineDate.toLocaleDateString("pt-BR")}) registrados por ${acceptedByName}.`,
+                  : `Aceite comercial e data de entrega (${formatCalendarDateBR(deadlineDate)}) registrados por ${acceptedByName}.`,
               },
             },
           },
@@ -2683,25 +2819,42 @@ quotationsRouter.put(
         const artworkVersionSnapshot =
           artworkRecord?.approvedVersionNumber ?? artworkRecord?.currentVersionNumber ?? null;
 
-        // 4. Validar grade e personalizações dentro do grupo (1 peça com frente+costas = conta 1 única vez!)
+        // 4. Validar grade e personalizações dentro do grupo (dispensar gênero/grade quando o produto não exigir, ex: WindBanner)
+        let groupCatalogProd: any = resolvedCatalogProduct;
+        if (!groupCatalogProd && catalogProductId) {
+          groupCatalogProd = await prisma.catalogProduct.findUnique({ where: { id: catalogProductId } });
+        }
+        const groupBehavior = inferCatalogProductBehavior(
+          groupCatalogProd || { name: productModel }
+        );
+        const groupRequiresGenderAndGrid = groupBehavior.requiresGenderAndGrid;
+
         let groupTotalQty = 0;
         const itemsToCreate: any[] = [];
 
         for (let rIdx = 0; rIdx < grp.grade.length; rIdx++) {
           const row = grp.grade[rIdx];
-          const normGender = row.gender.trim().toUpperCase();
-          if (!ALLOWED_GENDERS.includes(normGender)) {
-            res.status(400).json({ error: `${grpLabel}: Gênero '${row.gender}' inválido.` });
-            return;
-          }
-          const normSize = row.size.trim().toUpperCase();
-          const isValidSize =
-            normGender === "INFANTIL" ? INFANTIL_SIZES.includes(normSize) : ADULT_SIZES.includes(normSize);
-          if (!isValidSize) {
-            res.status(400).json({
-              error: `${grpLabel}: Tamanho '${row.size}' incompatível com o gênero '${row.gender}'.`,
-            });
-            return;
+          let normGender = "UNISSEX";
+          let normSize = "UNICO";
+
+          if (groupRequiresGenderAndGrid) {
+            normGender = (row.gender || "").trim().toUpperCase();
+            if (!ALLOWED_GENDERS.includes(normGender)) {
+              res.status(400).json({ error: `${grpLabel}: Gênero '${row.gender}' inválido.` });
+              return;
+            }
+            normSize = (row.size || "").trim().toUpperCase();
+            const isValidSize =
+              normGender === "INFANTIL" ? INFANTIL_SIZES.includes(normSize) : ADULT_SIZES.includes(normSize);
+            if (!isValidSize) {
+              res.status(400).json({
+                error: `${grpLabel}: Tamanho '${row.size}' incompatível com o gênero '${row.gender}'.`,
+              });
+              return;
+            }
+          } else {
+            normGender = row.gender && row.gender.trim() ? row.gender.trim().toUpperCase() : "UNISSEX";
+            normSize = row.size && row.size.trim() ? row.size.trim().toUpperCase() : "UNICO";
           }
 
           const rowQty = Number(row.quantity);
@@ -3030,6 +3183,139 @@ quotationsRouter.put(
     } catch (error) {
       console.error("Erro ao salvar grupos de produção:", error);
       res.status(500).json({ error: "Erro interno ao salvar grupos de produção." });
+    }
+  }
+);
+
+// POST /api/quotations/:id/payment-status - Confirmar entrada recebida e/ou quitação do saldo na retirada
+const paymentStatusSchema = z.object({
+  depositAmount: z.number().min(0).optional(),
+  confirmDeposit: z.boolean().optional(),
+  confirmRemainingPayment: z.boolean().optional(),
+  notes: z.string().optional(),
+});
+
+quotationsRouter.post(
+  "/:id/payment-status",
+  requireRole("ADMIN", "GESTOR", "VENDEDOR", "OPERADOR"),
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const { id } = req.params;
+      const parsed = paymentStatusSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.errors[0].message });
+        return;
+      }
+
+      const quotation: any = await prisma.quotation.findUnique({
+        where: { id },
+        include: { productionOrder: true },
+      });
+
+      if (!quotation) {
+        res.status(404).json({ error: "Orçamento não encontrado." });
+        return;
+      }
+
+      const user = req.user!;
+      if (user.role === "VENDEDOR" && quotation.sellerId !== user.id) {
+        res.status(403).json({ error: "Acesso negado: você só pode registrar pagamentos de suas próprias fichas." });
+        return;
+      }
+      if (user.role === "OPERADOR" && !canUserAccessAnySector(user, ["PRE_VENDA", "VENDAS", "EXPEDICAO"])) {
+        res.status(403).json({ error: "Acesso negado: setor sem permissão financeira de recebimento." });
+        return;
+      }
+      if (
+        user.role === "GESTOR" &&
+        isRestrictedGestor(user) &&
+        !canUserAccessAnySector(user, ["PRE_VENDA", "VENDAS", "EXPEDICAO"])
+      ) {
+        res.status(403).json({ error: "Acesso negado: gestor sem vínculo comercial ou expedição." });
+        return;
+      }
+
+      const finalTotal = Number((quotation.productionOrder?.finalValue || quotation.budgetAmount || 0).toFixed(2));
+      const nextDeposit =
+        parsed.data.depositAmount !== undefined
+          ? Number(parsed.data.depositAmount.toFixed(2))
+          : Number((quotation.depositAmount || 0).toFixed(2));
+
+      if (nextDeposit < 0 || nextDeposit > finalTotal) {
+        res.status(400).json({
+          error: `O valor da entrada (R$ ${nextDeposit.toFixed(2)}) deve estar entre R$ 0,00 e o valor final (R$ ${finalTotal.toFixed(2)}).`,
+        });
+        return;
+      }
+
+      const now = new Date();
+      const updateQuotationData: any = {
+        depositAmount: nextDeposit,
+      };
+      if (parsed.data.confirmDeposit !== undefined) {
+        updateQuotationData.depositConfirmed = parsed.data.confirmDeposit && nextDeposit > 0;
+        updateQuotationData.depositConfirmedAt = parsed.data.confirmDeposit && nextDeposit > 0 ? now : null;
+        updateQuotationData.depositConfirmedById = parsed.data.confirmDeposit && nextDeposit > 0 ? user.id : null;
+        updateQuotationData.depositConfirmedByName = parsed.data.confirmDeposit && nextDeposit > 0 ? user.name : null;
+      }
+      if (parsed.data.confirmRemainingPayment !== undefined) {
+        updateQuotationData.remainingPaid = parsed.data.confirmRemainingPayment;
+        updateQuotationData.remainingPaidAt = parsed.data.confirmRemainingPayment ? now : null;
+        updateQuotationData.remainingPaidById = parsed.data.confirmRemainingPayment ? user.id : null;
+        updateQuotationData.remainingPaidByName = parsed.data.confirmRemainingPayment ? user.name : null;
+      }
+
+      const updatedQuotation = await prisma.$transaction(async (tx) => {
+        const q = await tx.quotation.update({
+          where: { id },
+          data: updateQuotationData,
+        });
+        if (quotation.productionOrder) {
+          await tx.productionOrder.update({
+            where: { id: quotation.productionOrder.id },
+            data: updateQuotationData,
+          });
+        }
+        return q;
+      });
+
+      const remainingBalance = Number(Math.max(0, finalTotal - nextDeposit).toFixed(2));
+
+      await logAudit({
+        userId: user.id,
+        action: "QUOTATION_PAYMENT_STATUS_UPDATED",
+        entityName: "Quotation",
+        entityId: id,
+        newValues: {
+          depositAmount: nextDeposit,
+          depositConfirmed: updatedQuotation.depositConfirmed,
+          remainingPaid: updatedQuotation.remainingPaid,
+          remainingBalance,
+          notes: parsed.data.notes || null,
+        },
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+      });
+
+      res.json({
+        success: true,
+        quotation: updatedQuotation,
+        paymentSummary: {
+          finalValue: finalTotal,
+          depositAmount: nextDeposit,
+          depositConfirmed: updatedQuotation.depositConfirmed,
+          depositConfirmedAt: updatedQuotation.depositConfirmedAt,
+          depositConfirmedByName: updatedQuotation.depositConfirmedByName,
+          remainingBalance: updatedQuotation.remainingPaid ? 0 : remainingBalance,
+          configuredRemainingBalance: remainingBalance,
+          remainingPaid: updatedQuotation.remainingPaid,
+          remainingPaidAt: updatedQuotation.remainingPaidAt,
+          remainingPaidByName: updatedQuotation.remainingPaidByName,
+        },
+      });
+    } catch (error) {
+      console.error("Erro ao atualizar pagamento do pedido:", error);
+      res.status(500).json({ error: "Erro interno ao registrar pagamento." });
     }
   }
 );

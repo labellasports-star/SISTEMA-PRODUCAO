@@ -39,6 +39,8 @@ interface CatalogProductAdminItem {
   availableCollars: string[];
   availableGenders: string[];
   availableCustomizations: Array<{ code?: string; name: string; price: number }>;
+  requiresGenderAndGrid?: boolean;
+  requiresInfesto?: boolean;
   isActive: boolean;
   createdAt?: string;
   updatedAt?: string;
@@ -114,6 +116,8 @@ export function AdminCatalogPanel({ currentUser }: { currentUser?: any }) {
     MANGA_LONGA: false,
   });
   const [isActiveInput, setIsActiveInput] = useState(true);
+  const [requiresGenderAndGridInput, setRequiresGenderAndGridInput] = useState(true);
+  const [requiresInfestoInput, setRequiresInfestoInput] = useState(true);
   const [formError, setFormError] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -200,6 +204,8 @@ export function AdminCatalogPanel({ currentUser }: { currentUser?: any }) {
       MANGA_LONGA: false,
     });
     setIsActiveInput(true);
+    setRequiresGenderAndGridInput(true);
+    setRequiresInfestoInput(true);
     setFormError("");
     setIsModalOpen(true);
   };
@@ -236,6 +242,8 @@ export function AdminCatalogPanel({ currentUser }: { currentUser?: any }) {
     }
     setSelectedCustoms(customMap);
     setIsActiveInput(prod.isActive);
+    setRequiresGenderAndGridInput(prod.requiresGenderAndGrid !== false);
+    setRequiresInfestoInput(prod.requiresInfesto !== false);
     setFormError("");
     setIsModalOpen(true);
   };
@@ -284,6 +292,8 @@ export function AdminCatalogPanel({ currentUser }: { currentUser?: any }) {
       availableCollars: collars,
       availableGenders: selectedGenders,
       availableCustomizations: customs,
+      requiresGenderAndGrid: requiresGenderAndGridInput,
+      requiresInfesto: requiresInfestoInput,
       isActive: isActiveInput,
     };
 
@@ -870,6 +880,35 @@ export function AdminCatalogPanel({ currentUser }: { currentUser?: any }) {
                     </label>
                   ))}
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="flex items-start gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={requiresGenderAndGridInput}
+                    onChange={(e) => setRequiresGenderAndGridInput(e.target.checked)}
+                    data-testid="checkbox-catalog-requires-grid"
+                    className="mt-0.5 accent-sky-500"
+                  />
+                  <span>
+                    <strong>Exige Gênero e Grade de Tamanhos</strong>
+                    <span className="block text-[11px] text-slate-400">Desmarque para itens como WindBanner (apenas quantidade).</span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={requiresInfestoInput}
+                    onChange={(e) => setRequiresInfestoInput(e.target.checked)}
+                    data-testid="checkbox-catalog-requires-infesto"
+                    className="mt-0.5 accent-amber-500"
+                  />
+                  <span>
+                    <strong>Passa pelo Setor 08 (Infesto)</strong>
+                    <span className="block text-[11px] text-slate-400">Desmarque para produtos que vão da Impressão direto para Calandra.</span>
+                  </span>
+                </label>
               </div>
 
               <label className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs text-slate-200 cursor-pointer">

@@ -14,6 +14,12 @@ export interface AppVersionManifest {
   serverBuildHash?: string;
   systemRevision?: string;
   webBundleFile?: string | null;
+  servedBundleFile?: string | null;
+  enforceBundleMatch?: boolean;
+  filesSynchronized?: boolean;
+  releaseSource?: string;
+  publishedCommit?: string | null;
+  publishedShortCommit?: string | null;
   desktopVersion?: string;
   latestInstallerVersion?: string;
   manualDesktopUpgradeAvailable?: boolean;
@@ -25,6 +31,7 @@ export interface MandatoryUpdateState {
   updateRequired: boolean;
   currentVersion: string;
   requiredVersion: string;
+  publishedCommit?: string | null;
   publishedAt?: string;
   reason?: string;
   unreachable?: boolean;
@@ -249,8 +256,12 @@ export async function checkMandatoryUpdate(): Promise<MandatoryUpdateState> {
   const urlVersion = getUrlVersionParam();
   const storedAccepted = getStoredAcceptedWebVersion();
 
+  const shouldEnforceBundle = serverInfo.enforceBundleMatch !== false;
   const bundleMismatch = Boolean(
-    runningBundle && serverInfo.webBundleFile && runningBundle !== serverInfo.webBundleFile
+    shouldEnforceBundle &&
+      runningBundle &&
+      serverInfo.webBundleFile &&
+      runningBundle !== serverInfo.webBundleFile
   );
   const bootMismatch = Boolean(
     bootServerWebVersion &&
@@ -285,9 +296,10 @@ export async function checkMandatoryUpdate(): Promise<MandatoryUpdateState> {
       currentVersion:
         storedAccepted || bootServerWebVersion || runningBundle || "versão anterior",
       requiredVersion: serverInfo.webVersion,
+      publishedCommit: serverInfo.publishedShortCommit || serverInfo.publishedCommit || null,
       publishedAt: serverInfo.publishedAt,
       reason:
-        "Uma nova alteração foi publicada no servidor central do PCP Industrial. Atualize agora para conseguir entrar no sistema.",
+        "Uma nova versão oficial foi publicada no servidor central do PCP Industrial. Salve o que estiver aberto antes de atualizar.",
       serverInfo,
     };
   }
@@ -756,6 +768,14 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(data),
     }),
+  updateQuotationPaymentStatus: (
+    id: string,
+    data: { confirmDeposit?: boolean; confirmRemainingPayment?: boolean; depositAmount?: number }
+  ) =>
+    request<any>(`/quotations/${id}/payment-status`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
 
   // Design
   getDesignQueue: () => request<any[]>("/design/queue"),
@@ -981,7 +1001,17 @@ export const api = {
     }),
 
   // Conversion to OP
-  convertToOp: (quotationId: string, data: { promisedDeliveryDate: string; finalNegotiatedAmount?: number; technicalNotes?: string }) =>
+  convertToOp: (
+    quotationId: string,
+    data: {
+      promisedDeliveryDate: string;
+      finalNegotiatedAmount?: number;
+      discountAmount?: number;
+      depositAmount?: number;
+      confirmDeposit?: boolean;
+      technicalNotes?: string;
+    }
+  ) =>
     request<any>(`/quotations/${quotationId}/convert-to-op`, {
       method: "POST",
       body: JSON.stringify(data),
@@ -1075,6 +1105,44 @@ export const api = {
 
   getUniversalSheetByQuotation: (quotationId: string) =>
     request<any>(`/universal-sheet/quotations/${encodeURIComponent(quotationId)}`),
+
+  adminEditProductionOrder: (opId: string, data: any) =>
+    request<any>(`/universal-sheet/orders/${encodeURIComponent(opId)}/admin-edit`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+
+  getDispatchManifest: (idOrNumber: string) =>
+    request<any>(`/production/dispatch/manifests/${encodeURIComponent(idOrNumber)}`),
+
+  downloadDispatchXlsx: async (sewingPartnerId?: string) => {
+    const token = getToken();
+    const apiBase = getEffectiveApiUrl();
+    const qs = sewingPartnerId ? `?sewingPartnerId=${encodeURIComponent(sewingPartnerId)}` : "";
+    const headers: Record<string, string> = { "X-PCP-Launch-Id": CURRENT_LAUNCH_ID };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const response = await fetch(`${apiBase}/production/dispatch/export-xlsx${qs}`, {
+      method: "GET",
+      headers,
+    });
+    if (response.status === 401) {
+      notifySessionUnauthorized("Sessão expirada.");
+      throw new Error("Sessão expirada.");
+    }
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}));
+      throw new Error(err.error || "Falha ao exportar planilha de oficinas.");
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `oficinas-envios-devolucoes-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  },
 
   // Preferência de Tema por conta de usuário (DARK | LIGHT)
   updateThemePreference: (themePreference: "DARK" | "LIGHT") =>
@@ -1222,6 +1290,8 @@ export const api = {
     availableCollars?: string[];
     availableGenders?: string[];
     availableCustomizations?: Array<{ code?: string; name: string; price: number | string }>;
+    requiresGenderAndGrid?: boolean;
+    requiresInfesto?: boolean;
     isActive?: boolean;
   }) =>
     request<{ message: string; product: any }>("/catalog/products", {
@@ -1242,6 +1312,8 @@ export const api = {
       availableCollars?: string[];
       availableGenders?: string[];
       availableCustomizations?: Array<{ code?: string; name: string; price: number | string }>;
+      requiresGenderAndGrid?: boolean;
+      requiresInfesto?: boolean;
       isActive?: boolean;
     }
   ) =>

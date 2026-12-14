@@ -48,9 +48,45 @@ function normalizeCustomizations(customs: any[]): any[] {
   });
 }
 
+export function inferCatalogProductBehavior(product?: {
+  code?: string | null;
+  name?: string | null;
+  requiresGenderAndGrid?: boolean | null;
+  requiresInfesto?: boolean | null;
+} | null): { requiresGenderAndGrid: boolean; requiresInfesto: boolean } {
+  const normalizeText = (v: string) =>
+    v
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toUpperCase();
+  const code = normalizeText(String(product?.code || ""));
+  const name = normalizeText(String(product?.name || ""));
+  const isWindBanner = code.includes("WINDBANNER") || name.includes("WINDBANNER") || name.includes("WIND BANNER");
+
+  const requiresGenderAndGrid =
+    typeof product?.requiresGenderAndGrid === "boolean"
+      ? product.requiresGenderAndGrid
+      : !isWindBanner;
+
+  let requiresInfesto: boolean;
+  if (typeof product?.requiresInfesto === "boolean") {
+    requiresInfesto = product.requiresInfesto;
+  } else if (isWindBanner) {
+    requiresInfesto = false;
+  } else {
+    // Apenas camisa, blusa, short e calça (incl. calção) passam pelo Infesto
+    requiresInfesto = /CAMISA|BLUSA|SHORT|CALCA|CALCAO/.test(`${code} ${name}`);
+  }
+
+  return { requiresGenderAndGrid, requiresInfesto };
+}
+
 function formatCatalogProduct(p: any) {
+  const behavior = inferCatalogProductBehavior(p);
   return {
     ...p,
+    requiresGenderAndGrid: behavior.requiresGenderAndGrid,
+    requiresInfesto: behavior.requiresInfesto,
     availableFabrics: safeParseJsonArray(p.availableFabrics, []),
     availableCollars: safeParseJsonArray(p.availableCollars, []),
     availableGenders: safeParseJsonArray(p.availableGenders, DEFAULT_GENDERS),
@@ -87,10 +123,11 @@ const createCatalogProductSchema = z.object({
   availableCollars: z.array(z.string().trim().min(1)).optional().default(DEFAULT_COLLARS),
   availableGenders: z
     .array(z.enum(["MASCULINO", "FEMININO", "INFANTIL", "UNISSEX"]))
-    .min(1, "Selecione ao menos um gênero disponível.")
     .optional()
     .default(DEFAULT_GENDERS as any),
   availableCustomizations: z.array(catalogCustomizationSchema).optional().default(DEFAULT_CUSTOMIZATIONS),
+  requiresGenderAndGrid: z.boolean().optional(),
+  requiresInfesto: z.boolean().optional(),
   isActive: z.boolean().optional().default(true),
 });
 
@@ -358,9 +395,17 @@ catalogRouter.post(
         return;
       }
 
+      const inferred = inferCatalogProductBehavior({
+        code: normalizedCode,
+        name: data.name.trim(),
+        requiresGenderAndGrid: data.requiresGenderAndGrid ?? null,
+        requiresInfesto: data.requiresInfesto ?? null,
+      });
       const fabrics = (data.availableFabrics || []).map((f) => f.trim()).filter(Boolean);
       const collars = (data.availableCollars || []).map((c) => c.trim()).filter(Boolean);
-      const genders = (data.availableGenders || DEFAULT_GENDERS).map((g) => g.toUpperCase());
+      const genders = inferred.requiresGenderAndGrid
+        ? (data.availableGenders && data.availableGenders.length > 0 ? data.availableGenders : DEFAULT_GENDERS).map((g) => g.toUpperCase())
+        : [];
       const customizations = normalizeCustomizations(data.availableCustomizations || DEFAULT_CUSTOMIZATIONS);
 
       const created = await prisma.catalogProduct.create({
@@ -377,6 +422,8 @@ catalogRouter.post(
           availableCollars: JSON.stringify(collars),
           availableGenders: JSON.stringify(genders),
           availableCustomizations: JSON.stringify(customizations),
+          requiresGenderAndGrid: inferred.requiresGenderAndGrid,
+          requiresInfesto: inferred.requiresInfesto,
           isActive: data.isActive ?? true,
         },
         include: { category: true },
@@ -511,6 +558,12 @@ catalogRouter.put(
         updatePayload.availableCustomizations = JSON.stringify(
           normalizeCustomizations(data.availableCustomizations)
         );
+      }
+      if (data.requiresGenderAndGrid !== undefined) {
+        updatePayload.requiresGenderAndGrid = data.requiresGenderAndGrid;
+      }
+      if (data.requiresInfesto !== undefined) {
+        updatePayload.requiresInfesto = data.requiresInfesto;
       }
       if (data.isActive !== undefined) {
         updatePayload.isActive = data.isActive;

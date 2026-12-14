@@ -24,6 +24,7 @@ import { getSocket, joinSectorRoom } from "../services/socket.js";
 import { User, SewingReceipt, SewingYieldPartnerReport } from "../types.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
 import { UserAvatar } from "./UserAvatar.js";
+import { formatCalendarDateBR } from "../utils/dateUtils.js";
 
 interface Sector12CosturaPanelProps {
   currentUser: User | null;
@@ -49,6 +50,17 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
   const [selectedManifest, setSelectedManifest] = useState<any | null>(null);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [receiptGrid, setReceiptGrid] = useState<Record<string, { ok: number; missing: number; damaged: number }>>({});
+  const [returnedPiecesList, setReturnedPiecesList] = useState<
+    Array<{
+      pieceKey: string;
+      productModel: string;
+      colorName: string;
+      size: string;
+      customName: string | null;
+      customNumber: string | null;
+      status: "OK" | "MISSING" | "DAMAGED";
+    }>
+  >([]);
   const [receiptNotes, setReceiptNotes] = useState("");
   const [receiptPin, setReceiptPin] = useState("");
   const [isSubmittingReceipt, setIsSubmittingReceipt] = useState(false);
@@ -72,6 +84,7 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
   const [isForwardModalOpen, setIsForwardModalOpen] = useState(false);
   const [forwardPin, setForwardPin] = useState("");
   const [forwardNotes, setForwardNotes] = useState("");
+  const [forwardError, setForwardError] = useState("");
   const [isSubmittingForward, setIsSubmittingForward] = useState(false);
 
   // Relatório de Rendimento
@@ -182,6 +195,24 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
 
       // Buscar romaneio e recebimentos do lote
       const res = await api.get(`/production/batches/${batch.id}/sewing-receipts`);
+      if (res.manifest?.isReceiptClosed) {
+        await loadQueue();
+        if ((res.summary?.totalReceivedOk || 0) > 0) {
+          setSelectedBatch(batch);
+          setForwardPin("");
+          setForwardNotes("");
+          setForwardError("");
+          setIsForwardModalOpen(true);
+          setSuccessMessage(
+            `O romaneio ${res.manifest.manifestNumber} já está encerrado com ${res.summary.totalReceivedOk} peça(s) OK. Use "P/ Qualidade" para avançar.`
+          );
+        } else {
+          setError(
+            `O romaneio ${res.manifest.manifestNumber} já está encerrado sem peças OK (${res.summary?.totalMissing || 0} faltantes, ${res.summary?.totalDamaged || 0} danificadas).`
+          );
+        }
+        return;
+      }
       setSelectedManifest(res.manifest);
       setBatchReceipts(res.receipts || []);
 
@@ -219,6 +250,34 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
       });
 
       setReceiptGrid(initialGrid);
+
+      const snapItems: any[] = Array.isArray(res.sentItemsSnapshot) ? res.sentItemsSnapshot : [];
+      const expanded: Array<{
+        pieceKey: string;
+        productModel: string;
+        colorName: string;
+        size: string;
+        customName: string | null;
+        customNumber: string | null;
+        status: "OK" | "MISSING" | "DAMAGED";
+      }> = [];
+      let pieceIdx = 0;
+      for (const it of snapItems) {
+        const qty = Math.max(1, Number(it.quantity || 1));
+        for (let k = 0; k < qty; k++) {
+          expanded.push({
+            pieceKey: `${it.size || "UNICO"}-${pieceIdx++}`,
+            productModel: String(it.modelName || it.productModel || it.description || "Peça"),
+            colorName: String(it.color || it.colorName || ""),
+            size: String(it.size || "UNICO"),
+            customName: it.customName ? String(it.customName) : null,
+            customNumber: it.customNumber ? String(it.customNumber) : null,
+            status: "OK",
+          });
+        }
+      }
+      const distinctInSameSize = new Set(expanded.map((p) => `${p.size}|${p.productModel}|${p.colorName}|${p.customName || ""}|${p.customNumber || ""}`)).size > Object.keys(sizeGridSent).length;
+      setReturnedPiecesList(distinctInSameSize ? expanded : []);
       setIsReceiptModalOpen(true);
     } catch (err: any) {
       console.error("Erro ao carregar dados do romaneio:", err);
@@ -276,6 +335,7 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
       const res = await api.post(`/production/batches/${selectedBatch.id}/sewing-receipt`, {
         pin: receiptPin,
         items,
+        ...(returnedPiecesList.length > 0 ? { returnedPieces: returnedPiecesList } : {}),
         notes: receiptNotes,
       });
 
@@ -322,6 +382,7 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
 
     try {
       setIsSubmittingForward(true);
+      setForwardError("");
       setError("");
 
       await api.post(`/production/batches/${selectedBatch.id}/complete-and-forward`, {
@@ -334,7 +395,9 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
       loadQueue();
     } catch (err: any) {
       console.error("Erro ao avançar lote:", err);
-      setError(err.message || "Falha ao encaminhar lote para a Qualidade.");
+      const msg = err.message || "Falha ao encaminhar lote para a Qualidade.";
+      setForwardError(msg);
+      setError(msg);
     } finally {
       setIsSubmittingForward(false);
     }
@@ -374,7 +437,15 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
         </div>
 
         {/* NAVEGAÇÃO DE SUB-ABAS */}
-        <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 p-1 rounded-xl">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => api.downloadDispatchXlsx().catch((err) => setError(err.message))}
+            className="px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/30 border border-emerald-500/30 transition flex items-center gap-1.5"
+          >
+            <FileText className="h-3.5 w-3.5" />
+            Exportar Planilha (.xlsx)
+          </button>
+          <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 p-1 rounded-xl">
           <button
             onClick={() => setActiveSubTab("queue")}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
@@ -397,6 +468,7 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
             <TrendingUp className="h-3.5 w-3.5" />
             Rendimento por Oficina
           </button>
+          </div>
         </div>
       </div>
 
@@ -508,6 +580,11 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
                                 </span>
                               </div>
                             )}
+                            {batch.costuraGateStatus?.pendingReason && !batch.costuraGateStatus?.canForwardToQuality && (
+                              <span className="mt-1 block text-[10px] text-amber-300 leading-tight">
+                                {batch.costuraGateStatus.pendingReason}
+                              </span>
+                            )}
                           </td>
                           <td className="py-3.5 px-4">
                             <div className="flex items-center gap-1.5">
@@ -516,21 +593,41 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
                                 {manifest?.sewingPartner?.name || "Oficina não vinculada"}
                               </span>
                             </div>
+                            {batch.costuraGateStatus?.pendingReason && !batch.costuraGateStatus?.canForwardToQuality && (
+                              <span className="mt-1 block text-[10px] text-amber-300 leading-tight">
+                                {batch.costuraGateStatus.pendingReason}
+                              </span>
+                            )}
                           </td>
                           <td className="py-3.5 px-4 font-mono font-semibold text-purple-300">
                             {manifest?.manifestNumber || "Sem Romaneio"}
+                            {batch.costuraGateStatus?.pendingReason && !batch.costuraGateStatus?.canForwardToQuality && (
+                              <span className="mt-1 block text-[10px] text-amber-300 leading-tight">
+                                {batch.costuraGateStatus.pendingReason}
+                              </span>
+                            )}
                           </td>
                           <td className="py-3.5 px-4 text-center font-mono font-bold text-white">
                             {batch.quantity} pcs
+                            {batch.costuraGateStatus?.pendingReason && !batch.costuraGateStatus?.canForwardToQuality && (
+                              <span className="mt-1 block text-[10px] text-amber-300 leading-tight">
+                                {batch.costuraGateStatus.pendingReason}
+                              </span>
+                            )}
                           </td>
                           <td className="py-3.5 px-4">
                             {manifest?.expectedReturnDate ? (
                               <div className="flex items-center gap-1 text-[11px]">
                                 <Calendar className="h-3 w-3 text-slate-400" />
-                                <span>{new Date(manifest.expectedReturnDate).toLocaleDateString()}</span>
+                                <span>{formatCalendarDateBR(manifest.expectedReturnDate)}</span>
                               </div>
                             ) : (
                               <span className="text-slate-500">-</span>
+                            )}
+                            {batch.costuraGateStatus?.pendingReason && !batch.costuraGateStatus?.canForwardToQuality && (
+                              <span className="mt-1 block text-[10px] text-amber-300 leading-tight">
+                                {batch.costuraGateStatus.pendingReason}
+                              </span>
                             )}
                           </td>
                           <td className="py-3.5 px-4 text-center">
@@ -551,6 +648,11 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
                             ) : (
                               <span className="inline-flex items-center gap-1 rounded-full bg-purple-500/20 px-2 py-0.5 text-[10px] font-bold text-purple-300 border border-purple-500/30">
                                 Aguardando Retorno
+                              </span>
+                            )}
+                            {batch.costuraGateStatus?.pendingReason && !batch.costuraGateStatus?.canForwardToQuality && (
+                              <span className="mt-1 block text-[10px] text-amber-300 leading-tight">
+                                {batch.costuraGateStatus.pendingReason}
                               </span>
                             )}
                           </td>
@@ -602,30 +704,36 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
                                 </button>
                               )}
 
-                              {/* Avançar para Qualidade (habilitado APENAS se fechado) */}
-                              {isClosed ? (
+                              {/* Avançar para Qualidade (habilitado se fechado ou se for lote de retrabalho apto) */}
+                              {(batch.costuraGateStatus ? batch.costuraGateStatus.canForwardToQuality : (isClosed || batch.isUnderRework)) ? (
                                 <button
                                   onClick={() => {
                                     setSelectedBatch(batch);
                                     setForwardPin("");
                                     setForwardNotes("");
+                                    setForwardError("");
                                     setIsForwardModalOpen(true);
                                   }}
                                   className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] shadow-md shadow-emerald-600/30 flex items-center gap-1 transition"
                                 >
-                                  <span>P/ Qualidade</span>
+                                  <span>{batch.isUnderRework && !isClosed ? "Retornar Qualidade" : "P/ Qualidade"}</span>
                                   <ArrowRight className="h-3 w-3" />
                                 </button>
                               ) : (
                                 <button
                                   disabled
-                                  title="Avanço bloqueado até o fechamento total do recebimento"
+                                  title={batch.costuraGateStatus?.pendingReason || "Avanço bloqueado até o fechamento total do recebimento"}
                                   className="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-500 text-[11px] cursor-not-allowed border border-slate-800"
                                 >
                                   Bloqueado
                                 </button>
                               )}
                             </div>
+                            {batch.costuraGateStatus?.pendingReason && !batch.costuraGateStatus?.canForwardToQuality && (
+                              <span className="mt-1 block text-[10px] text-amber-300 leading-tight">
+                                {batch.costuraGateStatus.pendingReason}
+                              </span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -789,7 +897,7 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
                 <div>
                   <span className="text-slate-400">Prazo Acordado:</span>
                   <p className="font-bold text-slate-300">
-                    {new Date(selectedManifest.expectedReturnDate).toLocaleDateString()}
+                    {formatCalendarDateBR(selectedManifest.expectedReturnDate)}
                   </p>
                 </div>
               </div>
@@ -857,6 +965,60 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
                   ))}
                 </div>
               </div>
+
+              {/* IDENTIFICAÇÃO INDIVIDUAL POR PEÇA QUANDO HOUVER MODELAGENS/CORES/PERSONALIZAÇÕES DIFERENTES NO MESMO TAMANHO */}
+              {returnedPiecesList.length > 0 && (
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold uppercase text-purple-300">
+                    Conferência Individual das Peças (Modelagem / Cor / Personalização):
+                  </label>
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                    {returnedPiecesList.map((piece, pIdx) => (
+                      <div
+                        key={piece.pieceKey}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-mono font-bold text-pink-300 mr-2">[{piece.size}]</span>
+                          <span className="text-white font-medium">{piece.productModel}</span>
+                          {piece.colorName && <span className="text-slate-400"> · {piece.colorName}</span>}
+                          {(piece.customName || piece.customNumber) && (
+                            <span className="text-sky-300 ml-1">
+                              ({[piece.customName, piece.customNumber].filter(Boolean).join(" #")})
+                            </span>
+                          )}
+                        </div>
+                        <select
+                          value={piece.status}
+                          onChange={(e) => {
+                            const nextStatus = e.target.value as "OK" | "MISSING" | "DAMAGED";
+                            const updated = returnedPiecesList.map((row, idx) =>
+                              idx === pIdx ? { ...row, status: nextStatus } : row
+                            );
+                            setReturnedPiecesList(updated);
+                            const nextGrid: Record<string, { ok: number; missing: number; damaged: number }> = {};
+                            for (const sz of Object.keys(receiptGrid)) {
+                              nextGrid[sz] = { ok: 0, missing: 0, damaged: 0 };
+                            }
+                            for (const r of updated) {
+                              if (!nextGrid[r.size]) nextGrid[r.size] = { ok: 0, missing: 0, damaged: 0 };
+                              if (r.status === "OK") nextGrid[r.size].ok += 1;
+                              else if (r.status === "MISSING") nextGrid[r.size].missing += 1;
+                              else nextGrid[r.size].damaged += 1;
+                            }
+                            setReceiptGrid(nextGrid);
+                          }}
+                          className="rounded bg-slate-900 border border-slate-700 px-2 py-1 text-xs text-white"
+                        >
+                          <option value="OK">OK (Conforme)</option>
+                          <option value="MISSING">Faltante</option>
+                          <option value="DAMAGED">Danificada</option>
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* OBSERVAÇÕES */}
               <div>
@@ -1068,9 +1230,26 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
               Avançar Lote para Qualidade Pós-Costura (Setor 13)
             </div>
             <p className="text-xs text-slate-300">
-              O lote <strong className="text-white font-mono">{selectedBatch.batchNumber}</strong> está com o recebimento
-              fechado. Ao prosseguir, apenas as peças recebidas em conformidade (OK) serão encaminhadas para inspeção.
+              O lote <strong className="text-white font-mono">{selectedBatch.batchNumber}</strong>{" "}
+              {selectedBatch.isUnderRework
+                ? "está em retrabalho concluído e pronto para retornar à Qualidade."
+                : "está com o recebimento fechado. Ao prosseguir, apenas as peças recebidas em conformidade (OK) serão encaminhadas para inspeção."}
             </p>
+
+            {selectedBatch.costuraGateStatus?.pendingReason && !selectedBatch.costuraGateStatus?.canForwardToQuality && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-200">
+                {selectedBatch.costuraGateStatus.pendingReason}
+              </div>
+            )}
+
+            {forwardError && (
+              <div
+                data-testid="forward-modal-error"
+                className="rounded-lg border border-rose-500/40 bg-rose-500/15 p-2.5 text-xs text-rose-200"
+              >
+                {forwardError}
+              </div>
+            )}
 
             <form onSubmit={handleSubmitForward} className="space-y-4">
               <div>

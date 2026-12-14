@@ -20,11 +20,12 @@ import {
   Eye,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
-import { api } from "../services/api.js";
+import { api, getServerUrl } from "../services/api.js";
 import { getSocket, joinSectorRoom } from "../services/socket.js";
 import { User, SewingPartner, DispatchManifest } from "../types.js";
 import { UniversalOrderSheetModal } from "./UniversalOrderSheetModal.js";
 import { UserAvatar } from "./UserAvatar.js";
+import { formatCalendarDateBR } from "../utils/dateUtils.js";
 
 interface Sector11DispatchPanelProps {
   currentUser: User;
@@ -364,6 +365,13 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => api.downloadDispatchXlsx().catch((err) => setError(err.message))}
+              className="flex items-center gap-1.5 rounded-lg bg-emerald-600/20 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/30 transition border border-emerald-500/30"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Exportar Planilha (.xlsx)
+            </button>
             <button
               onClick={loadData}
               disabled={loading}
@@ -885,10 +893,10 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
                 </div>
 
                 <div className="flex flex-col items-center">
-                  {/* QR Code de Autenticidade */}
+                  {/* QR Code de Autenticidade (abre o romaneio no PCP após login pelo endereço acessível na rede) */}
                   <div className="p-1.5 bg-white border border-slate-300 rounded-lg shadow-sm">
                     <QRCodeSVG
-                      value={activeManifest.qrPayload || activeManifest.manifestNumber}
+                      value={`${(window.location.protocol.startsWith("http") && !["localhost", "127.0.0.1"].includes(window.location.hostname) ? window.location.origin : getServerUrl() || window.location.origin).replace(/\/+$/, "")}/?romaneio=${encodeURIComponent(activeManifest.manifestNumber)}`}
                       size={110}
                       level="M"
                     />
@@ -915,12 +923,59 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
                   <p>
                     <strong>Prazo de Retorno:</strong>{" "}
                     <span className="text-amber-400 font-bold print:text-amber-800">
-                      {new Date(activeManifest.expectedReturnDate).toLocaleDateString("pt-BR")} às{" "}
-                      {new Date(activeManifest.expectedReturnDate).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+                      {formatCalendarDateBR(activeManifest.expectedReturnDate)}
                     </span>
                   </p>
                 </div>
               </div>
+
+              {/* Peças Efetivamente Enviadas (Snapshot imutável do Despacho) */}
+              {(() => {
+                let sentItems: Array<{ description?: string; modelName?: string; color?: string; size?: string; quantity?: number }> = [];
+                try {
+                  if (activeManifest.sentItemsSnapshotJson) {
+                    sentItems = JSON.parse(activeManifest.sentItemsSnapshotJson);
+                  }
+                } catch {}
+                if (!Array.isArray(sentItems) || sentItems.length === 0) return null;
+                return (
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-300 uppercase mb-2 print:text-black">
+                      Peças Enviadas no Romaneio (Snapshot Imutável)
+                    </h4>
+                    <div className="border border-slate-800 rounded-lg overflow-hidden print:border-slate-300">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-slate-900 text-slate-300 font-bold print:bg-slate-100 print:text-black">
+                          <tr>
+                            <th className="py-1.5 px-3 border-r border-slate-800 print:border-slate-300">Descrição / Modelagem</th>
+                            <th className="py-1.5 px-3 border-r border-slate-800 print:border-slate-300">Cor</th>
+                            <th className="py-1.5 px-3 border-r border-slate-800 print:border-slate-300 text-center">Tam.</th>
+                            <th className="py-1.5 px-3 text-right">Qtd.</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800 print:divide-slate-300">
+                          {sentItems.map((it, idx) => (
+                            <tr key={idx} className="text-slate-200 print:text-black">
+                              <td className="py-1.5 px-3 border-r border-slate-800 print:border-slate-300">
+                                {it.description || it.modelName || "Peça"}
+                              </td>
+                              <td className="py-1.5 px-3 border-r border-slate-800 print:border-slate-300">
+                                {it.color || "—"}
+                              </td>
+                              <td className="py-1.5 px-3 border-r border-slate-800 print:border-slate-300 text-center font-mono">
+                                {it.size || "—"}
+                              </td>
+                              <td className="py-1.5 px-3 text-right font-mono font-bold">
+                                {it.quantity ?? 0}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Grade de Tamanhos */}
               <div>

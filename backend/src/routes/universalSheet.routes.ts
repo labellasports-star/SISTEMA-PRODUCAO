@@ -1,6 +1,9 @@
 import { Router, Response } from "express";
 import { prisma } from "../prisma.js";
-import { authenticateToken, AuthenticatedRequest } from "../middleware/auth.js";
+import { authenticateToken, AuthenticatedRequest, requireRole } from "../middleware/auth.js";
+import { logAudit } from "../utils/audit.js";
+import { parseCalendarDateToUtcNoon } from "../utils/dateUtils.js";
+import { generateDigitalSignature } from "../utils/security.js";
 import {
   canGestorAccessProductionOrder,
   canGestorAccessQuotation,
@@ -409,12 +412,71 @@ function buildProductionGuidelines(op: any): ProductionGuidelineEntry[] {
   return guidelines;
 }
 
+function computeFinancialSummary(source: {
+  subtotalAmount?: number | null;
+  discountAmount?: number | null;
+  finalValue?: number | null;
+  budgetAmount?: number | null;
+  depositAmount?: number | null;
+  depositConfirmed?: boolean | null;
+  depositConfirmedAt?: Date | string | null;
+  depositConfirmedByName?: string | null;
+  remainingPaid?: boolean | null;
+  remainingPaidAt?: Date | string | null;
+  remainingPaidByName?: string | null;
+}) {
+  const rawFinal = source.finalValue ?? source.budgetAmount ?? null;
+  const finalValue = rawFinal !== null && rawFinal !== undefined ? Number(rawFinal) : null;
+  const discountAmount = Number(source.discountAmount ?? 0);
+  const subtotalAmount =
+    source.subtotalAmount !== null && source.subtotalAmount !== undefined
+      ? Number(source.subtotalAmount)
+      : finalValue !== null
+        ? Number((finalValue + discountAmount).toFixed(2))
+        : null;
+  const depositAmount = Number(source.depositAmount ?? 0);
+  const depositConfirmed = Boolean(source.depositConfirmed);
+  const effectivePaidDeposit = depositConfirmed ? depositAmount : 0;
+  const remainingPaid = Boolean(source.remainingPaid);
+  const remainingBalance =
+    finalValue !== null
+      ? remainingPaid
+        ? 0
+        : Math.max(0, Number((finalValue - effectivePaidDeposit).toFixed(2)))
+      : null;
+
+  return {
+    subtotalAmount,
+    discountAmount,
+    finalValue,
+    depositAmount,
+    depositConfirmed,
+    depositConfirmedAt: source.depositConfirmedAt || null,
+    depositConfirmedByName: source.depositConfirmedByName || null,
+    remainingBalance,
+    remainingPaid,
+    remainingPaidAt: source.remainingPaidAt || null,
+    remainingPaidByName: source.remainingPaidByName || null,
+  };
+}
+
 // Remove todos os campos financeiros da ficha (quando sem valor ou para perfis sem permissão de valores)
 function stripFinancialFields(target: any): any {
   if (!target || typeof target !== "object") return target;
   delete target.budgetAmount;
+  delete target.subtotalAmount;
+  delete target.discountAmount;
   delete target.finalValue;
+  delete target.depositAmount;
+  delete target.depositConfirmed;
+  delete target.depositConfirmedAt;
+  delete target.depositConfirmedByName;
+  delete target.remainingBalance;
+  delete target.remainingPaid;
+  delete target.remainingPaidAt;
+  delete target.remainingPaidByName;
   delete target.financialSummary;
+  delete target.paymentSummary;
 
   if (Array.isArray(target.items)) {
     target.items.forEach((item: any) => {
@@ -424,6 +486,16 @@ function stripFinancialFields(target: any): any {
   }
   if (target.quotation) {
     delete target.quotation.budgetAmount;
+    delete target.quotation.subtotalAmount;
+    delete target.quotation.discountAmount;
+    delete target.quotation.depositAmount;
+    delete target.quotation.depositConfirmed;
+    delete target.quotation.depositConfirmedAt;
+    delete target.quotation.depositConfirmedByName;
+    delete target.quotation.remainingBalance;
+    delete target.quotation.remainingPaid;
+    delete target.quotation.remainingPaidAt;
+    delete target.quotation.remainingPaidByName;
     if (Array.isArray(target.quotation.items)) {
       target.quotation.items.forEach((item: any) => {
         delete item.unitPrice;
@@ -467,6 +539,16 @@ function stripFinancialFields(target: any): any {
   }
   if (target.printSheet?.order) {
     delete target.printSheet.order.finalValue;
+    delete target.printSheet.order.subtotalAmount;
+    delete target.printSheet.order.discountAmount;
+    delete target.printSheet.order.depositAmount;
+    delete target.printSheet.order.depositConfirmed;
+    delete target.printSheet.order.depositConfirmedAt;
+    delete target.printSheet.order.depositConfirmedByName;
+    delete target.printSheet.order.remainingBalance;
+    delete target.printSheet.order.remainingPaid;
+    delete target.printSheet.order.remainingPaidAt;
+    delete target.printSheet.order.remainingPaidByName;
     target.printSheet.order.valueIncluded = false;
   }
   return target;
@@ -849,9 +931,30 @@ function buildPrintSheetStructure(params: {
   };
 
   if (includeValue && canIncludeValue) {
-    const rawAmount = op.quotation?.budgetAmount;
-    if (rawAmount !== null && rawAmount !== undefined) {
-      orderBlock.finalValue = Number(rawAmount);
+    const fin = computeFinancialSummary({
+      subtotalAmount: op.subtotalAmount ?? (op.quotation ? Number(op.quotation.budgetAmount || 0) + Number(op.quotation.discountAmount || 0) : null),
+      discountAmount: op.discountAmount ?? op.quotation?.discountAmount ?? 0,
+      finalValue: op.finalValue ?? op.quotation?.budgetAmount,
+      depositAmount: op.depositAmount ?? op.quotation?.depositAmount ?? 0,
+      depositConfirmed: op.depositConfirmed || op.quotation?.depositConfirmed,
+      depositConfirmedAt: op.depositConfirmedAt || op.quotation?.depositConfirmedAt,
+      depositConfirmedByName: op.depositConfirmedByName || op.quotation?.depositConfirmedByName,
+      remainingPaid: op.remainingPaid || op.quotation?.remainingPaid,
+      remainingPaidAt: op.remainingPaidAt || op.quotation?.remainingPaidAt,
+      remainingPaidByName: op.remainingPaidByName || op.quotation?.remainingPaidByName,
+    });
+    if (fin.finalValue !== null) {
+      orderBlock.finalValue = fin.finalValue;
+      orderBlock.subtotalAmount = fin.subtotalAmount;
+      orderBlock.discountAmount = fin.discountAmount;
+      orderBlock.depositAmount = fin.depositAmount;
+      orderBlock.depositConfirmed = fin.depositConfirmed;
+      orderBlock.depositConfirmedAt = fin.depositConfirmedAt;
+      orderBlock.depositConfirmedByName = fin.depositConfirmedByName;
+      orderBlock.remainingBalance = fin.remainingBalance;
+      orderBlock.remainingPaid = fin.remainingPaid;
+      orderBlock.remainingPaidAt = fin.remainingPaidAt;
+      orderBlock.remainingPaidByName = fin.remainingPaidByName;
     }
   }
 
@@ -1047,9 +1150,30 @@ function buildQuotationPrintSheetStructure(params: {
   };
 
   if (includeValue && canIncludeValue) {
-    const rawAmount = quotation.budgetAmount;
-    if (rawAmount !== null && rawAmount !== undefined) {
-      orderBlock.finalValue = Number(rawAmount);
+    const fin = computeFinancialSummary({
+      subtotalAmount: quotation.budgetAmount !== null && quotation.budgetAmount !== undefined ? Number(quotation.budgetAmount) + Number(quotation.discountAmount || 0) : null,
+      discountAmount: quotation.discountAmount ?? 0,
+      budgetAmount: quotation.budgetAmount,
+      depositAmount: quotation.depositAmount ?? 0,
+      depositConfirmed: quotation.depositConfirmed,
+      depositConfirmedAt: quotation.depositConfirmedAt,
+      depositConfirmedByName: quotation.depositConfirmedByName,
+      remainingPaid: quotation.remainingPaid,
+      remainingPaidAt: quotation.remainingPaidAt,
+      remainingPaidByName: quotation.remainingPaidByName,
+    });
+    if (fin.finalValue !== null) {
+      orderBlock.finalValue = fin.finalValue;
+      orderBlock.subtotalAmount = fin.subtotalAmount;
+      orderBlock.discountAmount = fin.discountAmount;
+      orderBlock.depositAmount = fin.depositAmount;
+      orderBlock.depositConfirmed = fin.depositConfirmed;
+      orderBlock.depositConfirmedAt = fin.depositConfirmedAt;
+      orderBlock.depositConfirmedByName = fin.depositConfirmedByName;
+      orderBlock.remainingBalance = fin.remainingBalance;
+      orderBlock.remainingPaid = fin.remainingPaid;
+      orderBlock.remainingPaidAt = fin.remainingPaidAt;
+      orderBlock.remainingPaidByName = fin.remainingPaidByName;
     }
   }
 
@@ -1332,6 +1456,18 @@ async function fetchOpSheetPayload(
     artworkUrl: resolvedArtworkUrl,
     createdAt: op.createdAt,
     updatedAt: op.updatedAt,
+    ...computeFinancialSummary({
+      subtotalAmount: op.subtotalAmount ?? (op.quotation ? Number(op.quotation.budgetAmount || 0) + Number(op.quotation.discountAmount || 0) : null),
+      discountAmount: op.discountAmount ?? op.quotation?.discountAmount ?? 0,
+      finalValue: op.finalValue ?? op.quotation?.budgetAmount,
+      depositAmount: op.depositAmount ?? op.quotation?.depositAmount ?? 0,
+      depositConfirmed: op.depositConfirmed || op.quotation?.depositConfirmed,
+      depositConfirmedAt: op.depositConfirmedAt || op.quotation?.depositConfirmedAt,
+      depositConfirmedByName: op.depositConfirmedByName || op.quotation?.depositConfirmedByName,
+      remainingPaid: op.remainingPaid || op.quotation?.remainingPaid,
+      remainingPaidAt: op.remainingPaidAt || op.quotation?.remainingPaidAt,
+      remainingPaidByName: op.remainingPaidByName || op.quotation?.remainingPaidByName,
+    }),
     canAccessSheet,
     canPrint,
     canViewValues,
@@ -1358,6 +1494,15 @@ async function fetchOpSheetPayload(
           artworkApprovedBy: op.quotation.artworkApprovedBy,
           artworkApprovalNotes: op.quotation.artworkApprovalNotes,
           budgetAmount: op.quotation.budgetAmount,
+          subtotalAmount: Number(op.quotation.budgetAmount || 0) + Number(op.quotation.discountAmount || 0),
+          discountAmount: op.quotation.discountAmount,
+          depositAmount: op.quotation.depositAmount,
+          depositConfirmed: op.quotation.depositConfirmed,
+          depositConfirmedAt: op.quotation.depositConfirmedAt,
+          depositConfirmedByName: op.quotation.depositConfirmedByName,
+          remainingPaid: op.quotation.remainingPaid,
+          remainingPaidAt: op.quotation.remainingPaidAt,
+          remainingPaidByName: op.quotation.remainingPaidByName,
           items: op.quotation.items,
           attachments: allAttachments,
         }
@@ -1644,6 +1789,18 @@ async function fetchQuotationSheetPayload(
     productsSummary: quotation.productsSummary,
     totalQuantity: quotation.totalQuantity,
     budgetAmount: quotation.budgetAmount,
+    ...computeFinancialSummary({
+      subtotalAmount: quotation.budgetAmount !== null && quotation.budgetAmount !== undefined ? Number(quotation.budgetAmount) + Number(quotation.discountAmount || 0) : null,
+      discountAmount: quotation.discountAmount ?? 0,
+      budgetAmount: quotation.budgetAmount,
+      depositAmount: quotation.depositAmount ?? 0,
+      depositConfirmed: quotation.depositConfirmed,
+      depositConfirmedAt: quotation.depositConfirmedAt,
+      depositConfirmedByName: quotation.depositConfirmedByName,
+      remainingPaid: quotation.remainingPaid,
+      remainingPaidAt: quotation.remainingPaidAt,
+      remainingPaidByName: quotation.remainingPaidByName,
+    }),
     desiredDeadline: quotation.desiredDeadline,
     observations: quotation.observations,
     isArtworkApproved: quotation.isArtworkApproved,
@@ -1850,3 +2007,272 @@ universalSheetRouter.get(["/quotations/:quotationId", "/quotation/:quotationId"]
     return res.status(500).json({ error: "Erro interno ao carregar Ficha da Oportunidade." });
   }
 });
+
+// 4. PUT /api/universal-sheet/orders/:opId/admin-edit - Edição completa de qualquer OP pelo ADMIN (inclusive sem orçamento, pós-SAC ou concluída)
+universalSheetRouter.put(
+  ["/orders/:opId/admin-edit", "/order/:opId/admin-edit"],
+  requireRole("ADMIN"),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { opId } = req.params;
+      const user = req.user!;
+      const {
+        title,
+        productType,
+        priority,
+        promisedDeliveryDate,
+        technicalNotes,
+        subtotalAmount,
+        discountAmount,
+        depositAmount,
+        confirmDeposit,
+        confirmRemainingPayment,
+        customer,
+        batchAdjustments,
+      } = req.body || {};
+
+      const existingOp = await prisma.productionOrder.findUnique({
+        where: { id: opId },
+        include: {
+          customer: true,
+          quotation: true,
+          batches: { include: { currentSector: true } },
+        },
+      });
+
+      if (!existingOp) {
+        return res.status(404).json({ error: "Ordem de Produção não encontrada." });
+      }
+
+      const parsedDeadline =
+        promisedDeliveryDate !== undefined
+          ? promisedDeliveryDate
+            ? parseCalendarDateToUtcNoon(promisedDeliveryDate)
+            : null
+          : undefined;
+      if (promisedDeliveryDate && parsedDeadline === null) {
+        return res.status(400).json({ error: "Data de entrega inválida." });
+      }
+
+      const resolvedSubtotal =
+        subtotalAmount !== undefined
+          ? Number(subtotalAmount)
+          : existingOp.subtotalAmount !== null && existingOp.subtotalAmount !== undefined
+            ? Number(existingOp.subtotalAmount)
+            : existingOp.finalValue !== null && existingOp.finalValue !== undefined
+              ? Number(existingOp.finalValue) + Number(existingOp.discountAmount || 0)
+              : existingOp.quotation?.budgetAmount !== null && existingOp.quotation?.budgetAmount !== undefined
+              ? Number(existingOp.quotation.budgetAmount) + Number(existingOp.quotation.discountAmount || 0)
+              : 0;
+
+      const resolvedDiscount =
+        discountAmount !== undefined
+          ? Number(discountAmount)
+          : Number(existingOp.discountAmount ?? existingOp.quotation?.discountAmount ?? 0);
+
+      if (!Number.isFinite(resolvedSubtotal) || resolvedSubtotal < 0) {
+        return res.status(400).json({ error: "Subtotal inválido." });
+      }
+      if (!Number.isFinite(resolvedDiscount) || resolvedDiscount < 0 || resolvedDiscount > resolvedSubtotal) {
+        return res.status(400).json({ error: "O desconto deve estar entre R$ 0,00 e o subtotal." });
+      }
+
+      const resolvedFinal = Number((resolvedSubtotal - resolvedDiscount).toFixed(2));
+      const resolvedDeposit =
+        depositAmount !== undefined
+          ? Number(depositAmount)
+          : Number(existingOp.depositAmount ?? existingOp.quotation?.depositAmount ?? 0);
+
+      if (!Number.isFinite(resolvedDeposit) || resolvedDeposit < 0 || resolvedDeposit > resolvedFinal) {
+        return res.status(400).json({ error: "O valor da entrada deve estar entre R$ 0,00 e o valor final." });
+      }
+
+      const now = new Date();
+      const depositUpdate: any = {};
+      if (confirmDeposit === true) {
+        depositUpdate.depositConfirmed = true;
+        depositUpdate.depositConfirmedAt = existingOp.depositConfirmedAt || now;
+        depositUpdate.depositConfirmedById = existingOp.depositConfirmedById || user.id;
+        depositUpdate.depositConfirmedByName = existingOp.depositConfirmedByName || user.name;
+      } else if (confirmDeposit === false) {
+        depositUpdate.depositConfirmed = false;
+        depositUpdate.depositConfirmedAt = null;
+        depositUpdate.depositConfirmedById = null;
+        depositUpdate.depositConfirmedByName = null;
+      }
+
+      const remainingUpdate: any = {};
+      if (confirmRemainingPayment === true) {
+        remainingUpdate.remainingPaid = true;
+        remainingUpdate.remainingPaidAt = existingOp.remainingPaidAt || now;
+        remainingUpdate.remainingPaidById = existingOp.remainingPaidById || user.id;
+        remainingUpdate.remainingPaidByName = existingOp.remainingPaidByName || user.name;
+      } else if (confirmRemainingPayment === false) {
+        remainingUpdate.remainingPaid = false;
+        remainingUpdate.remainingPaidAt = null;
+        remainingUpdate.remainingPaidById = null;
+        remainingUpdate.remainingPaidByName = null;
+      }
+
+      const adjustmentsList: Array<{
+        batchId: string;
+        quantity?: number;
+        sizeGrid?: Record<string, number>;
+        notes?: string;
+      }> = Array.isArray(batchAdjustments) ? batchAdjustments : [];
+
+      for (const adj of adjustmentsList) {
+        const targetBatch = existingOp.batches.find((b) => b.id === adj.batchId);
+        if (!targetBatch) {
+          return res.status(400).json({ error: `Lote ${adj.batchId} não pertence a esta OP.` });
+        }
+        const gridQty = adj.sizeGrid
+          ? Object.values(adj.sizeGrid).reduce((sum, v) => sum + Math.max(0, Number(v) || 0), 0)
+          : undefined;
+        const effectiveAdjQty = gridQty !== undefined ? gridQty : adj.quantity;
+        if (effectiveAdjQty !== undefined && (!Number.isInteger(Number(effectiveAdjQty)) || Number(effectiveAdjQty) < 1)) {
+          return res.status(400).json({ error: `Quantidade inválida para o lote ${targetBatch.batchNumber}.` });
+        }
+      }
+
+      const updatedOp = await prisma.$transaction(async (tx) => {
+        if (customer && typeof customer === "object") {
+          const customerData: any = {};
+          if (customer.companyName !== undefined) customerData.companyName = String(customer.companyName).trim() || existingOp.customer.companyName;
+          if (customer.contactName !== undefined) customerData.contactName = String(customer.contactName).trim() || existingOp.customer.contactName;
+          if (customer.phone !== undefined) customerData.phone = String(customer.phone).trim();
+          if (customer.email !== undefined) customerData.email = customer.email ? String(customer.email).trim() : null;
+          if (customer.document !== undefined) customerData.document = customer.document ? String(customer.document).trim() : null;
+          if (customer.notes !== undefined) customerData.notes = customer.notes ? String(customer.notes).trim() : null;
+          if (Object.keys(customerData).length > 0) {
+            await tx.customer.update({
+              where: { id: existingOp.customerId },
+              data: customerData,
+            });
+          }
+        }
+
+        let newTotalQuantityOrdered = existingOp.totalQuantityOrdered;
+        if (adjustmentsList.length > 0) {
+          const qtyByBatchId = new Map(existingOp.batches.map((b) => [b.id, b.quantity]));
+          for (const adj of adjustmentsList) {
+            const targetBatch = existingOp.batches.find((b) => b.id === adj.batchId)!;
+            const cleanGrid: Record<string, number> | null = adj.sizeGrid
+              ? Object.fromEntries(
+                  Object.entries(adj.sizeGrid)
+                    .map(([k, v]) => [k, Math.max(0, Math.floor(Number(v) || 0))])
+                    .filter(([, v]) => (v as number) > 0)
+                )
+              : null;
+            const nextQty = cleanGrid
+              ? Object.values(cleanGrid).reduce((s, v) => s + v, 0)
+              : adj.quantity !== undefined
+                ? Number(adj.quantity)
+                : targetBatch.quantity;
+            qtyByBatchId.set(targetBatch.id, nextQty);
+            if (nextQty !== targetBatch.quantity || cleanGrid) {
+              await tx.opBatch.update({
+                where: { id: targetBatch.id },
+                data: {
+                  quantity: nextQty,
+                  ...(cleanGrid ? { sizeGridJson: JSON.stringify(cleanGrid) } : {}),
+                },
+              });
+              await tx.opMovement.create({
+                data: {
+                  opBatchId: targetBatch.id,
+                  fromSectorId: targetBatch.currentSectorId,
+                  toSectorId: targetBatch.currentSectorId,
+                  operatorId: user.id,
+                  movementType: "ADMIN_ADJUSTMENT",
+                  digitalSignatureHash: generateDigitalSignature({
+                    batchId: targetBatch.id,
+                    operatorId: user.id,
+                    fromSectorId: targetBatch.currentSectorId,
+                    toSectorId: targetBatch.currentSectorId,
+                    timestamp: now.toISOString(),
+                  }),
+                  notes: `[AJUSTE ADMIN] Lote ${targetBatch.batchNumber} conciliado de ${targetBatch.quantity} para ${nextQty} pçs${cleanGrid ? ` (grade: ${JSON.stringify(cleanGrid)})` : ""}. ${adj.notes || ""}`.trim(),
+                },
+              });
+            }
+          }
+          newTotalQuantityOrdered = Array.from(qtyByBatchId.values()).reduce((sum, q) => sum + q, 0);
+        }
+
+        const opData: any = {
+          ...(title !== undefined ? { title: String(title).trim() || existingOp.title } : {}),
+          ...(productType !== undefined ? { productType: String(productType).trim() || existingOp.productType } : {}),
+          ...(priority !== undefined ? { priority: String(priority).trim() || existingOp.priority } : {}),
+          ...(parsedDeadline !== undefined ? { promisedDeliveryDate: parsedDeadline } : {}),
+          ...(technicalNotes !== undefined ? { technicalNotes: technicalNotes ? String(technicalNotes) : null } : {}),
+          ...(adjustmentsList.length > 0 ? { totalQuantityOrdered: newTotalQuantityOrdered } : {}),
+          subtotalAmount: resolvedSubtotal,
+          discountAmount: resolvedDiscount,
+          finalValue: resolvedFinal,
+          depositAmount: resolvedDeposit,
+          ...depositUpdate,
+          ...remainingUpdate,
+        };
+
+        const op = await tx.productionOrder.update({
+          where: { id: opId },
+          data: opData,
+        });
+
+        if (existingOp.quotationId) {
+          await tx.quotation.update({
+            where: { id: existingOp.quotationId },
+            data: {
+              ...(parsedDeadline !== undefined ? { desiredDeadline: parsedDeadline } : {}),
+              ...(technicalNotes !== undefined ? { observations: technicalNotes ? String(technicalNotes) : null } : {}),
+              discountAmount: resolvedDiscount,
+              budgetAmount: resolvedFinal,
+              depositAmount: resolvedDeposit,
+              ...depositUpdate,
+              ...remainingUpdate,
+            },
+          });
+        }
+
+        return op;
+      });
+
+      await logAudit({
+        userId: user.id,
+        action: "ADMIN_EDIT_PRODUCTION_ORDER",
+        entityName: "ProductionOrder",
+        entityId: opId,
+        oldValues: {
+          title: existingOp.title,
+          productType: existingOp.productType,
+          priority: existingOp.priority,
+          promisedDeliveryDate: existingOp.promisedDeliveryDate,
+          subtotalAmount: existingOp.subtotalAmount,
+          discountAmount: existingOp.discountAmount,
+          finalValue: existingOp.finalValue,
+          depositAmount: existingOp.depositAmount,
+          totalQuantityOrdered: existingOp.totalQuantityOrdered,
+        },
+        newValues: {
+          title: updatedOp.title,
+          productType: updatedOp.productType,
+          priority: updatedOp.priority,
+          promisedDeliveryDate: updatedOp.promisedDeliveryDate,
+          subtotalAmount: updatedOp.subtotalAmount,
+          discountAmount: updatedOp.discountAmount,
+          finalValue: updatedOp.finalValue,
+          depositAmount: updatedOp.depositAmount,
+          totalQuantityOrdered: updatedOp.totalQuantityOrdered,
+          batchAdjustments: adjustmentsList,
+        },
+      });
+
+      const refreshed = await fetchOpSheetPayload(opId, user);
+      return res.json({ message: "Ordem de Produção atualizada pelo Administrador.", order: refreshed });
+    } catch (err: any) {
+      console.error("Erro na edição ADMIN da OP:", err);
+      return res.status(500).json({ error: "Erro interno ao editar Ordem de Produção." });
+    }
+  }
+);

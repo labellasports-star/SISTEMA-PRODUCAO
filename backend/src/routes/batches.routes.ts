@@ -419,6 +419,7 @@ batchesRouter.post(
                 sizeGridJson: newBatchCompositionJson,
                 currentSectorId: sourceBatch.currentSectorId,
                 batchStatus: sourceBatch.batchStatus,
+                skipInfesto: Boolean((sourceBatch as any).skipInfesto),
                 parentBatchId: sourceBatch.id,
                 createdAt: getNextBatchCreatedAt(sourceBatch.productionOrder.batches),
               },

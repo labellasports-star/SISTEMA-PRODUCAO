@@ -66,12 +66,15 @@ export function QuotationModelagensEditor({
       const collars = parseOptionsList(prod.availableCollars);
       const allowedGenders = getAvailableGendersForProduct(prod, false).map((g) => g.value);
 
-      const sanitizedGrade = m.grade.map((row) => {
-        if (row.gender && !allowedGenders.includes(row.gender.toUpperCase())) {
-          return { ...row, gender: "", size: "" };
-        }
-        return row;
-      });
+      const sanitizedGrade =
+        prod.requiresGenderAndGrid === false
+          ? m.grade.map((row) => ({ ...row, gender: "UNISSEX", size: "UNICO" }))
+          : m.grade.map((row) => {
+              if (row.gender && !allowedGenders.includes(row.gender.toUpperCase())) {
+                return { ...row, gender: "", size: "" };
+              }
+              return row;
+            });
 
       return {
         ...m,
@@ -591,6 +594,7 @@ export function QuotationModelagensEditor({
                     </legend>
 
                     {model.grade.map((row, rowIdx) => {
+                      const requiresGrid = model.selectedProduct?.requiresGenderAndGrid !== false;
                       const availableSizes = getAvailableSizesForGender(row.gender);
                       const rowQtyNum = Number(row.quantity) || 0;
                       const pieces =
@@ -604,6 +608,8 @@ export function QuotationModelagensEditor({
                           className="space-y-2 rounded-lg bg-slate-900/60 p-2 border border-slate-800/80"
                         >
                           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                            {requiresGrid ? (
+                              <>
                             <div className="sm:col-span-4">
                               <label
                                 htmlFor={`grade-gender-${model.uid}-${row.key}`}
@@ -662,6 +668,14 @@ export function QuotationModelagensEditor({
                                 ))}
                               </select>
                             </div>
+                              </>
+                            ) : (
+                              <div className="sm:col-span-8 flex items-center">
+                                <span className="inline-flex items-center rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-medium text-sky-300">
+                                  Produto sem gênero/grade (apenas quantidade)
+                                </span>
+                              </div>
+                            )}
 
                             <div className="sm:col-span-3">
                               <label

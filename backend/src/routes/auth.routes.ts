@@ -145,6 +145,7 @@ authRouter.post("/login", async (req, res): Promise<void> => {
       Boolean(clientWebVersion) &&
       clientWebVersion.toLowerCase() !== publishedVersion.webVersion.toLowerCase();
     const bundleMismatch =
+      publishedVersion.enforceBundleMatch &&
       Boolean(clientWebBundle) &&
       Boolean(publishedVersion.webBundleFile) &&
       clientWebBundle !== publishedVersion.webBundleFile;

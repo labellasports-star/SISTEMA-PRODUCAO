@@ -9,6 +9,8 @@ import { emitOpTrackingUpdate } from "../utils/trackingEvents.js";
 import { buildProductsSummaryFromItems } from "./quotations.routes.js";
 import { buildFullOpAllocations, serializeBatchComposition } from "../utils/batchComposition.js";
 import { computeModelRequirementBalances, resolveArtworkVersionFiles } from "../utils/multiArtWorkflow.js";
+import { parseCalendarDateToUtcNoon } from "../utils/dateUtils.js";
+import { inferCatalogProductBehavior } from "./catalog.routes.js";
 import { io } from "../server.js";
 
 export const conversionRouter = Router();
@@ -229,8 +231,66 @@ conversionRouter.post(
       }
 
       const opNumber = await generateNextOpNumber();
-      const batchNumber = `${opNumber} - 1/1`;
-      const finalAmount = parseResult.data.finalNegotiatedAmount ?? quotation.budgetAmount;
+      const finalAmount = Number((parseResult.data.finalNegotiatedAmount ?? quotation.budgetAmount ?? 0).toFixed(2));
+      const discountAmt = Number((quotation.discountAmount || 0).toFixed(2));
+      const subtotalAmt = Number((finalAmount + discountAmt).toFixed(2));
+      const depositAmt = Number(Math.min(finalAmount, quotation.depositAmount || 0).toFixed(2));
+      const promisedDate = parseCalendarDateToUtcNoon(parseResult.data.promisedDeliveryDate);
+      if (!promisedDate) {
+        res.status(400).json({ error: "Data prevista de entrega inválida." });
+        return;
+      }
+
+      // Classificar itens por rota fabril (passa pelo Infesto vs pula Infesto -> Calandra)
+      const catalogIds = Array.from(
+        new Set((quotation.items || []).map((it: any) => it.catalogProductId).filter(Boolean))
+      ) as string[];
+      const catalogProducts =
+        catalogIds.length > 0
+          ? await prisma.catalogProduct.findMany({
+              where: { id: { in: catalogIds } },
+              select: { id: true, code: true, name: true, requiresGenderAndGrid: true, requiresInfesto: true },
+            })
+          : [];
+      const catalogMap = new Map(catalogProducts.map((p) => [p.id, p]));
+
+      const infestoItems: any[] = [];
+      const skipInfestoItems: any[] = [];
+      for (const it of quotation.items || []) {
+        const catProd = it.catalogProductId ? catalogMap.get(it.catalogProductId) : null;
+        const behavior = inferCatalogProductBehavior(catProd || { name: it.customModelName || it.productModel });
+        if (behavior.requiresInfesto) {
+          infestoItems.push(it);
+        } else {
+          skipInfestoItems.push(it);
+        }
+      }
+
+      const routeBuckets: Array<{ skipInfesto: boolean; items: any[]; quantity: number }> = [];
+      if (infestoItems.length > 0 && skipInfestoItems.length > 0) {
+        routeBuckets.push({
+          skipInfesto: false,
+          items: infestoItems,
+          quantity: infestoItems.reduce((s, it) => s + Number(it.quantity || 0), 0),
+        });
+        routeBuckets.push({
+          skipInfesto: true,
+          items: skipInfestoItems,
+          quantity: skipInfestoItems.reduce((s, it) => s + Number(it.quantity || 0), 0),
+        });
+      } else if (skipInfestoItems.length > 0) {
+        routeBuckets.push({
+          skipInfesto: true,
+          items: skipInfestoItems,
+          quantity: quotation.totalQuantity,
+        });
+      } else {
+        routeBuckets.push({
+          skipInfesto: false,
+          items: quotation.items || [],
+          quantity: quotation.totalQuantity,
+        });
+      }
 
       // Executar transação atômica completa com prevenção de concorrência e idempotência
       const result = await prisma.$transaction(async (tx) => {
@@ -260,55 +320,98 @@ conversionRouter.post(
             totalQuantityDone: 0,
             priority: "NORMAL",
             status: "ACTIVE",
-            promisedDeliveryDate: new Date(parseResult.data.promisedDeliveryDate),
+            promisedDeliveryDate: promisedDate,
+            subtotalAmount: subtotalAmt,
+            discountAmount: discountAmt,
+            finalValue: finalAmount,
+            depositAmount: depositAmt,
+            depositConfirmed: Boolean(quotation.depositConfirmed && depositAmt > 0),
+            depositConfirmedAt: quotation.depositConfirmedAt || null,
+            depositConfirmedById: quotation.depositConfirmedById || null,
+            depositConfirmedByName: quotation.depositConfirmedByName || null,
+            remainingPaid: Boolean(quotation.remainingPaid),
+            remainingPaidAt: quotation.remainingPaidAt || null,
+            remainingPaidById: quotation.remainingPaidById || null,
+            remainingPaidByName: quotation.remainingPaidByName || null,
             technicalNotes: parseResult.data.technicalNotes || quotation.observations,
             artworkUrl: approvedArtworkUrl,
             sacApprovalStatus: "PENDING_REVIEW",
           },
         });
 
-        // 2. Criar o primeiro lote da OP com saldo integral e composição exata vinculada aos itens da ficha
-        const initialCompositionJson =
-          Array.isArray(quotation.items) && quotation.items.length > 0
-            ? serializeBatchComposition(buildFullOpAllocations(quotation.items), quotation.items)
-            : null;
-        const batch = await tx.opBatch.create({
-          data: {
-            batchNumber,
-            subdivisionCode: "1/1",
-            productionOrderId: op.id,
-            quantity: quotation.totalQuantity,
-            sizeGridJson: initialCompositionJson,
-            currentSectorId: sacSector.id,
-            batchStatus: "WAITING",
-          },
-        });
+        // 2. Criar os lotes iniciais da OP separados por rota (1/1 se rota única; 1/2 e 2/2 se pedido misto Infesto + Direto Calandra)
+        const totalBuckets = routeBuckets.length;
+        const createdBatches: any[] = [];
+        for (let idx = 0; idx < totalBuckets; idx++) {
+          const bucket = routeBuckets[idx];
+          const subCode = `${idx + 1}/${totalBuckets}`;
+          const bNumber = `${opNumber} - ${subCode}`;
+          const compJson =
+            bucket.items.length > 0
+              ? serializeBatchComposition(buildFullOpAllocations(bucket.items), bucket.items)
+              : null;
+          const itemsSnapJson =
+            bucket.items.length > 0
+              ? JSON.stringify(
+                  bucket.items.map((it: any) => ({
+                    quotationItemId: it.id,
+                    productModel: it.isCustomModel && it.customModelName ? it.customModelName : it.productModel,
+                    colorName: it.colorName || null,
+                    gender: it.gender,
+                    size: it.size,
+                    quantity: it.quantity,
+                    customName: it.customName || null,
+                    customNumber: it.customNumber || null,
+                  }))
+                )
+              : null;
 
-        // 3. Registrar a movimentação de Vendas para SAC Interno com assinatura
-        const nowIso = new Date().toISOString();
-        const signatureHash = generateDigitalSignature({
-          batchId: batch.id,
-          operatorId: req.user!.id,
-          fromSectorId: vendasSector.id,
-          toSectorId: sacSector.id,
-          timestamp: nowIso,
-        });
+          const createdBatch = await tx.opBatch.create({
+            data: {
+              batchNumber: bNumber,
+              subdivisionCode: subCode,
+              productionOrderId: op.id,
+              quantity: bucket.quantity,
+              sizeGridJson: compJson,
+              itemsSnapshotJson: itemsSnapJson,
+              skipInfesto: bucket.skipInfesto,
+              currentSectorId: sacSector.id,
+              batchStatus: "WAITING",
+            },
+          });
 
-        await tx.opMovement.create({
-          data: {
-            opBatchId: batch.id,
+          const nowIso = new Date().toISOString();
+          const signatureHash = generateDigitalSignature({
+            batchId: createdBatch.id,
+            operatorId: req.user!.id,
             fromSectorId: vendasSector.id,
             toSectorId: sacSector.id,
-            operatorId: req.user!.id,
-            receivedAt: new Date(),
-            startedAt: new Date(),
-            finishedAt: new Date(),
-            digitalSignatureHash: signatureHash,
-            signerPinVerified: true,
-            notes: `OP gerada a partir do orçamento ${quotation.quotationNumber}. Encaminhada para conferência técnica do SAC Interno.`,
-            movementType: "FORWARD",
-          },
-        });
+            timestamp: nowIso,
+          });
+
+          await tx.opMovement.create({
+            data: {
+              opBatchId: createdBatch.id,
+              fromSectorId: vendasSector.id,
+              toSectorId: sacSector.id,
+              operatorId: req.user!.id,
+              receivedAt: new Date(),
+              startedAt: new Date(),
+              finishedAt: new Date(),
+              digitalSignatureHash: signatureHash,
+              signerPinVerified: true,
+              notes:
+                totalBuckets > 1
+                  ? `OP gerada a partir do orçamento ${quotation.quotationNumber} (${subCode} — rota ${
+                      bucket.skipInfesto ? "sem Infesto: Impressão → Calandra" : "completa: inclui Infesto"
+                    }). Encaminhada para conferência do SAC Interno.`
+                  : `OP gerada a partir do orçamento ${quotation.quotationNumber}. Encaminhada para conferência técnica do SAC Interno.`,
+              movementType: "FORWARD",
+            },
+          });
+
+          createdBatches.push(createdBatch);
+        }
 
         // 4. Atualizar o Orçamento para CONVERTIDA_VENDA
         await tx.quotation.update({
@@ -321,13 +424,16 @@ conversionRouter.post(
                 fromStatus: quotation.status,
                 toStatus: "CONVERTIDA_VENDA",
                 userId: req.user!.id,
-                notes: `Orçamento convertido com sucesso na OP oficial ${opNumber}.`,
+                notes:
+                  totalBuckets > 1
+                    ? `Orçamento convertido na OP oficial ${opNumber} com ${totalBuckets} lotes separados por rota fabril (com e sem Infesto).`
+                    : `Orçamento convertido com sucesso na OP oficial ${opNumber}.`,
               },
             },
           },
         });
 
-        return { op, batch };
+        return { op, batch: createdBatches[0], batches: createdBatches };
       });
 
       // Registrar auditoria
