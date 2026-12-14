@@ -713,31 +713,34 @@ productionRouter.post(
                   okReturnedPieces.map((p) => ({
                     productModel: p.productModel || "Peça",
                     colorName: p.colorName || null,
+                    artworkCode: p.artworkCode || null,
+                    fabric: p.fabric || null,
+                    collar: p.collar || null,
+                    printPosition: p.printPosition || null,
+                    gender: p.gender || null,
                     size: p.size,
                     quantity: 1,
                     customName: p.customName || null,
                     customNumber: p.customNumber || null,
+                    isLegacyGridOnly: false,
                   }))
                 );
-              } else if ((batch as any).itemsSnapshotJson) {
-                try {
-                  const snap = JSON.parse((batch as any).itemsSnapshotJson);
-                  if (Array.isArray(snap)) {
-                    const remainingBySize: Record<string, number> = { ...okBySize };
-                    const adjustedSnap: any[] = [];
-                    for (const row of snap) {
-                      const sz = String(row.size || "UNICO");
-                      const avail = remainingBySize[sz] ?? 0;
-                      const rowQty = Number(row.quantity || 0);
-                      const take = Math.min(rowQty, avail);
-                      if (take > 0) {
-                        adjustedSnap.push({ ...row, quantity: take });
-                        remainingBySize[sz] = avail - take;
-                      }
-                    }
-                    costuraAdjustedItemsSnapshotJson = JSON.stringify(adjustedSnap);
-                  }
-                } catch {}
+              } else {
+                // Romaneio legado apenas com grade: não atribuir nomes, cores ou artes por estimativa
+                costuraAdjustedItemsSnapshotJson = JSON.stringify(
+                  Object.entries(okBySize).map(([sz, qty]) => ({
+                    productModel: batch.productionOrder?.productType || "Peça",
+                    colorName: null,
+                    artworkCode: null,
+                    gender: null,
+                    size: sz,
+                    quantity: qty,
+                    customName: null,
+                    customNumber: null,
+                    isLegacyGridOnly: true,
+                    limitationNote: "Composição por grade (romaneio legado sem identificação individual de peças).",
+                  }))
+                );
               }
             }
           }

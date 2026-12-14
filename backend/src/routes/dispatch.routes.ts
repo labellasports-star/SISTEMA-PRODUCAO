@@ -194,6 +194,7 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
             description: [
               it.productModel || batch.productionOrder.productType,
               it.colorName || null,
+              it.artworkCode || null,
               it.size && it.size !== "UNICO" ? `Tam. ${it.size}` : null,
               it.customName || it.customNumber
                 ? `${it.customName || ""}${it.customNumber ? ` #${it.customNumber}` : ""}`.trim()
@@ -203,21 +204,31 @@ dispatchRouter.post("/batches/:batchId/dispatch", async (req: AuthenticatedReque
               .join(" · "),
             productModel: it.productModel || batch.productionOrder.productType,
             colorName: it.colorName || null,
+            artworkCode: it.artworkCode || null,
+            fabric: it.fabric || null,
+            collar: it.collar || null,
+            printPosition: it.printPosition || null,
             gender: it.gender || null,
             size: it.size || "UNICO",
             quantity: Number(it.quantity || 0),
             customName: it.customName || null,
             customNumber: it.customNumber || null,
+            isLegacyGridOnly: false,
           }))
         : Object.entries(sizeGridBreakdown).map(([sz, qty]) => ({
             description: `${batch.productionOrder.productType}${sz !== "UNICO" ? ` · Tam. ${sz}` : ""}`,
             productModel: batch.productionOrder.productType,
             colorName: null,
+            artworkCode: null,
+            fabric: null,
+            collar: null,
+            printPosition: null,
             gender: null,
             size: sz,
             quantity: qty,
             customName: null,
             customNumber: null,
+            isLegacyGridOnly: true,
           }));
 
     // 7. Determinação do Setor de Destino (Setor 12: COSTURA)
@@ -494,10 +505,24 @@ async function buildDispatchReportData(options?: {
   if (options?.sewingPartnerId) {
     where.sewingPartnerId = options.sewingPartnerId;
   }
-  if (options?.afterDate || options?.beforeOrAtDate) {
-    where.createdAt = {};
-    if (options.afterDate) where.createdAt.gt = options.afterDate;
-    if (options.beforeOrAtDate) where.createdAt.lte = options.beforeOrAtDate;
+  if (options?.beforeOrAtDate) {
+    where.createdAt = { lte: options.beforeOrAtDate };
+  }
+  if (options?.afterDate) {
+    where.OR = [
+      { createdAt: { gt: options.afterDate } },
+      { isReceiptClosed: false },
+      {
+        receipts: {
+          some: {
+            receivedAt: {
+              gt: options.afterDate,
+              ...(options.beforeOrAtDate ? { lte: options.beforeOrAtDate } : {}),
+            },
+          },
+        },
+      },
+    ];
   }
 
   const manifests = await prisma.dispatchManifest.findMany({
@@ -540,12 +565,20 @@ async function buildDispatchReportData(options?: {
       } catch {}
     }
 
-    const okSum = m.receipts.reduce((s, r) => s + Number(r.totalReceivedOk || 0), 0);
-    const missingSum = m.receipts.reduce((s, r) => s + Number(r.totalMissing || 0), 0);
-    const damagedSum = m.receipts.reduce((s, r) => s + Number(r.totalDamaged || 0), 0);
+    const effectiveReceipts = options?.beforeOrAtDate
+      ? m.receipts.filter((r) => new Date(r.receivedAt) <= options.beforeOrAtDate!)
+      : m.receipts;
+
+    const okSum = effectiveReceipts.reduce((s, r) => s + Number(r.totalReceivedOk || 0), 0);
+    const missingSum = effectiveReceipts.reduce((s, r) => s + Number(r.totalMissing || 0), 0);
+    const damagedSum = effectiveReceipts.reduce((s, r) => s + Number(r.totalDamaged || 0), 0);
     const pendingBalance = Math.max(0, Number(m.totalQuantity || 0) - (okSum + missingSum + damagedSum));
-    const latestReceipt = m.receipts.length > 0 ? m.receipts[m.receipts.length - 1] : null;
+    const latestReceipt = effectiveReceipts.length > 0 ? effectiveReceipts[effectiveReceipts.length - 1] : null;
     const lastReturnDate = latestReceipt ? formatTimestampBR(latestReceipt.receivedAt) : "";
+    const isCarryOver = Boolean(options?.afterDate && new Date(m.createdAt) <= options.afterDate);
+    const noteWithCarryOver = isCarryOver
+      ? [m.notes, "[Remessa de período anterior: saldo pendente / devolução]"].filter(Boolean).join(" ")
+      : m.notes || "";
 
     const sentDateFormatted = formatTimestampBR(m.createdAt);
     const expectedReturnFormatted = formatCalendarDateBR(m.expectedReturnDate, "");
@@ -570,7 +603,8 @@ async function buildDispatchReportData(options?: {
       damagedSum,
       pendingBalance,
       receiptStatus: m.receiptStatus || "PENDING",
-      notes: m.notes || "",
+      isCarryOver,
+      notes: noteWithCarryOver,
     });
 
     summaryRows.push([
@@ -588,10 +622,10 @@ async function buildDispatchReportData(options?: {
       damagedSum,
       pendingBalance,
       m.receiptStatus || "PENDING",
-      m.notes || "",
+      noteWithCarryOver,
     ]);
 
-    for (const r of m.receipts) {
+    for (const r of effectiveReceipts) {
       const sizeDetail = (r.items || [])
         .map((it) => `${it.size}: OK ${it.quantityReceivedOk}/Falt ${it.quantityMissing}/Danif ${it.quantityDamaged}`)
         .join(" | ");
@@ -645,6 +679,11 @@ dispatchRouter.get("/dispatch/report", async (req: AuthenticatedRequest, res: Re
       const target = await prisma.dispatchReportClosing.findUnique({ where: { id: closingId } });
       if (!target) {
         return res.status(404).json({ error: "Relatório fechado não encontrado." });
+      }
+      if (target.reportType !== "OFICINAS_DESPACHE") {
+        return res.status(403).json({
+          error: "Acesso negado: Este fechamento pertence a outro tipo de relatório e não pode ser consultado por esta rota.",
+        });
       }
       let snap: any = { items: [], summaryRows: [], partialRows: [] };
       try {
@@ -707,7 +746,9 @@ dispatchRouter.post("/dispatch/report/close", async (req: AuthenticatedRequest, 
       beforeOrAtDate: now,
     });
 
-    const totalPieces = items.reduce((sum, it) => sum + Number(it.totalQuantity || 0), 0);
+    const totalPieces = items
+      .filter((it) => !it.isCarryOver)
+      .reduce((sum, it) => sum + Number(it.totalQuantity || 0), 0);
 
     const closing = await prisma.dispatchReportClosing.create({
       data: {
@@ -775,9 +816,21 @@ dispatchRouter.get("/dispatch/export-xlsx", async (req: AuthenticatedRequest, re
       if (!target) {
         return res.status(404).json({ error: "Relatório fechado não encontrado." });
       }
+      if (target.reportType !== "OFICINAS_DESPACHE") {
+        return res.status(403).json({
+          error: "Acesso negado: Este fechamento pertence a outro tipo de relatório e não pode ser exportado por esta rota.",
+        });
+      }
       const snap = JSON.parse(target.snapshotJson || "{}");
       summaryRows = Array.isArray(snap.summaryRows) ? snap.summaryRows : [];
       partialRows = Array.isArray(snap.partialRows) ? snap.partialRows : [];
+      if (sewingPartnerId && Array.isArray(snap.items)) {
+        const allowedManifests = new Set(
+          snap.items.filter((it: any) => it.sewingPartnerId === sewingPartnerId).map((it: any) => it.manifestNumber)
+        );
+        summaryRows = summaryRows.filter((row: any[]) => allowedManifests.has(row[2]));
+        partialRows = partialRows.filter((row: any[]) => allowedManifests.has(row[2]));
+      }
     } else {
       const latestClosing = await prisma.dispatchReportClosing.findFirst({
         where: { reportType: "OFICINAS_DESPACHE" },

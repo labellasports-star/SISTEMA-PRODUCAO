@@ -693,7 +693,7 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
                 {reportData.viewingClosing
                   ? `Fechado por ${reportData.viewingClosing.closedByName} (${reportData.viewingClosing.totalManifests} remessa(s), ${reportData.viewingClosing.totalPieces} pçs).`
                   : reportData.activePeriodStart
-                  ? `Exibindo apenas envios registrados após o último fechamento (${new Date(reportData.activePeriodStart).toLocaleString("pt-BR")}).`
+                  ? `Exibindo envios após o último fechamento (${new Date(reportData.activePeriodStart).toLocaleString("pt-BR")}) e romaneios anteriores com saldo pendente ou devolução no período.`
                   : "Exibindo todos os envios registrados até o momento (nenhum fechamento realizado ainda)."}
               </p>
             </div>
@@ -769,7 +769,14 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
                         <span className="font-bold text-white">{it.opNumber}</span>
                         <span className="block text-[10px] text-slate-400">Lote {it.subdivisionCode}</span>
                       </td>
-                      <td className="py-2.5 px-3 font-mono text-amber-300 font-semibold">{it.manifestNumber}</td>
+                      <td className="py-2.5 px-3 font-mono text-amber-300 font-semibold">
+                        {it.manifestNumber}
+                        {it.isCarryOver && (
+                          <span className="block text-[10px] font-sans text-sky-400">
+                            Período anterior (saldo/retorno)
+                          </span>
+                        )}
+                      </td>
                       <td className="py-2.5 px-3 text-slate-200 font-medium">{it.sewingPartnerName}</td>
                       <td className="py-2.5 px-3 text-slate-300">{it.sentAtFormatted}</td>
                       <td className="py-2.5 px-3 text-slate-300">{it.expectedReturnFormatted}</td>

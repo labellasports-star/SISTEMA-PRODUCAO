@@ -22,14 +22,95 @@ const receiptItemSchema = z.object({
 });
 
 const returnedPieceSchema = z.object({
-  pieceKey: z.string().optional(),
+  pieceKey: z.string().min(1, "Identificador da peça é obrigatório."),
   productModel: z.string().optional(),
-  colorName: z.string().optional(),
+  colorName: z.string().nullable().optional(),
+  artworkCode: z.string().nullable().optional(),
   size: z.string().min(1),
   customName: z.string().nullable().optional(),
   customNumber: z.string().nullable().optional(),
   status: z.enum(["OK", "MISSING", "DAMAGED"]),
 });
+
+interface ExpandedManifestPiece {
+  pieceKey: string;
+  productModel: string;
+  colorName: string | null;
+  artworkCode: string | null;
+  fabric: string | null;
+  collar: string | null;
+  printPosition: string | null;
+  gender: string | null;
+  size: string;
+  customName: string | null;
+  customNumber: string | null;
+  isLegacyGridOnly: boolean;
+}
+
+function expandManifestPieces(rawSnapJson: string | null | undefined, receipts: Array<{ receiptNumber: number; returnedPiecesJson?: string | null }>) {
+  let snapItems: any[] = [];
+  if (rawSnapJson) {
+    try {
+      const parsed = JSON.parse(rawSnapJson);
+      if (Array.isArray(parsed)) snapItems = parsed;
+    } catch {}
+  }
+
+  const pieces: ExpandedManifestPiece[] = [];
+  let pieceIdx = 0;
+  for (const it of snapItems) {
+    const qty = Math.max(1, Number(it.quantity || 1));
+    const sz = String(it.size || "UNICO");
+    for (let k = 0; k < qty; k++) {
+      pieces.push({
+        pieceKey: `${sz}-${pieceIdx++}`,
+        productModel: String(it.modelName || it.productModel || it.description || "Peça"),
+        colorName: it.color || it.colorName ? String(it.color || it.colorName) : null,
+        artworkCode: it.artworkCode ? String(it.artworkCode) : null,
+        fabric: it.fabric ? String(it.fabric) : null,
+        collar: it.collar ? String(it.collar) : null,
+        printPosition: it.printPosition ? String(it.printPosition) : null,
+        gender: it.gender ? String(it.gender) : null,
+        size: sz,
+        customName: it.customName ? String(it.customName) : null,
+        customNumber: it.customNumber ? String(it.customNumber) : null,
+        isLegacyGridOnly: Boolean(it.isLegacyGridOnly),
+      });
+    }
+  }
+
+  const isLegacyGridOnly = pieces.length === 0 || pieces.every((p) => p.isLegacyGridOnly);
+
+  const signaturesBySize = new Map<string, Set<string>>();
+  for (const p of pieces) {
+    if (!signaturesBySize.has(p.size)) signaturesBySize.set(p.size, new Set());
+    signaturesBySize
+      .get(p.size)!
+      .add(`${p.productModel}|${p.colorName || ""}|${p.artworkCode || ""}|${p.customName || ""}|${p.customNumber || ""}`);
+  }
+  const requiresPieceSelection =
+    !isLegacyGridOnly && Array.from(signaturesBySize.values()).some((set) => set.size > 1);
+
+  const alreadyAccountedMap = new Map<string, { status: string; receiptNumber: number }>();
+  for (const r of receipts) {
+    if (!r.returnedPiecesJson) continue;
+    try {
+      const rp = JSON.parse(r.returnedPiecesJson);
+      if (Array.isArray(rp)) {
+        for (const p of rp) {
+          if (p?.pieceKey && p?.status) {
+            alreadyAccountedMap.set(String(p.pieceKey), {
+              status: String(p.status),
+              receiptNumber: r.receiptNumber,
+            });
+          }
+        }
+      }
+    } catch {}
+  }
+
+  return { pieces, isLegacyGridOnly, requiresPieceSelection, alreadyAccountedMap };
+}
 
 const sewingReceiptSchema = z.object({
   pin: z.string().min(4, "PIN de assinatura digital é obrigatório."),
@@ -199,6 +280,91 @@ costuraRouter.post("/batches/:batchId/sewing-receipt", async (req: Authenticated
       });
     }
 
+    // 7.1 Validação estrita por peça (quando romaneio possui composição detalhada ou returnedPieces foi enviado)
+    const { pieces: expandedPieces, requiresPieceSelection, alreadyAccountedMap } = expandManifestPieces(
+      (manifest as any).sentItemsSnapshotJson,
+      manifest.receipts
+    );
+    const pieceMap = new Map(expandedPieces.map((p) => [p.pieceKey, p]));
+    let normalizedReturnedPieces: any[] | undefined = undefined;
+
+    if (requiresPieceSelection && (!returnedPieces || returnedPieces.length === 0)) {
+      return res.status(400).json({
+        error:
+          "Este romaneio possui peças diferentes no mesmo tamanho (modelagem, cor, arte ou personalização). Selecione individualmente as peças recebidas, faltantes ou danificadas.",
+      });
+    }
+
+    if (returnedPieces && returnedPieces.length > 0) {
+      const seenKeys = new Set<string>();
+      const rpCountsBySize: Record<string, { ok: number; missing: number; damaged: number }> = {};
+      normalizedReturnedPieces = [];
+
+      for (const rp of returnedPieces) {
+        const canonical = pieceMap.get(rp.pieceKey);
+        if (!canonical) {
+          return res.status(400).json({
+            error: `Peça '${rp.pieceKey}' não pertence ao romaneio ${manifest.manifestNumber}.`,
+          });
+        }
+        if (seenKeys.has(rp.pieceKey)) {
+          return res.status(400).json({
+            error: `Peça '${rp.pieceKey}' informada em duplicidade neste recebimento.`,
+          });
+        }
+        seenKeys.add(rp.pieceKey);
+
+        const prevAccounted = alreadyAccountedMap.get(rp.pieceKey);
+        if (prevAccounted) {
+          return res.status(400).json({
+            error: `Peça '${rp.pieceKey}' (${canonical.productModel}${canonical.customName ? ` · ${canonical.customName}` : ""}) já foi conferida no recebimento #${prevAccounted.receiptNumber} (${prevAccounted.status}) e não pode ser contada duas vezes.`,
+          });
+        }
+
+        if (!rpCountsBySize[canonical.size]) {
+          rpCountsBySize[canonical.size] = { ok: 0, missing: 0, damaged: 0 };
+        }
+        if (rp.status === "OK") rpCountsBySize[canonical.size].ok += 1;
+        else if (rp.status === "MISSING") rpCountsBySize[canonical.size].missing += 1;
+        else rpCountsBySize[canonical.size].damaged += 1;
+
+        normalizedReturnedPieces.push({
+          pieceKey: canonical.pieceKey,
+          productModel: canonical.productModel,
+          colorName: canonical.colorName,
+          artworkCode: canonical.artworkCode,
+          fabric: canonical.fabric,
+          collar: canonical.collar,
+          printPosition: canonical.printPosition,
+          gender: canonical.gender,
+          size: canonical.size,
+          customName: canonical.customName,
+          customNumber: canonical.customNumber,
+          status: rp.status,
+        });
+      }
+
+      // Conferir se os totais por tamanho das peças selecionadas batem com `items`
+      const itemsBySize: Record<string, { ok: number; missing: number; damaged: number }> = {};
+      for (const it of items) {
+        itemsBySize[it.size] = {
+          ok: it.quantityReceivedOk,
+          missing: it.quantityMissing,
+          damaged: it.quantityDamaged,
+        };
+      }
+      const allSizes = new Set([...Object.keys(itemsBySize), ...Object.keys(rpCountsBySize)]);
+      for (const sz of allSizes) {
+        const a = itemsBySize[sz] || { ok: 0, missing: 0, damaged: 0 };
+        const b = rpCountsBySize[sz] || { ok: 0, missing: 0, damaged: 0 };
+        if (a.ok !== b.ok || a.missing !== b.missing || a.damaged !== b.damaged) {
+          return res.status(400).json({
+            error: `A conferência individual das peças no tamanho '${sz}' (OK ${b.ok}/Falt ${b.missing}/Danif ${b.damaged}) diverge da grade informada (OK ${a.ok}/Falt ${a.missing}/Danif ${a.damaged}).`,
+          });
+        }
+      }
+    }
+
     // 8. Assinatura Digital HMAC-SHA-256 do Comprovante de Recebimento
     const nowIso = new Date().toISOString();
     const signatureHash = generateDigitalSignature({
@@ -225,7 +391,12 @@ costuraRouter.post("/batches/:batchId/sewing-receipt", async (req: Authenticated
           totalDamaged: newItemsDamaged,
           digitalSignatureHash: signatureHash,
           notes: notes || null,
-          returnedPiecesJson: returnedPieces && returnedPieces.length > 0 ? JSON.stringify(returnedPieces) : null,
+          returnedPiecesJson:
+            normalizedReturnedPieces && normalizedReturnedPieces.length > 0
+              ? JSON.stringify(normalizedReturnedPieces)
+              : returnedPieces && returnedPieces.length > 0
+              ? JSON.stringify(returnedPieces)
+              : null,
           items: {
             create: items.map((it) => ({
               size: it.size,
@@ -555,9 +726,26 @@ costuraRouter.get("/batches/:batchId/sewing-receipts", async (req: Authenticated
       } catch {}
     }
 
+    const { pieces, isLegacyGridOnly, requiresPieceSelection, alreadyAccountedMap } = expandManifestPieces(
+      rawSnap,
+      manifest.receipts
+    );
+
     return res.json({
       manifest,
       sentItemsSnapshot,
+      pieceConference: {
+        isLegacyGridOnly,
+        requiresPieceSelection,
+        pieces: pieces.map((p) => {
+          const prev = alreadyAccountedMap.get(p.pieceKey);
+          return {
+            ...p,
+            alreadyAccountedStatus: prev ? prev.status : null,
+            alreadyReceiptNumber: prev ? prev.receiptNumber : null,
+          };
+        }),
+      },
       summary: {
         totalSent: manifest.totalQuantity,
         totalReceivedOk,

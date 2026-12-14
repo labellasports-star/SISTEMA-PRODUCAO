@@ -50,15 +50,19 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
   const [selectedManifest, setSelectedManifest] = useState<any | null>(null);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [receiptGrid, setReceiptGrid] = useState<Record<string, { ok: number; missing: number; damaged: number }>>({});
+  const [isLegacyGridOnlyManifest, setIsLegacyGridOnlyManifest] = useState(false);
   const [returnedPiecesList, setReturnedPiecesList] = useState<
     Array<{
       pieceKey: string;
       productModel: string;
       colorName: string;
+      artworkCode: string | null;
       size: string;
       customName: string | null;
       customNumber: string | null;
-      status: "OK" | "MISSING" | "DAMAGED";
+      alreadyAccountedStatus: string | null;
+      alreadyReceiptNumber: number | null;
+      status: "PENDING" | "OK" | "MISSING" | "DAMAGED";
     }>
   >([]);
   const [receiptNotes, setReceiptNotes] = useState("");
@@ -251,33 +255,61 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
 
       setReceiptGrid(initialGrid);
 
-      const snapItems: any[] = Array.isArray(res.sentItemsSnapshot) ? res.sentItemsSnapshot : [];
-      const expanded: Array<{
-        pieceKey: string;
-        productModel: string;
-        colorName: string;
-        size: string;
-        customName: string | null;
-        customNumber: string | null;
-        status: "OK" | "MISSING" | "DAMAGED";
-      }> = [];
-      let pieceIdx = 0;
-      for (const it of snapItems) {
-        const qty = Math.max(1, Number(it.quantity || 1));
-        for (let k = 0; k < qty; k++) {
-          expanded.push({
-            pieceKey: `${it.size || "UNICO"}-${pieceIdx++}`,
-            productModel: String(it.modelName || it.productModel || it.description || "Peça"),
-            colorName: String(it.color || it.colorName || ""),
-            size: String(it.size || "UNICO"),
-            customName: it.customName ? String(it.customName) : null,
-            customNumber: it.customNumber ? String(it.customNumber) : null,
-            status: "OK",
-          });
+      const pc = res.pieceConference;
+      setIsLegacyGridOnlyManifest(Boolean(pc?.isLegacyGridOnly));
+
+      if (pc && Array.isArray(pc.pieces)) {
+        const mapped = pc.pieces.map((p: any) => ({
+          pieceKey: String(p.pieceKey),
+          productModel: String(p.productModel || "Peça"),
+          colorName: String(p.colorName || ""),
+          artworkCode: p.artworkCode ? String(p.artworkCode) : null,
+          size: String(p.size || "UNICO"),
+          customName: p.customName ? String(p.customName) : null,
+          customNumber: p.customNumber ? String(p.customNumber) : null,
+          alreadyAccountedStatus: p.alreadyAccountedStatus || null,
+          alreadyReceiptNumber: p.alreadyReceiptNumber ?? null,
+          status: (p.alreadyAccountedStatus ? "PENDING" : "OK") as "PENDING" | "OK" | "MISSING" | "DAMAGED",
+        }));
+        setReturnedPiecesList(pc.requiresPieceSelection ? mapped : []);
+      } else {
+        const snapItems: any[] = Array.isArray(res.sentItemsSnapshot) ? res.sentItemsSnapshot : [];
+        const expanded: Array<{
+          pieceKey: string;
+          productModel: string;
+          colorName: string;
+          artworkCode: string | null;
+          size: string;
+          customName: string | null;
+          customNumber: string | null;
+          alreadyAccountedStatus: string | null;
+          alreadyReceiptNumber: number | null;
+          status: "PENDING" | "OK" | "MISSING" | "DAMAGED";
+        }> = [];
+        let pieceIdx = 0;
+        for (const it of snapItems) {
+          const qty = Math.max(1, Number(it.quantity || 1));
+          for (let k = 0; k < qty; k++) {
+            expanded.push({
+              pieceKey: `${it.size || "UNICO"}-${pieceIdx++}`,
+              productModel: String(it.modelName || it.productModel || it.description || "Peça"),
+              colorName: String(it.color || it.colorName || ""),
+              artworkCode: it.artworkCode ? String(it.artworkCode) : null,
+              size: String(it.size || "UNICO"),
+              customName: it.customName ? String(it.customName) : null,
+              customNumber: it.customNumber ? String(it.customNumber) : null,
+              alreadyAccountedStatus: null,
+              alreadyReceiptNumber: null,
+              status: "OK",
+            });
+          }
         }
+        const distinctInSameSize =
+          new Set(
+            expanded.map((p) => `${p.size}|${p.productModel}|${p.colorName}|${p.artworkCode || ""}|${p.customName || ""}|${p.customNumber || ""}`)
+          ).size > Object.keys(sizeGridSent).length;
+        setReturnedPiecesList(distinctInSameSize ? expanded : []);
       }
-      const distinctInSameSize = new Set(expanded.map((p) => `${p.size}|${p.productModel}|${p.colorName}|${p.customName || ""}|${p.customNumber || ""}`)).size > Object.keys(sizeGridSent).length;
-      setReturnedPiecesList(distinctInSameSize ? expanded : []);
       setIsReceiptModalOpen(true);
     } catch (err: any) {
       console.error("Erro ao carregar dados do romaneio:", err);
@@ -332,10 +364,23 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
 
       setIsSubmittingReceipt(true);
 
+      const selectedReturnedPieces = returnedPiecesList
+        .filter((p) => !p.alreadyAccountedStatus && p.status !== "PENDING")
+        .map((p) => ({
+          pieceKey: p.pieceKey,
+          productModel: p.productModel,
+          colorName: p.colorName || null,
+          artworkCode: p.artworkCode || null,
+          size: p.size,
+          customName: p.customName || null,
+          customNumber: p.customNumber || null,
+          status: p.status as "OK" | "MISSING" | "DAMAGED",
+        }));
+
       const res = await api.post(`/production/batches/${selectedBatch.id}/sewing-receipt`, {
         pin: receiptPin,
         items,
-        ...(returnedPiecesList.length > 0 ? { returnedPieces: returnedPiecesList } : {}),
+        ...(selectedReturnedPieces.length > 0 ? { returnedPieces: selectedReturnedPieces } : {}),
         notes: receiptNotes,
       });
 
@@ -966,54 +1011,73 @@ export function Sector12CosturaPanel({ currentUser }: Sector12CosturaPanelProps)
                 </div>
               </div>
 
-              {/* IDENTIFICAÇÃO INDIVIDUAL POR PEÇA QUANDO HOUVER MODELAGENS/CORES/PERSONALIZAÇÕES DIFERENTES NO MESMO TAMANHO */}
+              {isLegacyGridOnlyManifest && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                  Romaneio antigo apenas com grade de tamanhos (sem identificação individual de modelagens, cores, artes ou personalizações).
+                </div>
+              )}
+
+              {/* IDENTIFICAÇÃO INDIVIDUAL POR PEÇA QUANDO HOUVER MODELAGENS/CORES/ARTES/PERSONALIZAÇÕES DIFERENTES NO MESMO TAMANHO */}
               {returnedPiecesList.length > 0 && (
                 <div className="space-y-2">
                   <label className="block text-xs font-semibold uppercase text-purple-300">
-                    Conferência Individual das Peças (Modelagem / Cor / Personalização):
+                    Conferência Individual das Peças (Modelagem / Cor / Arte / Personalização):
                   </label>
-                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
                     {returnedPiecesList.map((piece, pIdx) => (
                       <div
                         key={piece.pieceKey}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 px-3 py-2 text-xs"
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                          piece.alreadyAccountedStatus
+                            ? "border-slate-800/60 bg-slate-950/40 opacity-60"
+                            : "border-slate-800 bg-slate-950/80"
+                        }`}
                       >
                         <div className="min-w-0">
                           <span className="font-mono font-bold text-pink-300 mr-2">[{piece.size}]</span>
                           <span className="text-white font-medium">{piece.productModel}</span>
                           {piece.colorName && <span className="text-slate-400"> · {piece.colorName}</span>}
+                          {piece.artworkCode && <span className="text-amber-300"> · {piece.artworkCode}</span>}
                           {(piece.customName || piece.customNumber) && (
                             <span className="text-sky-300 ml-1">
                               ({[piece.customName, piece.customNumber].filter(Boolean).join(" #")})
                             </span>
                           )}
                         </div>
-                        <select
-                          value={piece.status}
-                          onChange={(e) => {
-                            const nextStatus = e.target.value as "OK" | "MISSING" | "DAMAGED";
-                            const updated = returnedPiecesList.map((row, idx) =>
-                              idx === pIdx ? { ...row, status: nextStatus } : row
-                            );
-                            setReturnedPiecesList(updated);
-                            const nextGrid: Record<string, { ok: number; missing: number; damaged: number }> = {};
-                            for (const sz of Object.keys(receiptGrid)) {
-                              nextGrid[sz] = { ok: 0, missing: 0, damaged: 0 };
-                            }
-                            for (const r of updated) {
-                              if (!nextGrid[r.size]) nextGrid[r.size] = { ok: 0, missing: 0, damaged: 0 };
-                              if (r.status === "OK") nextGrid[r.size].ok += 1;
-                              else if (r.status === "MISSING") nextGrid[r.size].missing += 1;
-                              else nextGrid[r.size].damaged += 1;
-                            }
-                            setReceiptGrid(nextGrid);
-                          }}
-                          className="rounded bg-slate-900 border border-slate-700 px-2 py-1 text-xs text-white"
-                        >
-                          <option value="OK">OK (Conforme)</option>
-                          <option value="MISSING">Faltante</option>
-                          <option value="DAMAGED">Danificada</option>
-                        </select>
+                        {piece.alreadyAccountedStatus ? (
+                          <span className="rounded bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-300">
+                            Já conferida (#{piece.alreadyReceiptNumber}: {piece.alreadyAccountedStatus})
+                          </span>
+                        ) : (
+                          <select
+                            value={piece.status}
+                            onChange={(e) => {
+                              const nextStatus = e.target.value as "PENDING" | "OK" | "MISSING" | "DAMAGED";
+                              const updated = returnedPiecesList.map((row, idx) =>
+                                idx === pIdx ? { ...row, status: nextStatus } : row
+                              );
+                              setReturnedPiecesList(updated);
+                              const nextGrid: Record<string, { ok: number; missing: number; damaged: number }> = {};
+                              for (const sz of Object.keys(receiptGrid)) {
+                                nextGrid[sz] = { ok: 0, missing: 0, damaged: 0 };
+                              }
+                              for (const r of updated) {
+                                if (r.alreadyAccountedStatus || r.status === "PENDING") continue;
+                                if (!nextGrid[r.size]) nextGrid[r.size] = { ok: 0, missing: 0, damaged: 0 };
+                                if (r.status === "OK") nextGrid[r.size].ok += 1;
+                                else if (r.status === "MISSING") nextGrid[r.size].missing += 1;
+                                else nextGrid[r.size].damaged += 1;
+                              }
+                              setReceiptGrid(nextGrid);
+                            }}
+                            className="rounded bg-slate-900 border border-slate-700 px-2 py-1 text-xs text-white"
+                          >
+                            <option value="OK">OK (Conforme)</option>
+                            <option value="PENDING">Ainda na oficina (Pendente)</option>
+                            <option value="MISSING">Faltante</option>
+                            <option value="DAMAGED">Danificada</option>
+                          </select>
+                        )}
                       </div>
                     ))}
                   </div>

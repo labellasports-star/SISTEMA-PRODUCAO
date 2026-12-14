@@ -881,6 +881,11 @@ expedicaoRouter.get("/expedicao/delivered-orders", async (req: AuthenticatedRequ
       if (!target) {
         return res.status(404).json({ error: "Relatório fechado de entregas não encontrado." });
       }
+      if (target.reportType !== "EXPEDICAO_ENTREGUES") {
+        return res.status(403).json({
+          error: "Acesso negado: Este fechamento pertence a outro tipo de relatório e não pode ser consultado na Expedição.",
+        });
+      }
       let snapItems: any[] = [];
       try {
         const snap = JSON.parse(target.snapshotJson || "{}");
@@ -1004,9 +1009,17 @@ expedicaoRouter.get("/expedicao/delivered-export-xlsx", async (req: Authenticate
       if (!target) {
         return res.status(404).json({ error: "Relatório fechado de entregas não encontrado." });
       }
+      if (target.reportType !== "EXPEDICAO_ENTREGUES") {
+        return res.status(403).json({
+          error: "Acesso negado: Este fechamento pertence a outro tipo de relatório e não pode ser exportado pela Expedição.",
+        });
+      }
       try {
         const snap = JSON.parse(target.snapshotJson || "{}");
-        items = Array.isArray(snap.items) ? snap.items : [];
+        const rawItems = Array.isArray(snap.items) ? snap.items : [];
+        items = includeValues
+          ? rawItems
+          : rawItems.map(({ finalValue, depositAmount, depositConfirmed, remainingBalance, remainingPaid, ...rest }: any) => rest);
       } catch {}
     } else {
       const latestClosing = await prisma.dispatchReportClosing.findFirst({
