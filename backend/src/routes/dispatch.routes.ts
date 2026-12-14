@@ -473,108 +473,322 @@ dispatchRouter.get("/dispatch/manifests/:id", async (req: AuthenticatedRequest, 
 });
 
 // -----------------------------------------------------------------------------
-// 2.1 GET /api/production/dispatch/export-xlsx
-// Exportação XLSX de envios e devoluções das oficinas (sem contar envios em duplicidade)
+// 2.1 RELATÓRIO DE ENVIOS PARA OFICINAS, FECHAMENTO DE PERÍODO E EXPORTAÇÃO XLSX
 // -----------------------------------------------------------------------------
+
+function hasDispatchReportAccess(user: AuthenticatedRequest["user"]): boolean {
+  if (!user) return false;
+  if (!["ADMIN", "GESTOR", "OPERADOR"].includes(user.role)) return false;
+  if (user.role === "OPERADOR" || (user.role === "GESTOR" && isRestrictedGestor(user))) {
+    return canUserAccessAnySector(user, ["DESPACHE_OFICINA", "COSTURA"]);
+  }
+  return true;
+}
+
+async function buildDispatchReportData(options?: {
+  sewingPartnerId?: string;
+  afterDate?: Date | null;
+  beforeOrAtDate?: Date | null;
+}) {
+  const where: any = {};
+  if (options?.sewingPartnerId) {
+    where.sewingPartnerId = options.sewingPartnerId;
+  }
+  if (options?.afterDate || options?.beforeOrAtDate) {
+    where.createdAt = {};
+    if (options.afterDate) where.createdAt.gt = options.afterDate;
+    if (options.beforeOrAtDate) where.createdAt.lte = options.beforeOrAtDate;
+  }
+
+  const manifests = await prisma.dispatchManifest.findMany({
+    where,
+    orderBy: { createdAt: "desc" },
+    include: {
+      sewingPartner: true,
+      opBatch: true,
+      productionOrder: true,
+      receipts: {
+        orderBy: { receivedAt: "asc" },
+        include: {
+          items: true,
+          operator: { select: { name: true } },
+        },
+      },
+    },
+  });
+
+  const items: any[] = [];
+  const summaryRows: any[][] = [];
+  const partialRows: any[][] = [];
+
+  for (const m of manifests) {
+    let sentDesc = m.productionOrder?.productType || "Peças";
+    if ((m as any).sentItemsSnapshotJson) {
+      try {
+        const snap = JSON.parse((m as any).sentItemsSnapshotJson);
+        if (Array.isArray(snap) && snap.length > 0) {
+          sentDesc = snap
+            .map((it: any) => `${it.quantity}x ${it.description || it.productModel}`)
+            .join(" | ");
+        }
+      } catch {}
+    } else {
+      try {
+        const grid = JSON.parse(m.sizeGridBreakdown || "{}");
+        const parts = Object.entries(grid).map(([sz, q]) => `${sz}:${q}`);
+        if (parts.length > 0) sentDesc = `${sentDesc} (${parts.join(", ")})`;
+      } catch {}
+    }
+
+    const okSum = m.receipts.reduce((s, r) => s + Number(r.totalReceivedOk || 0), 0);
+    const missingSum = m.receipts.reduce((s, r) => s + Number(r.totalMissing || 0), 0);
+    const damagedSum = m.receipts.reduce((s, r) => s + Number(r.totalDamaged || 0), 0);
+    const pendingBalance = Math.max(0, Number(m.totalQuantity || 0) - (okSum + missingSum + damagedSum));
+    const latestReceipt = m.receipts.length > 0 ? m.receipts[m.receipts.length - 1] : null;
+    const lastReturnDate = latestReceipt ? formatTimestampBR(latestReceipt.receivedAt) : "";
+
+    const sentDateFormatted = formatTimestampBR(m.createdAt);
+    const expectedReturnFormatted = formatCalendarDateBR(m.expectedReturnDate, "");
+
+    items.push({
+      manifestId: m.id,
+      manifestNumber: m.manifestNumber,
+      opNumber: m.productionOrder?.opNumber || "",
+      subdivisionCode: m.opBatch?.subdivisionCode || m.opBatch?.batchNumber || "",
+      sewingPartnerId: m.sewingPartnerId,
+      sewingPartnerName: m.sewingPartner?.name || "",
+      sentAt: m.createdAt,
+      sentAtFormatted: sentDateFormatted,
+      expectedReturnDate: m.expectedReturnDate,
+      expectedReturnFormatted,
+      realReturnAt: latestReceipt?.receivedAt || null,
+      realReturnFormatted: lastReturnDate,
+      sentDescription: sentDesc,
+      totalQuantity: Number(m.totalQuantity || 0),
+      okSum,
+      missingSum,
+      damagedSum,
+      pendingBalance,
+      receiptStatus: m.receiptStatus || "PENDING",
+      notes: m.notes || "",
+    });
+
+    summaryRows.push([
+      m.productionOrder?.opNumber || "",
+      m.opBatch?.subdivisionCode || m.opBatch?.batchNumber || "",
+      m.manifestNumber,
+      m.sewingPartner?.name || "",
+      sentDateFormatted,
+      expectedReturnFormatted,
+      lastReturnDate,
+      sentDesc,
+      Number(m.totalQuantity || 0),
+      okSum,
+      missingSum,
+      damagedSum,
+      pendingBalance,
+      m.receiptStatus || "PENDING",
+      m.notes || "",
+    ]);
+
+    for (const r of m.receipts) {
+      const sizeDetail = (r.items || [])
+        .map((it) => `${it.size}: OK ${it.quantityReceivedOk}/Falt ${it.quantityMissing}/Danif ${it.quantityDamaged}`)
+        .join(" | ");
+      partialRows.push([
+        m.productionOrder?.opNumber || "",
+        m.opBatch?.subdivisionCode || m.opBatch?.batchNumber || "",
+        m.manifestNumber,
+        m.sewingPartner?.name || "",
+        `#${r.receiptNumber}`,
+        formatTimestampBR(r.receivedAt),
+        r.operator?.name || "",
+        Number(r.totalReceivedOk || 0),
+        Number(r.totalMissing || 0),
+        Number(r.totalDamaged || 0),
+        sizeDetail,
+        r.notes || "",
+      ]);
+    }
+  }
+
+  return { items, summaryRows, partialRows };
+}
+
+dispatchRouter.get("/dispatch/report", async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    if (!hasDispatchReportAccess(user)) {
+      return res.status(403).json({
+        error: "Acesso negado: Você não possui vínculo com Despache ou Costura para visualizar este relatório.",
+      });
+    }
+
+    const sewingPartnerId = typeof req.query.sewingPartnerId === "string" ? req.query.sewingPartnerId : undefined;
+    const closingId = typeof req.query.closingId === "string" ? req.query.closingId : undefined;
+
+    const closedReports = await prisma.dispatchReportClosing.findMany({
+      where: { reportType: "OFICINAS_DESPACHE" },
+      orderBy: { closedAt: "desc" },
+      select: {
+        id: true,
+        periodStartAt: true,
+        closedAt: true,
+        closedByName: true,
+        totalManifests: true,
+        totalPieces: true,
+        notes: true,
+      },
+    });
+
+    if (closingId) {
+      const target = await prisma.dispatchReportClosing.findUnique({ where: { id: closingId } });
+      if (!target) {
+        return res.status(404).json({ error: "Relatório fechado não encontrado." });
+      }
+      let snap: any = { items: [], summaryRows: [], partialRows: [] };
+      try {
+        snap = JSON.parse(target.snapshotJson || "{}");
+      } catch {}
+      const filteredItems = sewingPartnerId
+        ? (snap.items || []).filter((it: any) => it.sewingPartnerId === sewingPartnerId)
+        : snap.items || [];
+      return res.json({
+        activePeriodStart: target.periodStartAt,
+        viewingClosing: {
+          id: target.id,
+          closedAt: target.closedAt,
+          closedByName: target.closedByName,
+          totalManifests: target.totalManifests,
+          totalPieces: target.totalPieces,
+          notes: target.notes,
+        },
+        items: filteredItems,
+        closedReports,
+      });
+    }
+
+    const latestClosing = closedReports[0] || null;
+    const { items } = await buildDispatchReportData({
+      sewingPartnerId,
+      afterDate: latestClosing?.closedAt || null,
+    });
+
+    return res.json({
+      activePeriodStart: latestClosing?.closedAt || null,
+      viewingClosing: null,
+      items,
+      closedReports,
+    });
+  } catch (err: any) {
+    console.error("Erro ao consultar relatório de envios para oficinas:", err);
+    return res.status(500).json({ error: "Erro interno ao consultar relatório de oficinas." });
+  }
+});
+
+dispatchRouter.post("/dispatch/report/close", async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    if (!hasDispatchReportAccess(user)) {
+      return res.status(403).json({
+        error: "Acesso negado: Você não possui permissão para fechar o relatório de oficinas.",
+      });
+    }
+
+    const notes = typeof req.body?.notes === "string" ? req.body.notes.trim() || null : null;
+    const latestClosing = await prisma.dispatchReportClosing.findFirst({
+      where: { reportType: "OFICINAS_DESPACHE" },
+      orderBy: { closedAt: "desc" },
+    });
+
+    const now = new Date();
+    const { items, summaryRows, partialRows } = await buildDispatchReportData({
+      afterDate: latestClosing?.closedAt || null,
+      beforeOrAtDate: now,
+    });
+
+    const totalPieces = items.reduce((sum, it) => sum + Number(it.totalQuantity || 0), 0);
+
+    const closing = await prisma.dispatchReportClosing.create({
+      data: {
+        reportType: "OFICINAS_DESPACHE",
+        periodStartAt: latestClosing?.closedAt || null,
+        closedAt: now,
+        closedById: user.id,
+        closedByName: user.name,
+        totalManifests: items.length,
+        totalPieces,
+        notes,
+        snapshotJson: JSON.stringify({ items, summaryRows, partialRows }),
+      },
+    });
+
+    await logAudit({
+      userId: user.id,
+      action: "DISPATCH_REPORT_CLOSED",
+      entityName: "DispatchReportClosing",
+      entityId: closing.id,
+      newValues: {
+        totalManifests: closing.totalManifests,
+        totalPieces: closing.totalPieces,
+        closedAt: closing.closedAt,
+        notes,
+      },
+    });
+
+    return res.status(201).json({
+      message: `Relatório fechado com sucesso (${closing.totalManifests} remessa(s), ${closing.totalPieces} peça(s)). A visualização atual agora exibirá apenas novos envios após ${now.toLocaleString("pt-BR")}.`,
+      closing: {
+        id: closing.id,
+        periodStartAt: closing.periodStartAt,
+        closedAt: closing.closedAt,
+        closedByName: closing.closedByName,
+        totalManifests: closing.totalManifests,
+        totalPieces: closing.totalPieces,
+        notes: closing.notes,
+      },
+      activePeriodStart: closing.closedAt,
+    });
+  } catch (err: any) {
+    console.error("Erro ao fechar relatório de oficinas:", err);
+    return res.status(500).json({ error: "Erro interno ao fechar relatório de oficinas." });
+  }
+});
+
 dispatchRouter.get("/dispatch/export-xlsx", async (req: AuthenticatedRequest, res: Response) => {
   try {
     const user = req.user!;
-    if (!["ADMIN", "GESTOR", "OPERADOR"].includes(user.role)) {
-      return res.status(403).json({ error: "Acesso negado para exportar planilha de oficinas." });
-    }
-    if (
-      (user.role === "OPERADOR" || (user.role === "GESTOR" && isRestrictedGestor(user))) &&
-      !canUserAccessAnySector(user, ["DESPACHE_OFICINA", "COSTURA"])
-    ) {
+    if (!hasDispatchReportAccess(user)) {
       return res.status(403).json({
         error: "Acesso negado: Você não possui vínculo com Despache ou Costura para exportar esta planilha.",
       });
     }
 
-    const manifests = await prisma.dispatchManifest.findMany({
-      orderBy: { createdAt: "desc" },
-      include: {
-        sewingPartner: true,
-        opBatch: true,
-        productionOrder: true,
-        receipts: {
-          orderBy: { receivedAt: "asc" },
-          include: {
-            items: true,
-            operator: { select: { name: true } },
-          },
-        },
-      },
-    });
+    const sewingPartnerId = typeof req.query.sewingPartnerId === "string" ? req.query.sewingPartnerId : undefined;
+    const closingId = typeof req.query.closingId === "string" ? req.query.closingId : undefined;
 
-    const summaryRows: any[][] = [];
-    const partialRows: any[][] = [];
+    let summaryRows: any[][] = [];
+    let partialRows: any[][] = [];
 
-    for (const m of manifests) {
-      let sentDesc = m.productionOrder?.productType || "Peças";
-      if ((m as any).sentItemsSnapshotJson) {
-        try {
-          const snap = JSON.parse((m as any).sentItemsSnapshotJson);
-          if (Array.isArray(snap) && snap.length > 0) {
-            sentDesc = snap
-              .map((it: any) => `${it.quantity}x ${it.description || it.productModel}`)
-              .join(" | ");
-          }
-        } catch {}
-      } else {
-        try {
-          const grid = JSON.parse(m.sizeGridBreakdown || "{}");
-          const parts = Object.entries(grid).map(([sz, q]) => `${sz}:${q}`);
-          if (parts.length > 0) sentDesc = `${sentDesc} (${parts.join(", ")})`;
-        } catch {}
+    if (closingId) {
+      const target = await prisma.dispatchReportClosing.findUnique({ where: { id: closingId } });
+      if (!target) {
+        return res.status(404).json({ error: "Relatório fechado não encontrado." });
       }
-
-      const okSum = m.receipts.reduce((s, r) => s + Number(r.totalReceivedOk || 0), 0);
-      const missingSum = m.receipts.reduce((s, r) => s + Number(r.totalMissing || 0), 0);
-      const damagedSum = m.receipts.reduce((s, r) => s + Number(r.totalDamaged || 0), 0);
-      const pendingBalance = Math.max(0, Number(m.totalQuantity || 0) - (okSum + missingSum + damagedSum));
-      const lastReturnDate =
-        m.receipts.length > 0
-          ? formatTimestampBR(m.receipts[m.receipts.length - 1].receivedAt)
-          : ""; // Em branco quando ainda não houve devolução
-
-      summaryRows.push([
-        m.productionOrder?.opNumber || "",
-        m.opBatch?.subdivisionCode || m.opBatch?.batchNumber || "",
-        m.manifestNumber,
-        m.sewingPartner?.name || "",
-        formatTimestampBR(m.createdAt),
-        formatCalendarDateBR(m.expectedReturnDate, ""),
-        lastReturnDate,
-        sentDesc,
-        Number(m.totalQuantity || 0),
-        okSum,
-        missingSum,
-        damagedSum,
-        pendingBalance,
-        m.receiptStatus || "PENDING",
-        m.notes || "",
-      ]);
-
-      for (const r of m.receipts) {
-        const sizeDetail = (r.items || [])
-          .map((it) => `${it.size}: OK ${it.quantityReceivedOk}/Falt ${it.quantityMissing}/Danif ${it.quantityDamaged}`)
-          .join(" | ");
-        partialRows.push([
-          m.productionOrder?.opNumber || "",
-          m.opBatch?.subdivisionCode || m.opBatch?.batchNumber || "",
-          m.manifestNumber,
-          m.sewingPartner?.name || "",
-          `#${r.receiptNumber}`,
-          formatTimestampBR(r.receivedAt),
-          r.operator?.name || "",
-          Number(r.totalReceivedOk || 0),
-          Number(r.totalMissing || 0),
-          Number(r.totalDamaged || 0),
-          sizeDetail,
-          r.notes || "",
-        ]);
-      }
+      const snap = JSON.parse(target.snapshotJson || "{}");
+      summaryRows = Array.isArray(snap.summaryRows) ? snap.summaryRows : [];
+      partialRows = Array.isArray(snap.partialRows) ? snap.partialRows : [];
+    } else {
+      const latestClosing = await prisma.dispatchReportClosing.findFirst({
+        where: { reportType: "OFICINAS_DESPACHE" },
+        orderBy: { closedAt: "desc" },
+      });
+      const built = await buildDispatchReportData({
+        sewingPartnerId,
+        afterDate: latestClosing?.closedAt || null,
+      });
+      summaryRows = built.summaryRows;
+      partialRows = built.partialRows;
     }
 
     const xlsxBuffer = generateXlsxBuffer([

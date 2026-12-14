@@ -664,6 +664,19 @@ model DispatchManifest {
   qualityInspections    QualityInspection[]
 }
 
+model DispatchReportClosing {
+  id             String    @id @default(uuid())
+  reportType     String    @default("OFICINAS_DESPACHE")
+  periodStartAt  DateTime?
+  closedAt       DateTime  @default(now())
+  closedById     String
+  closedByName   String
+  totalManifests Int       @default(0)
+  totalPieces    Int       @default(0)
+  notes          String?
+  snapshotJson   String
+}
+
 // -------------------------------------------------------------
 // 8.2 REGISTROS DE RECEBIMENTO DA OFICINA (SETOR 12 - COSTURA)
 // -------------------------------------------------------------

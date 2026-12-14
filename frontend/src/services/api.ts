@@ -1115,10 +1115,32 @@ export const api = {
   getDispatchManifest: (idOrNumber: string) =>
     request<any>(`/production/dispatch/manifests/${encodeURIComponent(idOrNumber)}`),
 
-  downloadDispatchXlsx: async (sewingPartnerId?: string) => {
+  getDispatchReport: (params?: { sewingPartnerId?: string; closingId?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.sewingPartnerId) qs.set("sewingPartnerId", params.sewingPartnerId);
+    if (params?.closingId) qs.set("closingId", params.closingId);
+    const qStr = qs.toString();
+    return request<{
+      activePeriodStart: string | null;
+      viewingClosing: any | null;
+      items: any[];
+      closedReports: any[];
+    }>(`/production/dispatch/report${qStr ? `?${qStr}` : ""}`);
+  },
+
+  closeDispatchReport: (notes?: string) =>
+    request<{ message: string; closing: any; activePeriodStart: string }>("/production/dispatch/report/close", {
+      method: "POST",
+      body: JSON.stringify({ notes }),
+    }),
+
+  downloadDispatchXlsx: async (sewingPartnerId?: string, closingId?: string) => {
     const token = getToken();
     const apiBase = getEffectiveApiUrl();
-    const qs = sewingPartnerId ? `?sewingPartnerId=${encodeURIComponent(sewingPartnerId)}` : "";
+    const qsParams = new URLSearchParams();
+    if (sewingPartnerId) qsParams.set("sewingPartnerId", sewingPartnerId);
+    if (closingId) qsParams.set("closingId", closingId);
+    const qs = qsParams.toString() ? `?${qsParams.toString()}` : "";
     const headers: Record<string, string> = { "X-PCP-Launch-Id": CURRENT_LAUNCH_ID };
     if (token) headers.Authorization = `Bearer ${token}`;
     const response = await fetch(`${apiBase}/production/dispatch/export-xlsx${qs}`, {

@@ -39,6 +39,47 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
   const [queueData, setQueueData] = useState<any>(null);
   const [partners, setPartners] = useState<SewingPartner[]>([]);
   const [filterTab, setFilterTab] = useState<"ALL" | "WAITING" | "IN_PROGRESS" | "DISPATCHED">("ALL");
+  const [showDispatchReport, setShowDispatchReport] = useState(false);
+  const [reportLoading, setReportLoading] = useState(false);
+  const [reportData, setReportData] = useState<{
+    activePeriodStart: string | null;
+    viewingClosing: any | null;
+    items: any[];
+    closedReports: any[];
+  }>({ activePeriodStart: null, viewingClosing: null, items: [], closedReports: [] });
+  const [selectedClosingId, setSelectedClosingId] = useState<string>("");
+  const [closingNotes, setClosingNotes] = useState("");
+  const [isClosingReport, setIsClosingReport] = useState(false);
+
+  const loadDispatchReport = async (closingId?: string) => {
+    try {
+      setReportLoading(true);
+      const res = await api.getDispatchReport(closingId ? { closingId } : undefined);
+      setReportData(res);
+    } catch (err: any) {
+      setError(err.message || "Erro ao carregar relatório de envios.");
+    } finally {
+      setReportLoading(false);
+    }
+  };
+
+  const handleCloseDispatchReport = async () => {
+    if (!window.confirm("Confirmar fechamento do relatório atual? Os envios até este momento serão arquivados no histórico e a lista principal passará a exibir apenas novos envios após o fechamento.")) {
+      return;
+    }
+    try {
+      setIsClosingReport(true);
+      const res = await api.closeDispatchReport(closingNotes.trim() || undefined);
+      setSuccessMsg(res.message);
+      setClosingNotes("");
+      setSelectedClosingId("");
+      await loadDispatchReport();
+    } catch (err: any) {
+      setError(err.message || "Erro ao fechar relatório.");
+    } finally {
+      setIsClosingReport(false);
+    }
+  };
 
   // Modais
   const [selectedBatch, setSelectedBatch] = useState<any>(null);
@@ -374,9 +415,25 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={() => api.downloadDispatchXlsx().catch((err) => setError(err.message))}
+              onClick={() => {
+                const next = !showDispatchReport;
+                setShowDispatchReport(next);
+                if (next) loadDispatchReport(selectedClosingId || undefined);
+              }}
+              data-testid="btn-toggle-dispatch-report"
+              className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition border ${
+                showDispatchReport
+                  ? "bg-amber-600 text-white border-amber-500"
+                  : "bg-amber-600/20 text-amber-300 hover:bg-amber-600/30 border-amber-500/30"
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              Relatório de Envios
+            </button>
+            <button
+              onClick={() => api.downloadDispatchXlsx(undefined, selectedClosingId || undefined).catch((err) => setError(err.message))}
               className="flex items-center gap-1.5 rounded-lg bg-emerald-600/20 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/30 transition border border-emerald-500/30"
             >
               <FileText className="w-3.5 h-3.5" />
@@ -618,6 +675,152 @@ export function Sector11DispatchPanel({ currentUser }: Sector11DispatchPanelProp
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* RELATÓRIO DE ENVIOS PARA OFICINAS + FECHAMENTO DE PERÍODO */}
+      {showDispatchReport && (
+        <div className="bg-slate-900 rounded-2xl border border-amber-500/30 shadow-xl overflow-hidden">
+          <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/60">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <FileText className="w-4 h-4 text-amber-400" />
+                {reportData.viewingClosing
+                  ? `Relatório Fechado em ${new Date(reportData.viewingClosing.closedAt).toLocaleString("pt-BR")}`
+                  : "Planilha de Envios para Oficinas (Período Aberto)"}
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                {reportData.viewingClosing
+                  ? `Fechado por ${reportData.viewingClosing.closedByName} (${reportData.viewingClosing.totalManifests} remessa(s), ${reportData.viewingClosing.totalPieces} pçs).`
+                  : reportData.activePeriodStart
+                  ? `Exibindo apenas envios registrados após o último fechamento (${new Date(reportData.activePeriodStart).toLocaleString("pt-BR")}).`
+                  : "Exibindo todos os envios registrados até o momento (nenhum fechamento realizado ainda)."}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {reportData.viewingClosing ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedClosingId("");
+                    loadDispatchReport();
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold"
+                >
+                  Voltar ao Período Aberto
+                </button>
+              ) : (
+                <>
+                  <input
+                    type="text"
+                    placeholder="Obs. do fechamento (opcional)"
+                    value={closingNotes}
+                    onChange={(e) => setClosingNotes(e.target.value)}
+                    className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white w-48"
+                  />
+                  <button
+                    type="button"
+                    disabled={isClosingReport}
+                    onClick={handleCloseDispatchReport}
+                    data-testid="btn-close-dispatch-report"
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-bold"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    {isClosingReport ? "Fechando..." : "Fechar Relatório"}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => api.downloadDispatchXlsx(undefined, selectedClosingId || undefined).catch((err) => setError(err.message))}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Baixar .xlsx
+              </button>
+            </div>
+          </div>
+
+          {reportLoading ? (
+            <div className="p-8 text-center text-xs text-slate-400">Carregando relatório de envios...</div>
+          ) : reportData.items.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              Nenhum envio registrado neste período.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-950 text-slate-400 uppercase text-[11px]">
+                  <tr>
+                    <th className="py-2.5 px-3">OP / Lote</th>
+                    <th className="py-2.5 px-3">Romaneio</th>
+                    <th className="py-2.5 px-3">Oficina</th>
+                    <th className="py-2.5 px-3">Data Envio</th>
+                    <th className="py-2.5 px-3">Prev. Retorno</th>
+                    <th className="py-2.5 px-3">Peças Enviadas</th>
+                    <th className="py-2.5 px-3 text-center">Env / OK / Falt / Danif / Saldo</th>
+                    <th className="py-2.5 px-3 text-center">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {reportData.items.map((it) => (
+                    <tr key={it.manifestId} className="hover:bg-slate-800/40">
+                      <td className="py-2.5 px-3 font-mono">
+                        <span className="font-bold text-white">{it.opNumber}</span>
+                        <span className="block text-[10px] text-slate-400">Lote {it.subdivisionCode}</span>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-amber-300 font-semibold">{it.manifestNumber}</td>
+                      <td className="py-2.5 px-3 text-slate-200 font-medium">{it.sewingPartnerName}</td>
+                      <td className="py-2.5 px-3 text-slate-300">{it.sentAtFormatted}</td>
+                      <td className="py-2.5 px-3 text-slate-300">{it.expectedReturnFormatted}</td>
+                      <td className="py-2.5 px-3 text-slate-200 max-w-xs truncate" title={it.sentDescription}>
+                        {it.sentDescription}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono text-[11px]">
+                        <span className="text-white font-bold">{it.totalQuantity}</span> /{" "}
+                        <span className="text-emerald-400">{it.okSum}</span> /{" "}
+                        <span className="text-amber-400">{it.missingSum}</span> /{" "}
+                        <span className="text-rose-400">{it.damagedSum}</span> /{" "}
+                        <span className="text-sky-300 font-bold">{it.pendingBalance}</span>
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-200">
+                          {it.receiptStatus}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {reportData.closedReports.length > 0 && (
+            <div className="p-3 border-t border-slate-800 bg-slate-950/50 space-y-2">
+              <div className="text-[11px] font-bold uppercase text-slate-400">
+                Histórico de Relatórios Fechados ({reportData.closedReports.length})
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {reportData.closedReports.map((cl) => (
+                  <button
+                    key={cl.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedClosingId(cl.id);
+                      loadDispatchReport(cl.id);
+                    }}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] transition ${
+                      selectedClosingId === cl.id
+                        ? "border-amber-500 bg-amber-500/20 text-amber-200 font-bold"
+                        : "border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800"
+                    }`}
+                  >
+                    {new Date(cl.closedAt).toLocaleString("pt-BR")} · {cl.totalManifests} rem. ({cl.totalPieces} pçs)
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
