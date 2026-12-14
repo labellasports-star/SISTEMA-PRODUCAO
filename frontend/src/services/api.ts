@@ -1166,14 +1166,30 @@ export const api = {
     URL.revokeObjectURL(url);
   },
 
-  getDeliveredOrdersReport: () => request<{ items: any[]; includeValues: boolean }>("/production/expedicao/delivered-orders"),
+  getDeliveredOrdersReport: (closingId?: string) => {
+    const qs = closingId ? `?closingId=${encodeURIComponent(closingId)}` : "";
+    return request<{
+      items: any[];
+      includeValues: boolean;
+      activePeriodStart: string | null;
+      viewingClosing: any | null;
+      closedReports: any[];
+    }>(`/production/expedicao/delivered-orders${qs}`);
+  },
 
-  downloadDeliveredOrdersXlsx: async () => {
+  closeDeliveredOrdersReport: (notes?: string) =>
+    request<{ message: string; closing: any; activePeriodStart: string }>("/production/expedicao/delivered-orders/close", {
+      method: "POST",
+      body: JSON.stringify({ notes }),
+    }),
+
+  downloadDeliveredOrdersXlsx: async (closingId?: string) => {
     const token = getToken();
     const apiBase = getEffectiveApiUrl();
+    const qs = closingId ? `?closingId=${encodeURIComponent(closingId)}` : "";
     const headers: Record<string, string> = { "X-PCP-Launch-Id": CURRENT_LAUNCH_ID };
     if (token) headers.Authorization = `Bearer ${token}`;
-    const response = await fetch(`${apiBase}/production/expedicao/delivered-export-xlsx`, {
+    const response = await fetch(`${apiBase}/production/expedicao/delivered-export-xlsx${qs}`, {
       method: "GET",
       headers,
     });

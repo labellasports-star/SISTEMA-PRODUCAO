@@ -39,6 +39,12 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
   const [deliveredItems, setDeliveredItems] = useState<any[]>([]);
   const [deliveredIncludeValues, setDeliveredIncludeValues] = useState(false);
   const [loadingDelivered, setLoadingDelivered] = useState(false);
+  const [deliveredActivePeriodStart, setDeliveredActivePeriodStart] = useState<string | null>(null);
+  const [deliveredViewingClosing, setDeliveredViewingClosing] = useState<any | null>(null);
+  const [deliveredClosedReports, setDeliveredClosedReports] = useState<any[]>([]);
+  const [selectedDeliveredClosingId, setSelectedDeliveredClosingId] = useState("");
+  const [deliveredClosingNotes, setDeliveredClosingNotes] = useState("");
+  const [isClosingDeliveredReport, setIsClosingDeliveredReport] = useState(false);
 
   // Fila de Lotes em Expedição
   const [queueBatches, setQueueBatches] = useState<any[]>([]);
@@ -348,16 +354,37 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
     }
   };
 
-  const loadDeliveredOrders = async () => {
+  const loadDeliveredOrders = async (closingId?: string) => {
     try {
       setLoadingDelivered(true);
-      const res = await api.getDeliveredOrdersReport();
+      const res = await api.getDeliveredOrdersReport(closingId);
       setDeliveredItems(res.items || []);
       setDeliveredIncludeValues(Boolean(res.includeValues));
+      setDeliveredActivePeriodStart(res.activePeriodStart || null);
+      setDeliveredViewingClosing(res.viewingClosing || null);
+      setDeliveredClosedReports(res.closedReports || []);
     } catch (err: any) {
       setError(err.message || "Erro ao carregar pedidos entregues.");
     } finally {
       setLoadingDelivered(false);
+    }
+  };
+
+  const handleCloseDeliveredReport = async () => {
+    if (!window.confirm("Confirmar fechamento do relatório de entregas? As entregas anteriores ficarão salvas no histórico e a lista atual passará a exibir apenas novas entregas.")) {
+      return;
+    }
+    try {
+      setIsClosingDeliveredReport(true);
+      const res = await api.closeDeliveredOrdersReport(deliveredClosingNotes.trim() || undefined);
+      setSuccessMessage(res.message);
+      setDeliveredClosingNotes("");
+      setSelectedDeliveredClosingId("");
+      await loadDeliveredOrders();
+    } catch (err: any) {
+      setError(err.message || "Erro ao fechar relatório de entregas.");
+    } finally {
+      setIsClosingDeliveredReport(false);
     }
   };
 
@@ -671,19 +698,59 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                Planilha de Pedidos Entregues ({deliveredItems.length})
+                {deliveredViewingClosing
+                  ? `Relatório de Entregas Fechado em ${new Date(deliveredViewingClosing.closedAt).toLocaleString("pt-BR")}`
+                  : `Planilha de Pedidos Entregues (${deliveredItems.length})`}
               </h3>
               <p className="text-[11px] text-slate-400">
-                Visualização completa das entregas baixadas na Expedição com romaneio, recebedor e quitação.
+                {deliveredViewingClosing
+                  ? `Fechado por ${deliveredViewingClosing.closedByName} (${deliveredViewingClosing.totalManifests} entrega(s), ${deliveredViewingClosing.totalPieces} pçs).`
+                  : deliveredActivePeriodStart
+                  ? `Exibindo apenas entregas registradas após o último fechamento (${new Date(deliveredActivePeriodStart).toLocaleString("pt-BR")}).`
+                  : "Visualização completa das entregas baixadas na Expedição com romaneio, recebedor e quitação."}
               </p>
             </div>
-            <button
-              onClick={() => api.downloadDeliveredOrdersXlsx().catch((err) => setError(err.message))}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              Baixar Planilha (.xlsx)
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {deliveredViewingClosing ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedDeliveredClosingId("");
+                    loadDeliveredOrders();
+                  }}
+                  className="px-3 py-1.5 text-xs font-bold rounded-lg bg-sky-600 hover:bg-sky-500 text-white"
+                >
+                  Voltar ao Período Aberto
+                </button>
+              ) : (
+                <>
+                  <input
+                    type="text"
+                    placeholder="Obs. do fechamento (opcional)"
+                    value={deliveredClosingNotes}
+                    onChange={(e) => setDeliveredClosingNotes(e.target.value)}
+                    className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white w-48"
+                  />
+                  <button
+                    type="button"
+                    disabled={isClosingDeliveredReport}
+                    onClick={handleCloseDeliveredReport}
+                    data-testid="btn-close-delivered-report"
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {isClosingDeliveredReport ? "Fechando..." : "Fechar Relatório"}
+                  </button>
+                </>
+              )}
+              <button
+                onClick={() => api.downloadDeliveredOrdersXlsx(selectedDeliveredClosingId || undefined).catch((err) => setError(err.message))}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Baixar Planilha (.xlsx)
+              </button>
+            </div>
           </div>
           {loadingDelivered ? (
             <div className="p-10 text-center text-xs text-slate-400">Carregando pedidos entregues...</div>
@@ -741,6 +808,33 @@ export function Sector14ExpedicaoPanel({ currentUser }: Sector14ExpedicaoPanelPr
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {deliveredClosedReports.length > 0 && (
+            <div className="p-3 border-t border-slate-800 bg-slate-950/50 space-y-2">
+              <div className="text-[11px] font-bold uppercase text-slate-400">
+                Histórico de Relatórios Fechados ({deliveredClosedReports.length})
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {deliveredClosedReports.map((cl) => (
+                  <button
+                    key={cl.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedDeliveredClosingId(cl.id);
+                      loadDeliveredOrders(cl.id);
+                    }}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] transition ${
+                      selectedDeliveredClosingId === cl.id
+                        ? "border-amber-500 bg-amber-500/20 text-amber-200 font-bold"
+                        : "border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800"
+                    }`}
+                  >
+                    {new Date(cl.closedAt).toLocaleString("pt-BR")} · {cl.totalManifests} entr. ({cl.totalPieces} pçs)
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>

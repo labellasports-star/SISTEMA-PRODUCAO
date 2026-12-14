@@ -772,9 +772,19 @@ expedicaoRouter.post("/orders/:orderId/reopen", async (req: AuthenticatedRequest
 // 6. RELATÓRIO E EXPORTAÇÃO XLSX DE PEDIDOS ENTREGUES (VISUALIZAÇÃO + DOWNLOAD)
 // -----------------------------------------------------------------------------
 
-async function buildDeliveredOrdersData(includeValues: boolean) {
+async function buildDeliveredOrdersData(
+  includeValues: boolean,
+  options?: { afterDate?: Date | null; beforeOrAtDate?: Date | null }
+) {
+  const where: any = { isDelivered: true };
+  if (options?.afterDate || options?.beforeOrAtDate) {
+    where.deliveredAt = {};
+    if (options.afterDate) where.deliveredAt.gt = options.afterDate;
+    if (options.beforeOrAtDate) where.deliveredAt.lte = options.beforeOrAtDate;
+  }
+
   const deliveredManifests = await prisma.deliveryManifest.findMany({
-    where: { isDelivered: true },
+    where,
     orderBy: [{ deliveredAt: "desc" }, { createdAt: "desc" }],
     include: {
       customer: true,
@@ -850,11 +860,132 @@ expedicaoRouter.get("/expedicao/delivered-orders", async (req: AuthenticatedRequ
       return res.status(403).json({ error: "Acesso negado para consultar pedidos entregues." });
     }
     const includeValues = canUserViewOrderValues(user);
-    const items = await buildDeliveredOrdersData(includeValues);
-    return res.json({ items, includeValues });
+    const closingId = typeof req.query.closingId === "string" ? req.query.closingId : undefined;
+
+    const closedReports = await prisma.dispatchReportClosing.findMany({
+      where: { reportType: "EXPEDICAO_ENTREGUES" },
+      orderBy: { closedAt: "desc" },
+      select: {
+        id: true,
+        periodStartAt: true,
+        closedAt: true,
+        closedByName: true,
+        totalManifests: true,
+        totalPieces: true,
+        notes: true,
+      },
+    });
+
+    if (closingId) {
+      const target = await prisma.dispatchReportClosing.findUnique({ where: { id: closingId } });
+      if (!target) {
+        return res.status(404).json({ error: "Relatório fechado de entregas não encontrado." });
+      }
+      let snapItems: any[] = [];
+      try {
+        const snap = JSON.parse(target.snapshotJson || "{}");
+        snapItems = Array.isArray(snap.items) ? snap.items : [];
+      } catch {}
+      const sanitizedItems = includeValues
+        ? snapItems
+        : snapItems.map(({ finalValue, depositAmount, depositConfirmed, remainingBalance, remainingPaid, ...rest }) => rest);
+      return res.json({
+        items: sanitizedItems,
+        includeValues,
+        activePeriodStart: target.periodStartAt,
+        viewingClosing: {
+          id: target.id,
+          closedAt: target.closedAt,
+          closedByName: target.closedByName,
+          totalManifests: target.totalManifests,
+          totalPieces: target.totalPieces,
+          notes: target.notes,
+        },
+        closedReports,
+      });
+    }
+
+    const latestClosing = closedReports[0] || null;
+    const items = await buildDeliveredOrdersData(includeValues, {
+      afterDate: latestClosing?.closedAt || null,
+    });
+
+    return res.json({
+      items,
+      includeValues,
+      activePeriodStart: latestClosing?.closedAt || null,
+      viewingClosing: null,
+      closedReports,
+    });
   } catch (err: any) {
     console.error("Erro ao consultar pedidos entregues:", err);
     return res.status(500).json({ error: "Erro interno ao consultar pedidos entregues." });
+  }
+});
+
+expedicaoRouter.post("/expedicao/delivered-orders/close", async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    if (!hasExpedicaoAccess(user)) {
+      return res.status(403).json({ error: "Acesso negado para fechar relatório de pedidos entregues." });
+    }
+    const notes = typeof req.body?.notes === "string" ? req.body.notes.trim() || null : null;
+    const latestClosing = await prisma.dispatchReportClosing.findFirst({
+      where: { reportType: "EXPEDICAO_ENTREGUES" },
+      orderBy: { closedAt: "desc" },
+    });
+
+    const now = new Date();
+    const items = await buildDeliveredOrdersData(true, {
+      afterDate: latestClosing?.closedAt || null,
+      beforeOrAtDate: now,
+    });
+    const totalPieces = items.reduce((sum, it) => sum + Number(it.totalQuantityDelivered || 0), 0);
+
+    const closing = await prisma.dispatchReportClosing.create({
+      data: {
+        reportType: "EXPEDICAO_ENTREGUES",
+        periodStartAt: latestClosing?.closedAt || null,
+        closedAt: now,
+        closedById: user.id,
+        closedByName: user.name,
+        totalManifests: items.length,
+        totalPieces,
+        notes,
+        snapshotJson: JSON.stringify({ items }),
+      },
+    });
+
+    await logAudit({
+      userId: user.id,
+      action: "DELIVERED_REPORT_CLOSED",
+      entityName: "DispatchReportClosing",
+      entityId: closing.id,
+      newValues: {
+        reportType: "EXPEDICAO_ENTREGUES",
+        totalManifests: closing.totalManifests,
+        totalPieces: closing.totalPieces,
+        closedAt: closing.closedAt,
+        notes,
+      },
+    });
+
+    return res.status(201).json({
+      message: `Relatório de entregas fechado com sucesso (${closing.totalManifests} entrega(s), ${closing.totalPieces} peça(s)). A lista atual agora exibirá apenas novas entregas após ${now.toLocaleString("pt-BR")}.`,
+      closing: {
+        id: closing.id,
+        periodStartAt: closing.periodStartAt,
+        closedAt: closing.closedAt,
+        closedByName: closing.closedByName,
+        totalManifests: closing.totalManifests,
+        totalPieces: closing.totalPieces,
+        notes: closing.notes,
+      },
+      activePeriodStart: closing.closedAt,
+    });
+  } catch (err: any) {
+    console.error("Erro ao fechar relatório de entregas:", err);
+    return res.status(500).json({ error: "Erro interno ao fechar relatório de pedidos entregues." });
   }
 });
 
@@ -865,7 +996,27 @@ expedicaoRouter.get("/expedicao/delivered-export-xlsx", async (req: Authenticate
       return res.status(403).json({ error: "Acesso negado para exportar pedidos entregues." });
     }
     const includeValues = canUserViewOrderValues(user);
-    const items = await buildDeliveredOrdersData(includeValues);
+    const closingId = typeof req.query.closingId === "string" ? req.query.closingId : undefined;
+
+    let items: any[] = [];
+    if (closingId) {
+      const target = await prisma.dispatchReportClosing.findUnique({ where: { id: closingId } });
+      if (!target) {
+        return res.status(404).json({ error: "Relatório fechado de entregas não encontrado." });
+      }
+      try {
+        const snap = JSON.parse(target.snapshotJson || "{}");
+        items = Array.isArray(snap.items) ? snap.items : [];
+      } catch {}
+    } else {
+      const latestClosing = await prisma.dispatchReportClosing.findFirst({
+        where: { reportType: "EXPEDICAO_ENTREGUES" },
+        orderBy: { closedAt: "desc" },
+      });
+      items = await buildDeliveredOrdersData(includeValues, {
+        afterDate: latestClosing?.closedAt || null,
+      });
+    }
 
     const fmtTs = (d: string | null) =>
       d
