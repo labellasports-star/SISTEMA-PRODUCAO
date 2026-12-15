@@ -607,18 +607,44 @@ async function runTests() {
     ).json();
     assert.ok(!eligibleMgrsAfterDel.some((u: any) => u.id === targetUser.id), "Conta excluída não deve aparecer em gestores elegíveis");
 
-    // Verifica preservação de pedidos, vínculos no banco e auditoria de quem excluiu e quando
+    // Verifica preservação do vínculo histórico por ID sem bloquear reutilização do e-mail excluído
     const dbQuoteAfterDel = await prisma.quotation.findUnique({
       where: { id: histQuote.id },
       include: { seller: true },
     });
-    assert.ok(dbQuoteAfterDel && dbQuoteAfterDel.sellerId === targetUser.id && dbQuoteAfterDel.seller?.email === targetEmail,
-      "Vínculo histórico do pedido com a conta excluída deve permanecer preservado"
+    assert.ok(
+      dbQuoteAfterDel && dbQuoteAfterDel.sellerId === targetUser.id && dbQuoteAfterDel.seller?.email !== targetEmail,
+      "Vínculo histórico do pedido por ID é mantido quando há pedidos, mas o e-mail excluído deve ser liberado"
     );
 
     const dbDeletedUser = await prisma.user.findUnique({ where: { id: targetUser.id } });
-    assert.ok(dbDeletedUser?.deletedAt !== null, "deletedAt deve estar registrado no banco");
+    assert.ok(dbDeletedUser?.deletedAt !== null, "deletedAt deve estar registrado quando há vínculo histórico");
     assert.strictEqual(dbDeletedUser?.deletedById, adminUser.id, "deletedById deve registrar o administrador que excluiu");
+
+    // Verifica que o mesmo e-mail pode ser cadastrado novamente imediatamente após a exclusão
+    const recreateSameEmailRes = await fetch(`${baseUrl}/api/users`, {
+      method: "POST",
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: "Colaborador Recadastrado",
+        email: targetEmail,
+        password: pwd,
+        pin: "4321",
+        role: "OPERADOR",
+        sectorId: secSac.id,
+      }),
+    });
+    assert.strictEqual(recreateSameEmailRes.status, 201, "E-mail de usuário excluído deve poder ser recadastrado imediatamente");
+    const recreatedUser = await recreateSameEmailRes.json();
+
+    // Usuário recadastrado sem vínculos históricos deve ser excluído permanentemente do banco
+    const hardDelRes = await fetch(`${baseUrl}/api/users/${recreatedUser.id}`, {
+      method: "DELETE",
+      headers: adminHeaders,
+    });
+    assert.strictEqual(hardDelRes.status, 200);
+    const dbAfterHardDel = await prisma.user.findUnique({ where: { id: recreatedUser.id } });
+    assert.strictEqual(dbAfterHardDel, null, "Usuário sem vínculos históricos deve ser removido permanentemente do banco");
 
     const deleteAudit = await prisma.auditLog.findFirst({
       where: { action: "USER_DELETED", entityId: targetUser.id },

@@ -115,13 +115,27 @@ usersRouter.post("/", async (req: AuthenticatedRequest, res: Response): Promise<
       where: { email: normalizedEmail },
     });
 
-    if (existing) {
+    if (existing && !existing.deletedAt) {
       res.status(409).json({
-        error: existing.deletedAt
-          ? "Este e-mail pertence a uma conta excluída preservada no histórico de auditoria."
-          : "Já existe um usuário cadastrado com este e-mail.",
+        error: "Já existe um usuário cadastrado com este e-mail.",
       });
       return;
+    }
+
+    // Se houver registro antigo excluído logicamente com o mesmo e-mail, remove ou libera o e-mail
+    if (existing && existing.deletedAt) {
+      try {
+        await prisma.userSector.deleteMany({ where: { userId: existing.id } });
+        await prisma.user.delete({ where: { id: existing.id } });
+      } catch {
+        await prisma.user.update({
+          where: { id: existing.id },
+          data: {
+            email: `deleted+${existing.id}+${Date.now()}@deleted.local`,
+            isActive: false,
+          },
+        });
+      }
     }
 
     let sectorId = data.sectorId || null;
@@ -409,15 +423,25 @@ usersRouter.delete("/:id", async (req: AuthenticatedRequest, res: Response): Pro
 
     const oldSerialized = serializeUser(existingUser);
     const deletedAt = new Date();
+    let permanentlyDeleted = false;
 
-    const deletedUser = await prisma.user.update({
-      where: { id },
-      data: {
-        isActive: false,
-        deletedAt,
-        deletedById: actor.id,
-      },
-    });
+    await prisma.userSector.deleteMany({ where: { userId: id } });
+
+    try {
+      await prisma.user.delete({ where: { id } });
+      permanentlyDeleted = true;
+    } catch {
+      // Se houver vínculos históricos imutáveis (movimentações/pedidos), inativa e libera o e-mail imediatamente
+      await prisma.user.update({
+        where: { id },
+        data: {
+          email: `deleted+${existingUser.id}+${Date.now()}@deleted.local`,
+          isActive: false,
+          deletedAt,
+          deletedById: actor.id,
+        },
+      });
+    }
 
     // 3. Revogar imediatamente todas as sessões ativas (API + Socket.IO em outras estações)
     revokeAllUserSessions(
@@ -440,6 +464,7 @@ usersRouter.delete("/:id", async (req: AuthenticatedRequest, res: Response): Pro
         sectorIds: oldSerialized.sectorIds,
       },
       newValues: {
+        permanentlyDeleted,
         isActive: false,
         deletedAt: deletedAt.toISOString(),
         deletedById: actor.id,
@@ -452,11 +477,12 @@ usersRouter.delete("/:id", async (req: AuthenticatedRequest, res: Response): Pro
 
     res.json({
       success: true,
-      message: `Usuário ${existingUser.name} (${existingUser.email}) excluído com sucesso.`,
+      permanentlyDeleted,
+      message: `Usuário ${existingUser.name} (${existingUser.email}) excluído permanentemente com sucesso.`,
       deletedUser: {
-        id: deletedUser.id,
-        name: deletedUser.name,
-        email: deletedUser.email,
+        id: existingUser.id,
+        name: existingUser.name,
+        email: existingUser.email,
         deletedAt: deletedAt.toISOString(),
         deletedById: actor.id,
       },
